@@ -1,0 +1,243 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using Stratum.Core.Model;
+
+namespace Stratum.Core.Generation;
+
+/// <summary>
+/// A local identity provider for development ("stratum identity keycloak"): Keycloak in the AppHost, only with
+/// "aspire run", with a realm of the system:
+/// <list type="bullet">
+/// <item>&lt;system&gt;-gateway: the gateway's client (BFF: code + PKCE, with a secret).</item>
+/// <item>&lt;system&gt;-spa: a public client for a frontend that signs in on its own (proxy mode).</item>
+/// <item>An audience per service in their tokens, so services with Authentication accept them.</item>
+/// <item>A user demo / demo.</item>
+/// </list>
+/// The realm file (AppHost/Realms/&lt;system&gt;.json) is the user's: Stratum creates it once and afterwards only keeps
+/// its clients' audience-* mappers in step with the services.
+/// </summary>
+public static partial class IdentityGenerator
+{
+    public const string Keycloak = "keycloak";
+
+    /// <summary>Aspire.Hosting.Keycloak only ships previews: the one of the AppHost's Aspire version.</summary>
+    public const string KeycloakVersion = "13.6.5-preview.1.26559.7";
+
+    /// <summary>Fixed: the tokens' issuer (http://localhost:8180/realms/...) must be the same for the browser and the services.</summary>
+    public const int KeycloakPort = 8180;
+
+    private const string AudiencePrefix = "audience-";
+
+    private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
+
+    [GeneratedRegex("<StratumIdentity>(?<m>[^<]*)</StratumIdentity>")]
+    private static partial Regex Property();
+
+    /// <summary>The system's identity provider for development (the AppHost's &lt;StratumIdentity&gt;), or null.</summary>
+    public static string? Mode(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && Property().Match(File.ReadAllText(csproj)) is { Success: true } match
+               && match.Groups["m"].Value.Trim().Equals(Keycloak, StringComparison.OrdinalIgnoreCase)
+            ? Keycloak
+            : null;
+    }
+
+    /// <summary>"fit-hub": the realm, and the prefix of its clients.</summary>
+    public static string Realm(string appHostName) => ServiceName.ToKebab(appHostName);
+
+    public static string GatewayClient(string appHostName) => $"{Realm(appHostName)}-gateway";
+
+    public static string SpaClient(string appHostName) => $"{Realm(appHostName)}-spa";
+
+    /// <summary>From the system folder: FitHub.AppHost/Realms/fit-hub.json.</summary>
+    public static string RealmFile(string appHostName) => $"{appHostName}.AppHost/Realms/{Realm(appHostName)}.json";
+
+    /// <summary>http://localhost:8180/realms/fit-hub: the Authority of the gateway and of the services.</summary>
+    public static string Authority(string appHostName) => $"http://localhost:{KeycloakPort}/realms/{Realm(appHostName)}";
+
+    /// <summary>Creates the realm file, or brings its audience mappers up to date; returns the gateway client's secret.</summary>
+    internal static string Generate(string root, string appHostName, IReadOnlyList<AspireService> services, List<string> created, List<string> updated)
+    {
+        var relative = RealmFile(appHostName);
+        var path = Path.Combine(root, relative);
+        JsonObject realm;
+        var existed = File.Exists(path);
+        if (existed)
+        {
+            try
+            {
+                realm = JsonNode.Parse(File.ReadAllText(path)) as JsonObject
+                        ?? throw new StratumException($"{relative} no es un objeto JSON.");
+            }
+            catch (JsonException ex)
+            {
+                throw new StratumException($"{relative} no es JSON válido ({ex.Message}): corrígelo o bórralo para que Stratum lo cree de nuevo.");
+            }
+        }
+        else
+        {
+            realm = NewRealm(appHostName);
+        }
+
+        var clients = realm["clients"] as JsonArray ?? [];
+        realm["clients"] = clients;
+        var gateway = Client(clients, GatewayClient(appHostName), () => GatewayClientJson(appHostName));
+        Client(clients, SpaClient(appHostName), () => SpaClientJson(appHostName));
+        foreach (var client in clients.OfType<JsonObject>().Where(c => c["clientId"]?.GetValue<string>() is { } id
+                     && (id == GatewayClient(appHostName) || id == SpaClient(appHostName))))
+        {
+            var mappers = client["protocolMappers"] as JsonArray ?? [];
+            var kept = mappers.Where(m => m?["name"]?.GetValue<string>() is not { } name || !name.StartsWith(AudiencePrefix, StringComparison.Ordinal))
+                .Select(m => m?.DeepClone()).ToList();
+            client["protocolMappers"] = new JsonArray([.. kept, .. services.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s => Audience(s.ResourceName))]);
+        }
+
+        var secret = gateway["secret"]?.GetValue<string>();
+        if (string.IsNullOrEmpty(secret))
+        {
+            gateway["secret"] = secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+        }
+
+        var text = realm.ToJsonString(Indented).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
+        if (!existed || File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal) != text)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text);
+            (existed ? updated : created).Add(relative);
+        }
+
+        return secret;
+    }
+
+    /// <summary>The Keycloak lines of StratumServices.g.cs: the container, and its settings for the gateway and the services with Authentication.</summary>
+    internal static string AppHostLines(
+        string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable)
+    {
+        var sb = new StringBuilder();
+        sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
+          .Append($"        // Realms/{Realm(appHostName)}.json (user demo / demo). Deployed, set Gateway:Oidc and Auth:Authority to your real provider.\n")
+          .Append("        if (builder.ExecutionContext.IsRunMode)\n")
+          .Append("        {\n")
+          .Append($"            var localKeycloak = builder.AddKeycloak(\"keycloak\", {KeycloakPort.ToString(CultureInfo.InvariantCulture)}).WithRealmImport(\"Realms\");\n")
+          .Append($"            var keycloakAuthority = ReferenceExpression.Create($\"{{localKeycloak.GetEndpoint(\"http\")}}/realms/{Realm(appHostName)}\");\n");
+        if (gatewayMode == GatewayGenerator.Bff && gatewayVariable is not null)
+        {
+            sb.Append($"            {gatewayVariable}.WaitFor(localKeycloak)\n")
+              .Append("                .WithEnvironment(\"Gateway__Oidc__Authority\", keycloakAuthority)\n")
+              .Append($"                .WithEnvironment(\"Gateway__Oidc__ClientId\", \"{GatewayClient(appHostName)}\")\n")
+              .Append($"                .WithEnvironment(\"Gateway__Oidc__ClientSecret\", \"{secret}\");   // a secret of the local realm only\n");
+        }
+
+        foreach (var service in services.Where(s => s.Definition.Features.Auth))
+        {
+            sb.Append($"            {variable(service)}.WaitFor(localKeycloak)\n")
+              .Append("                .WithEnvironment(\"Auth__Authority\", keycloakAuthority)\n")
+              .Append($"                .WithEnvironment(\"Auth__Audience\", \"{service.ResourceName}\")\n")
+              .Append("                .WithEnvironment(\"Auth__RequireHttpsMetadata\", \"false\");\n");
+        }
+
+        sb.Append("        }\n\n");
+        return sb.ToString();
+    }
+
+    private static JsonObject Client(JsonArray clients, string clientId, Func<JsonObject> create)
+    {
+        if (clients.OfType<JsonObject>().FirstOrDefault(c => c["clientId"]?.GetValue<string>() == clientId) is { } client)
+        {
+            return client;
+        }
+
+        var added = create();
+        clients.Add(added);
+        return added;
+    }
+
+    private static JsonObject NewRealm(string appHostName) => new()
+    {
+        ["realm"] = Realm(appHostName),
+        ["displayName"] = appHostName,
+        ["enabled"] = true,
+        ["sslRequired"] = "none",   // local, over http
+        ["registrationAllowed"] = false,
+        ["accessTokenLifespan"] = 300,
+        ["clients"] = new JsonArray(),
+        ["users"] = new JsonArray(new JsonObject
+        {
+            ["username"] = "demo",
+            ["enabled"] = true,
+            ["email"] = $"demo@{Realm(appHostName)}.test",
+            ["emailVerified"] = true,
+            ["firstName"] = "Demo",
+            ["lastName"] = "User",
+            ["credentials"] = new JsonArray(new JsonObject { ["type"] = "password", ["value"] = "demo", ["temporary"] = false }),
+        }),
+    };
+
+    private static JsonObject GatewayClientJson(string appHostName)
+    {
+        var port = ServiceName.DevPort(appHostName + "Gateway");
+        var urls = new[] { $"http://localhost:{port}", $"https://localhost:{port + 1000}" };
+        return new JsonObject
+        {
+            ["clientId"] = GatewayClient(appHostName),
+            ["name"] = $"{appHostName} gateway (BFF)",
+            ["enabled"] = true,
+            ["publicClient"] = false,
+            ["clientAuthenticatorType"] = "client-secret",
+            ["standardFlowEnabled"] = true,
+            ["directAccessGrantsEnabled"] = false,
+            ["redirectUris"] = new JsonArray([.. urls.Select(u => (JsonNode)$"{u}/*")]),
+            ["webOrigins"] = new JsonArray("+"),
+            ["attributes"] = new JsonObject
+            {
+                ["pkce.code.challenge.method"] = "S256",
+                ["post.logout.redirect.uris"] = string.Join("##", urls.Select(u => $"{u}/*")),
+            },
+            ["protocolMappers"] = new JsonArray(),
+        };
+    }
+
+    private static JsonObject SpaClientJson(string appHostName)
+    {
+        var port = ServiceName.DevPort(appHostName + "Gateway");
+        var urls = new[] { $"http://localhost:{port}", $"https://localhost:{port + 1000}", "http://localhost:5173" };
+        return new JsonObject
+        {
+            ["clientId"] = SpaClient(appHostName),
+            ["name"] = $"{appHostName} frontend (its own sign-in)",
+            ["enabled"] = true,
+            ["publicClient"] = true,
+            ["standardFlowEnabled"] = true,
+            ["directAccessGrantsEnabled"] = false,
+            ["redirectUris"] = new JsonArray([.. urls.Select(u => (JsonNode)$"{u}/*")]),
+            ["webOrigins"] = new JsonArray("+"),
+            ["attributes"] = new JsonObject
+            {
+                ["pkce.code.challenge.method"] = "S256",
+                ["post.logout.redirect.uris"] = string.Join("##", urls.Select(u => $"{u}/*")),
+            },
+            ["protocolMappers"] = new JsonArray(),
+        };
+    }
+
+    /// <summary>Puts the service's name in the tokens' aud: its Auth:Audience.</summary>
+    private static JsonObject Audience(string service) => new()
+    {
+        ["name"] = AudiencePrefix + service,
+        ["protocol"] = "openid-connect",
+        ["protocolMapper"] = "oidc-audience-mapper",
+        ["consentRequired"] = false,
+        ["config"] = new JsonObject
+        {
+            ["included.custom.audience"] = service,
+            ["id.token.claim"] = "false",
+            ["access.token.claim"] = "true",
+            ["introspection.token.claim"] = "true",
+        },
+    };
+}

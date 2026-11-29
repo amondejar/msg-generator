@@ -632,6 +632,20 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The identity provider for development (the AppHost's StratumIdentity): keycloak, or null.</summary>
+    public string? IdentityMode =>
+        ExistingAppHost is { } appHost ? IdentityGenerator.Mode(Workspace, appHost[..^".AppHost".Length]) : null;
+
+    /// <summary>Adds Keycloak to the AppHost ("keycloak") or takes it out ("none").</summary>
+    public AspireResult SetIdentity(string systemName, string provider)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], identity: provider);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     public string? ExistingAppHost =>
         Directory.EnumerateDirectories(Workspace, "*.AppHost").Select(Path.GetFileName).FirstOrDefault();
 

@@ -299,6 +299,13 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["mode"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("proxy", "bff", "none"), ["description"] = "proxy, bff, o none para quitarlo." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("set_identity", "Proveedor de identidad local",
+            "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["provider"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("keycloak", "none"), ["description"] = "keycloak, o none para quitarlo." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
         new("remove_service", "Eliminar un servicio",
             "Elimina un servicio y lo que cuelga de él: suscripciones de otros servicios, AppHost, stratum.workspace.json y su carpeta (salvo keepFiles). Con dropDatabase borra también su base de datos del contenedor del servidor (Docker o Podman; el servidor y las demás bases de datos se quedan). Irreversible fuera de git. " + PlanNote,
             new JsonObject
@@ -391,6 +398,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "generate_apphost" => AppHost(args, apply),
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
+            "set_identity" => SetIdentity(args, apply),
             "remove_service" => RemoveService(args, apply),
             _ => throw new StratumException($"Herramienta desconocida '{name}'."),
         };
@@ -726,6 +734,20 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return Run(mode == "none" ? ["gateway", "off", "--path", root] : ["gateway", "on", mode, "--path", root]);
+    }
+
+    private ToolOutcome SetIdentity(JsonObject args, bool apply)
+    {
+        var provider = args["provider"]?.GetValue<string>();
+        if (!apply || provider is null)
+        {
+            var output = new StringWriter();
+            global::Stratum.Cli.Cli.Run(["identity", "status", "--path", root], output);
+            return new(output.ToString().TrimEnd() + (provider is null ? string.Empty
+                : $"\n{(provider == "none" ? "Se quitaría Keycloak del AppHost" : "Se añadiría Keycloak al AppHost")}. Repite con \"apply\": true."));
+        }
+
+        return Run(["identity", provider, "--path", root]);
     }
 
     private ToolOutcome RemoveService(JsonObject args, bool apply)

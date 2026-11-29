@@ -1,5 +1,4 @@
 @page "/service/files"
-@implements IDisposable
 @inject StudioState State
 
 <PageTitle>@L("Tu código", "Your code") · Stratum Studio</PageTitle>
@@ -18,7 +17,6 @@ else if (draft.IsNew)
 else
 {
     var root = State.FullPath(draft.Directory);
-    var files = Files(root);
     <main class="content" style="flex-basis: 100%; gap: 16px">
         <div>
             <h1>@L("Tu código", "Your code")</h1>
@@ -26,177 +24,10 @@ else
                                  @<text>Your own files of @draft.Name: handlers, custom endpoints, appsettings… Stratum created them once and never touches them again. Edit them here, also with the Studio on another machine. The <span class="mono">*.g.cs</span> aren't listed: they're Stratum's and regenerated from the model.</text>)</p>
         </div>
 
-        @if (message is not null)
-        {
-            <div class="msg @(messageOk ? "ok" : "err")" role="status">@message</div>
-        }
-
-        <div class="row" style="gap: 16px; align-items: flex-start; flex-wrap: wrap">
-            <section class="stack" style="flex: 0 1 380px; min-width: 280px; gap: 10px" aria-label="@L("Archivos", "Files")">
-                <input type="search" placeholder="@L("Filtrar (p. ej. Endpoints)", "Filter (e.g. Endpoints)")" @bind="filter" @bind:event="oninput" aria-label="@L("Filtrar archivos", "Filter files")" />
-                <div class="files" style="max-height: 62vh; overflow-y: auto">
-                    @foreach (var file in files.Where(f => string.IsNullOrWhiteSpace(filter) || f.Path.Contains(filter.Trim(), StringComparison.OrdinalIgnoreCase)))
-                    {
-                        <button type="button" class="@(file.Path == selected ? "sel" : "")" title="@file.Path" @onclick="() => Open(root, file.Path)">
-                            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; flex: 1">&lrm;@file.Path</span>
-                            @if (file.Path == selected && Dirty) { <small style="color: var(--warn)">●</small> }
-                        </button>
-                    }
-                </div>
-                <details>
-                    <summary class="hint" style="cursor: pointer">@L("+ Archivo nuevo", "+ New file")</summary>
-                    <div class="stack" style="gap: 8px; margin-top: 8px">
-                        <input type="text" class="mono" placeholder="src/@(draft.Name).Api/Features/…/MyRules.cs" @bind="newPath" @bind:event="oninput" aria-label="@L("Ruta del archivo nuevo", "Path of the new file")" />
-                        <span class="hint">@L("Desde la carpeta del servicio. Un .cs nuevo empieza con el namespace de su carpeta.", "From the service folder. A new .cs starts with the namespace of its folder.")</span>
-                        <div><button type="button" class="btn" disabled="@string.IsNullOrWhiteSpace(newPath)" @onclick="() => Create(root)">@L("Crear", "Create")</button></div>
-                    </div>
-                </details>
-            </section>
-
-            <section class="stack" style="flex: 1 1 560px; min-width: 320px; gap: 10px" aria-label="@L("Editor", "Editor")">
-                @if (selected is null)
-                {
-                    <div class="card"><span class="hint">@L($"Elige un archivo ({files.Count}).", $"Pick a file ({files.Count}).")</span></div>
-                }
-                else
-                {
-                    <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
-                        <span class="mono" style="flex: 1; min-width: 200px; overflow-wrap: anywhere">@selected @if (Dirty) { <span style="color: var(--warn)"> · @L("sin guardar", "not saved")</span> }</span>
-                        <button type="button" class="btn btn-primary" data-save @onclick="() => Save(root)">@L("Guardar", "Save")</button>
-                        <button type="button" class="btn" disabled="@(!Dirty)" @onclick="Discard">@L("Descartar", "Discard")</button>
-                        <OpenInEditor Path="@System.IO.Path.Combine(root, selected)" Compact="true" />
-                    </div>
-                    <textarea class="code-editor" spellcheck="false" autocomplete="off" @bind="content" aria-label="@selected"></textarea>
-                    <span class="hint">
-                        @L("Ctrl+S guarda; Tab sangra. Se respetan los saltos de línea y el BOM del archivo.", "Ctrl+S saves; Tab indents. The file's line endings and BOM are kept.")
-                        @if (selected.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
-                        {
-                            @L(@<text> Después, <a href="service/build">compila</a> para ver si hay errores.</text>, @<text> Then <a href="service/build">build</a> to see any errors.</text>)
-                        }
-                    </span>
-                }
-            </section>
-        </div>
+        <UserCodeEditor Root="@root" Placeholder="@($"src/{draft.Name}.Api/Features/…/MyRules.cs")" />
     </main>
 }
 
 @code {
-    private string? selected;
-    private string content = string.Empty;
-    private string saved = string.Empty;
-    private string filter = string.Empty;
-    private string newPath = string.Empty;
-    private string? message;
-    private bool messageOk;
-    private string? listedFor;
-    private IReadOnlyList<UserCodeFile> listed = [];
-
-    private bool Dirty => selected is not null && Normalize(content) != Normalize(saved);
-
-    protected override void OnInitialized()
-    {
-        State.Initialize();
-        State.Changed += OnChanged;
-    }
-
-    private void OnChanged() => InvokeAsync(() =>
-    {
-        listedFor = null;   // applied changes may have created files
-        StateHasChanged();
-    });
-
-    public void Dispose() => State.Changed -= OnChanged;
-
-    private IReadOnlyList<UserCodeFile> Files(string root)
-    {
-        if (listedFor != root)
-        {
-            if (listedFor is not null)
-            {
-                selected = null;   // another service
-            }
-
-            listed = Directory.Exists(root) ? UserCode.List(root) : [];
-            listedFor = root;
-        }
-
-        return listed;
-    }
-
-    private void Open(string root, string path)
-    {
-        if (Dirty && path != selected)
-        {
-            Show(false, L($"{selected} tiene cambios sin guardar: guárdalos o descártalos antes de abrir otro.", $"{selected} has changes not saved: save or discard them before opening another."));
-            return;
-        }
-
-        try
-        {
-            content = saved = UserCode.Read(root, path);
-            selected = path;
-            message = null;
-        }
-        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
-        {
-            Show(false, ex.Message);
-        }
-    }
-
-    private void Save(string root)
-    {
-        if (selected is null)
-        {
-            return;
-        }
-
-        try
-        {
-            var changed = UserCode.Save(root, selected, content);
-            saved = content;
-            Show(true, changed ? L($"✓ {selected} guardado.", $"✓ {selected} saved.") : L("Sin cambios.", "No changes."));
-            listedFor = null;
-        }
-        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
-        {
-            Show(false, ex.Message);
-        }
-    }
-
-    private void Discard()
-    {
-        content = saved;
-        message = null;
-    }
-
-    private void Create(string root)
-    {
-        if (Dirty)
-        {
-            Show(false, L($"{selected} tiene cambios sin guardar.", $"{selected} has changes not saved."));
-            return;
-        }
-
-        try
-        {
-            var path = newPath.Trim().Replace('\\', '/');
-            UserCode.Create(root, path, UserCode.Starter(root, path));
-            listedFor = null;
-            newPath = string.Empty;
-            Open(root, path);
-            Show(true, L($"✓ {path} creado: ya es tuyo.", $"✓ {path} created: it's yours."));
-        }
-        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
-        {
-            Show(false, ex.Message);
-        }
-    }
-
-    private void Show(bool ok, string text)
-    {
-        messageOk = ok;
-        message = text;
-    }
-
-    private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
+    protected override void OnInitialized() => State.Initialize();
 }

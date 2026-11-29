@@ -88,6 +88,8 @@ internal static partial class Cli
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
+          stratum identity [status] | keycloak | none  [--path <sistema>]
+                                                 Proveedor de identidad local (Keycloak) para el BFF y los servicios, en aspire run
           stratum replica list | add <carpeta del publicador> <Entidad> [--fields "Name, Email"]
                         | fields <carpeta del publicador> <Entidad> --fields ... | remove <Publicador>.<Entidad>  [--path] [--dry-run]
                                                  Copia local de una entidad de otro servicio, al día con sus eventos
@@ -175,6 +177,7 @@ internal static partial class Cli
             "aspire" => Aspire(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
+            "identity" => Identity(args[1..], output),
             "templates" => Templates(args[1..], output),
             "import" => Import(args[1..], output),
             "enum" => Enums(args[1..], output),
@@ -701,6 +704,11 @@ internal static partial class Cli
             output.WriteLine($"  · {GatewayGenerator.ProjectName(result.AppHostName[..^".AppHost".Length])}: rutas al día (stratum gateway para verlas)");
         }
 
+        if (result.Identity is not null)
+        {
+            output.WriteLine($"  · Keycloak local en aspire run: http://localhost:{IdentityGenerator.KeycloakPort}, usuario demo / demo (stratum identity para más)");
+        }
+
         output.WriteLine();
         output.WriteLine("Siguientes pasos (necesitas Docker o Podman para las bases de datos):");
         output.WriteLine("  aspire run                                    # o: dotnet run --project " + result.AppHostName);
@@ -857,6 +865,87 @@ internal static partial class Cli
         }
 
         return 0;
+    }
+
+    private static int Identity(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum identity [status] | keycloak | none  [--path <carpeta del sistema>]";
+        var root = ".";
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": root = Value(args, ref i, args[i]); break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i].ToLowerInvariant());
+                    break;
+            }
+        }
+
+        if (ServiceGenerator.FindDefinition(root) is not null)
+        {
+            throw new StratumException("Esta carpeta es un servicio. El proveedor de identidad es del sistema: ejecútalo en la carpeta que contiene tus servicios (o usa --path).");
+        }
+
+        var name = AspireGenerator.DefaultSystemName(root);
+        var services = AspireGenerator.Discover(root);
+        var action = positional.Count == 0 ? "status" : positional[0];
+        if (positional.Count > 1 || action is not ("status" or IdentityGenerator.Keycloak or "none" or "off"))
+        {
+            throw new StratumException(usage);
+        }
+
+        if (action == "status")
+        {
+            output.WriteLine(IdentityGenerator.Mode(root, name) is null
+                ? "El sistema no tiene proveedor de identidad local. Añádelo: stratum identity keycloak"
+                : IdentityText(name, services, GatewayGenerator.Mode(root, name)));
+            return 0;
+        }
+
+        var result = AspireGenerator.Generate(root, name, services, identity: action);
+        output.WriteLine(result.Identity is null
+            ? $"✔ {result.AppHostName}: sin proveedor de identidad local ({IdentityGenerator.RealmFile(name)} se conserva)"
+            : $"✔ {result.AppHostName}: Keycloak local en aspire run");
+        foreach (var file in result.Created)
+        {
+            output.WriteLine($"  + {file}");
+        }
+
+        foreach (var file in result.Updated)
+        {
+            output.WriteLine($"  ~ {file}");
+        }
+
+        if (result.Identity is not null)
+        {
+            output.WriteLine();
+            output.WriteLine(IdentityText(name, services, result.Gateway));
+        }
+
+        return 0;
+    }
+
+    private static string IdentityText(string name, IReadOnlyList<AspireService> services, string? gateway)
+    {
+        var withAuth = services.Where(s => s.Definition.Features.Auth).Select(s => s.Name).ToList();
+        return $"""
+            Keycloak (solo en aspire run) en http://localhost:{IdentityGenerator.KeycloakPort}, realm {IdentityGenerator.Realm(name)} ({IdentityGenerator.RealmFile(name)}, tuyo):
+              usuario demo / demo; la consola de administración, con el usuario y la contraseña que muestra el dashboard.
+              {(gateway == GatewayGenerator.Bff
+                  ? $"Gateway BFF: cliente {IdentityGenerator.GatewayClient(name)}, ya configurado. Abre el gateway → Sign in."
+                  : $"Sin gateway BFF: tu frontend inicia sesión con el cliente público {IdentityGenerator.SpaClient(name)} (stratum gateway on bff para que lo haga el gateway).")}
+              {(withAuth.Count > 0
+                  ? $"Servicios con Autenticación ({string.Join(", ", withAuth)}): aceptan sus tokens (Auth:Authority y Audience los pone el AppHost)."
+                  : "Ningún servicio tiene Autenticación: actívala (General → Autenticación) para que solo acepten peticiones con token.")}
+              Desplegado no hay Keycloak: configura Gateway:Oidc y Auth:Authority con tu proveedor real.
+            """;
     }
 
     private static void PrintGateway(TextWriter output, string name, IReadOnlyList<AspireService> services, string mode)

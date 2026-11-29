@@ -18,6 +18,12 @@ public sealed class StratumAuthOptions
 
     [Required]
     public string Audience { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Only https for the provider's metadata (default). False for a local provider over http, like the Keycloak of
+    /// "stratum identity keycloak" in "aspire run" (the AppHost sets it).
+    /// </summary>
+    public bool RequireHttpsMetadata { get; init; } = true;
 }
 
 public static class StratumAuthenticationExtensions
@@ -40,6 +46,7 @@ public static class StratumAuthenticationExtensions
             {
                 jwt.Authority = auth.Value.Authority;
                 jwt.Audience = auth.Value.Audience;
+                jwt.RequireHttpsMetadata = auth.Value.RequireHttpsMetadata;
                 jwt.MapInboundClaims = false;
             });
 

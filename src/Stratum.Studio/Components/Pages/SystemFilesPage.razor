@@ -1,0 +1,55 @@
+@page "/system/files"
+@inject StudioState State
+
+<PageTitle>@L("Código del sistema", "System code") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Código del sistema", "System code")</h1>
+        <p class="lead">@L(@<text>Tus archivos del AppHost y del gateway: <span class="mono">AppHost.cs</span> (tus recursos de Aspire), el realm de Keycloak, el <span class="mono">Program.cs</span> y el <span class="mono">appsettings.json</span> del gateway (su proveedor de identidad, CORS, el frontend)… Lo que termina en <span class="mono">.g.cs</span> es de Stratum y se regenera con el AppHost.</text>,
+                             @<text>Your files of the AppHost and the gateway: <span class="mono">AppHost.cs</span> (your Aspire resources), the Keycloak realm, the gateway's <span class="mono">Program.cs</span> and <span class="mono">appsettings.json</span> (its identity provider, CORS, the frontend)… What ends in <span class="mono">.g.cs</span> is Stratum's and regenerated with the AppHost.</text>)</p>
+    </div>
+
+    @if (Folders.Count == 0)
+    {
+        <div class="card"><span class="hint">@L(@<text>El sistema aún no tiene AppHost: créalo en <a href="run">Ejecutar</a>.</text>, @<text>The system has no AppHost yet: create it in <a href="run">Run</a>.</text>)</span></div>
+    }
+    else
+    {
+        var current = Folders.FirstOrDefault(f => f.Name == folder) ?? Folders[0];
+        <div class="row" role="tablist" style="gap: 8px">
+            @foreach (var item in Folders)
+            {
+                <button type="button" role="tab" aria-selected="@(item.Name == current.Name)" class="btn @(item.Name == current.Name ? "btn-primary" : null)" @onclick="() => folder = item.Name">@item.Name</button>
+            }
+        </div>
+        <UserCodeEditor Root="@current.Path" Placeholder="@current.Placeholder" />
+    }
+</main>
+
+@code {
+    private string? folder;
+
+    private sealed record Folder(string Name, string Path, string Placeholder);
+
+    /// <summary>The AppHost and the gateway, when they exist (the system root itself is the services').</summary>
+    private IReadOnlyList<Folder> Folders
+    {
+        get
+        {
+            if (State.ExistingAppHost is not { } appHost)
+            {
+                return [];
+            }
+
+            var name = appHost[..^".AppHost".Length];
+            return new[]
+            {
+                new Folder(appHost, System.IO.Path.Combine(State.Workspace, appHost), "MyResources.cs"),
+                new Folder(GatewayGenerator.ProjectName(name), System.IO.Path.Combine(State.Workspace, GatewayGenerator.ProjectName(name)), "Aggregates/DashboardEndpoints.cs"),
+            }.Where(f => Directory.Exists(f.Path)).ToList();
+        }
+    }
+
+    protected override void OnInitialized() => State.Initialize();
+}

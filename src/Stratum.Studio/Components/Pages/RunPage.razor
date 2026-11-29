@@ -166,13 +166,31 @@
             <span class="hint">
                 @L(@<text>El proyecto <span class="mono">@project</span> está junto al AppHost; <span class="mono">Program.cs</span> y <span class="mono">appsettings.json</span> son tuyos. Las rutas se regeneran con el AppHost.</text>,
                    @<text>The <span class="mono">@project</span> project sits next to the AppHost; <span class="mono">Program.cs</span> and <span class="mono">appsettings.json</span> are yours. The routes are regenerated with the AppHost.</text>)
-                @if (gatewayMode == GatewayGenerator.Bff)
+                @if (gatewayMode == GatewayGenerator.Bff && State.IdentityMode is null)
                 {
-                    @L(@<text> Configura <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes): sin ella, <span class="mono">/bff/login</span> responde 503.</text>,
-                       @<text> Set <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes): without it, <span class="mono">/bff/login</span> answers 503.</text>)
+                    @L(@<text> Para iniciar sesión hace falta un proveedor: activa el de abajo, o configura <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) en <a href="system/files">Código del sistema</a>. Sin él, <span class="mono">/bff/login</span> responde 503.</text>,
+                       @<text> Signing in needs a provider: turn on the one below, or set <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) in <a href="system/files">System code</a>. Without one, <span class="mono">/bff/login</span> answers 503.</text>)
                 }
             </span>
         }
+
+        @{ var identityMode = State.IdentityMode; var realmName = State.ExistingAppHost is { } identityHost ? identityHost[..^".AppHost".Length] : ServiceName.Normalize(systemName); }
+        <div class="card stack" style="gap: 8px">
+            <label class="row" style="gap: 8px; align-items: center">
+                <input type="checkbox" checked="@(identityMode is not null)" disabled="@(gatewayServices.Count == 0)"
+                       @onchange="ToggleIdentity" />
+                <b>@L("Proveedor de identidad local (Keycloak, solo en desarrollo)", "Local identity provider (Keycloak, development only)")</b>
+            </label>
+            <span class="hint">
+                @L(@<text>Con <b>Ejecutar sistema</b> arranca Keycloak en <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> con un realm del sistema: el usuario <span class="mono">demo / demo</span>, el cliente del gateway BFF (ya configurado) y uno público para un frontend que inicie sesión por su cuenta. Los servicios con <b>Autenticación</b> aceptan sus tokens. Desplegado no se usa: allí configuras tu proveedor real.</text>,
+                   @<text>With <b>Run system</b>, Keycloak starts on <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> with a realm of the system: the user <span class="mono">demo / demo</span>, the BFF gateway's client (already set up) and a public one for a frontend that signs in on its own. Services with <b>Authentication</b> accept its tokens. Deployed it isn't used: there you set your real provider.</text>)
+                @if (identityMode is not null)
+                {
+                    @L(@<text> El realm es tuyo: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (añade usuarios o roles en <a href="system/files">Código del sistema</a>; Stratum solo mantiene las audiencias de los servicios).</text>,
+                       @<text> The realm is yours: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (add users or roles in <a href="system/files">System code</a>; Stratum only keeps the services' audiences).</text>)
+                }
+            </span>
+        </div>
     </section>
 
     <section class="stack" aria-labelledby="h-starts">
@@ -332,6 +350,21 @@
         {
             error = null;
             aspire = State.SetDeploy(systemName, target, on);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void ToggleIdentity(ChangeEventArgs e) => SetIdentity(e.Value is true ? IdentityGenerator.Keycloak : "none");
+
+    private void SetIdentity(string provider)
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetIdentity(systemName, provider);
         }
         catch (StratumException ex)
         {

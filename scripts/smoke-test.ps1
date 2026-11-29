@@ -751,6 +751,31 @@ namespace Catalog.Infrastructure.Migrations
         Pass 'gateway: proxy mode drops OpenID Connect, off takes it out of the AppHost; your Program.cs stays'
     } else { Fail 'gateway proxy/off' }
     Invoke-Dotnet $StratumDll gateway on bff --path $sys   # stays on: the Studio and the AppHost build (online) use it
+    # Local identity provider (stratum identity keycloak): Keycloak in aspire run, wired to the BFF gateway.
+    Invoke-Dotnet $StratumDll identity keycloak --path $sys
+    $realm = Join-Path $sys 'Shop.AppHost\Realms\shop.json'
+    $hostProj = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    $realmText = Get-Content $realm -Raw
+    $idChecks = [ordered]@{
+        'csproj: StratumIdentity'    = $hostProj.Contains('<StratumIdentity>keycloak</StratumIdentity>')
+        'csproj: Keycloak package'   = $hostProj.Contains('Aspire.Hosting.Keycloak')
+        'AppHost: AddKeycloak'       = $hostCode.Contains('builder.AddKeycloak("keycloak", 8180).WithRealmImport("Realms");')
+        'AppHost: gateway client'    = $hostCode.Contains('"Gateway__Oidc__ClientId", "shop-gateway"')
+        'realm: gateway client'      = $realmText.Contains('"clientId": "shop-gateway"')
+        'realm: audience'            = $realmText.Contains('"audience-orders"')
+        'realm: demo user'           = $realmText.Contains('"username": "demo"')
+    }
+    $idFailed = @($idChecks.Keys | Where-Object { -not $idChecks[$_] })
+    if ($idFailed.Count -eq 0) { Pass 'identity: Keycloak realm (gateway client, audiences, demo user) wired to the BFF in aspire run' } else { Fail "identity keycloak ($($idFailed -join '; '))" }
+    $secret = ([regex]'"secret": "[^"]*"').Match($realmText).Value
+    Set-Content -Path $realm -Value $realmText.Replace('"username": "demo"', '"username": "mine"') -NoNewline
+    Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
+    $realmText = Get-Content $realm -Raw
+    $idStatus = Get-DotnetOutput $StratumDll identity --path $sys
+    if ($realmText.Contains('"username": "mine"') -and ([regex]'"secret": "[^"]*"').Match($realmText).Value -eq $secret -and "$idStatus".Contains('demo / demo')) {
+        Pass 'identity: the realm is yours (users kept, same secret)'
+    } else { Fail 'identity realm kept' }
     # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
     $dsys = Join-Path $Work 'system-docker'
     New-Item -ItemType Directory -Path $dsys -Force | Out-Null
@@ -826,7 +851,7 @@ namespace Catalog.Infrastructure.Migrations
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'spec', 'run', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js') {
+    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }

@@ -753,6 +753,21 @@ echo "// mine" >> "$GW/Program.cs"
   && [[ -f "$GW/Program.cs" ]] \
   && pass "gateway: proxy mode drops OpenID Connect, off takes it out of the AppHost; your Program.cs stays" || fail "gateway proxy/off"
 "${MSG[@]}" gateway on bff --path "$SYS" >/dev/null   # stays on: the Studio and the AppHost build (online) use it
+# Local identity provider (stratum identity keycloak): Keycloak in aspire run, wired to the BFF gateway.
+"${MSG[@]}" identity keycloak --path "$SYS" >/dev/null
+REALM="$SYS/Shop.AppHost/Realms/shop.json"
+grep -q '<StratumIdentity>keycloak</StratumIdentity>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && grep -q 'Aspire.Hosting.Keycloak' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && grep -q 'builder.AddKeycloak("keycloak", 8180).WithRealmImport("Realms");' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q '"Gateway__Oidc__ClientId", "shop-gateway"' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q '"clientId": "shop-gateway"' "$REALM" && grep -q '"audience-orders"' "$REALM" && grep -q '"username": "demo"' "$REALM" \
+  && pass "identity: Keycloak realm (gateway client, audiences, demo user) wired to the BFF in aspire run" || fail "identity keycloak"
+sed -i 's/"username": "demo"/"username": "mine"/' "$REALM"
+SECRET="$(grep -o '"secret": "[^"]*"' "$REALM")"
+"${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
+grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REALM")" == "$SECRET" ]] \
+  && "${MSG[@]}" identity --path "$SYS" | grep -q 'demo / demo' \
+  && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
 # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
 DSYS="$WORK/system-docker"; mkdir -p "$DSYS"; cp -r "$SYS/orders" "$SYS/billing" "$DSYS/"
 "${MSG[@]}" aspire --path "$DSYS" --name Store >/dev/null
@@ -814,7 +829,7 @@ for s in Orders Billing Notifications; do
   echo "$HOME_HTML" | grep -q ">$s<" || fail "studio: $s missing on the system page"
 done
 pass "studio lists the services of the system"
-for p in services events spec run templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
+for p in services events spec run system/files templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"

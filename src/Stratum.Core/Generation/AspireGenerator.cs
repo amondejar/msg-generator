@@ -19,6 +19,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
     /// <summary>The gateway's mode (proxy or bff), or null when the system has no gateway.</summary>
     public string? Gateway { get; init; }
 
+    /// <summary>The identity provider for development (keycloak), or null.</summary>
+    public string? Identity { get; init; }
+
     /// <summary>Things to know (routes of the gateway left out...).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 }
@@ -201,7 +204,9 @@ public static class AspireGenerator
 
     /// <param name="deploy">Deploy targets to set (null keeps the ones the AppHost has).</param>
     /// <param name="gateway">The gateway's mode (proxy or bff), "none" to take it out; null keeps the AppHost's.</param>
-    public static AspireResult Generate(string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null)
+    /// <param name="identity">"keycloak" for a local identity provider in "aspire run", "none" to take it out; null keeps the AppHost's.</param>
+    public static AspireResult Generate(
+        string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -231,6 +236,11 @@ public static class AspireGenerator
             : GatewayGenerator.Modes.Contains(gateway.Trim().ToLowerInvariant()) ? gateway.Trim().ToLowerInvariant()
             : throw new StratumException($"No conozco el modo de gateway '{gateway}'. Modos: {string.Join(", ", GatewayGenerator.Modes)}.");
 
+        identity = identity is null ? IdentityGenerator.Mode(root, appHostName)
+            : identity.Trim().ToLowerInvariant() is "" or "none" or "off" ? null
+            : identity.Trim().Equals(IdentityGenerator.Keycloak, StringComparison.OrdinalIgnoreCase) ? IdentityGenerator.Keycloak
+            : throw new StratumException($"No conozco el proveedor de identidad '{identity}'. Hay: {IdentityGenerator.Keycloak} (o none para quitarlo).");
+
         var appHost = $"{appHostName}.AppHost";
         var created = new List<string>();
         var updated = new List<string>();
@@ -259,7 +269,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -276,10 +286,14 @@ public static class AspireGenerator
 
             // The gateway ("stratum gateway"): its mode in <StratumGateway>.
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*(<!-- The gateway[^>]*-->[ \t]*\r?\n[ \t]*)?<StratumGateway>[^<]*</StratumGateway>[ \t]*\r?\n?", string.Empty);
-            if (gateway is not null
-                && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumIdentity>[^<]*</StratumIdentity>[ \t]*\r?\n?", string.Empty);
+            foreach (var (property, value) in new[] { ("StratumIdentity", identity), ("StratumGateway", gateway) })
             {
-                cleaned = cleaned.Insert(exeLine.Index + exeLine.Length, $"{exeLine.Groups[1].Value}<StratumGateway>{gateway}</StratumGateway>{exeLine.Groups[2].Value}");
+                if (value is not null
+                    && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
+                {
+                    cleaned = cleaned.Insert(exeLine.Index + exeLine.Length, $"{exeLine.Groups[1].Value}<{property}>{value}</{property}>{exeLine.Groups[2].Value}");
+                }
             }
 
             // Deploy targets ("stratum deploy"): their packages and the <StratumDeploy> property follow the targets.
@@ -359,13 +373,14 @@ public static class AspireGenerator
         }
 
         var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated);
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway));
+        var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Notes = notes };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Notes = notes };
     }
 
-    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway)
+    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity)
     {
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
         var packages = new StringBuilder();
@@ -389,6 +404,11 @@ public static class AspireGenerator
             packages.Append($"    <PackageReference Include=\"Aspire.Hosting.Azure.ServiceBus\" Version=\"{AspireVersion}\" />\n");
         }
 
+        if (identity == IdentityGenerator.Keycloak)
+        {
+            packages.Append($"    <PackageReference Include=\"Aspire.Hosting.Keycloak\" Version=\"{IdentityGenerator.KeycloakVersion}\" />\n");
+        }
+
         if (deploy.Contains(DeployDocker))
         {
             packages.Append($"    <PackageReference Include=\"Aspire.Hosting.Docker\" Version=\"{AspireVersion}\" />\n");
@@ -410,7 +430,8 @@ public static class AspireGenerator
 
         var deployProperty = (deploy.Count == 0 ? string.Empty
             : $"    <!-- Where \"aspire deploy\" takes the system: stratum deploy add|remove docker|azure. -->\n    <StratumDeploy>{string.Join(';', deploy)}</StratumDeploy>\n")
-            + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n");
+            + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n")
+            + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n");
 
         // Relative to the AppHost folder; absolute for a service on another drive.
         var projects = string.Concat(services.Select(s =>
@@ -473,7 +494,7 @@ public static class AspireGenerator
             """;
     }
 
-    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway)
+    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret)
     {
         var body = new StringBuilder();
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -658,6 +679,11 @@ public static class AspireGenerator
             properties += $"\n\n    /// <summary>The gateway (YARP): e.g. .WithEnvironment(\"Gateway__Frontend__Url\", ...) or the OIDC settings of the BFF.</summary>\n" +
                           $"    public required IResourceBuilder<ProjectResource> {property} {{ get; init; }}";
             assignments += $"\n            {property} = systemGateway,";
+        }
+
+        if (identitySecret is not null)
+        {
+            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable));
         }
 
         return $$"""

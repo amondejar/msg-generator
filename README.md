@@ -16,6 +16,9 @@ Stratum genera microservicios .NET 10 desde la línea de comandos o desde un edi
 
 Nada se escribe en disco hasta que revisas los cambios (con su diff) y los aplicas.
 
+**Código del sistema** (menú Sistema) hace lo mismo con el AppHost (`AppHost.cs`, el realm de Keycloak) y el gateway
+(`Program.cs`, `appsettings.json` con su proveedor de identidad o CORS, `wwwroot`).
+
 **Tu código** edita en el navegador los archivos tuyos del servicio (handlers, endpoints propios, reglas de las
 operaciones, appsettings, `.http`…), también con el Studio en otra máquina: Guardar (o Ctrl+S) los escribe respetando
 sus saltos de línea y su BOM, y **+ Archivo nuevo** crea uno con el namespace de su carpeta. No salen los `*.g.cs`, el
@@ -210,6 +213,29 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
   - Con varias réplicas del gateway, comparte las claves de Data Protection (cifran la cookie).
 - Traza única: frontend → gateway → servicio en el dashboard de Aspire, con el mismo `X-Correlation-ID`.
 - En el Studio: **Ejecutar → Gateway (BFF)**. Asistentes de IA: `set_gateway`.
+
+### Proveedor de identidad local (`stratum identity keycloak`)
+
+Para probar el login sin montar nada: Keycloak dentro del AppHost, **solo en `aspire run`** (desplegado no se usa: allí
+configuras tu proveedor real en `Gateway:Oidc` y `Auth:Authority`).
+
+```bash
+stratum identity keycloak       # lo añade
+stratum identity                # qué hay y cómo entrar
+stratum identity none           # lo quita (el realm se queda)
+```
+
+- Arranca en `http://localhost:8180` con el realm del sistema (`Shop.AppHost/Realms/shop.json`):
+  - `shop-gateway`: el cliente del gateway BFF, ya configurado (el AppHost le pasa `Gateway:Oidc`). Abre el gateway →
+    *Sign in* → `demo` / `demo`.
+  - `shop-spa`: un cliente público, para un frontend que inicie sesión por su cuenta (modo proxy).
+  - Una audiencia por servicio en los tokens: los servicios con **Autenticación** los aceptan (el AppHost les pasa
+    `Auth:Authority`, `Auth:Audience` y `Auth:RequireHttpsMetadata=false`, porque Keycloak va por http en local).
+- El realm es tuyo: añade usuarios, roles o clientes. Stratum solo mantiene los mappers `audience-*` al día con los
+  servicios. Se importa en cada arranque: lo que cambies en la consola de Keycloak no se guarda, pon en el archivo lo
+  que quieras conservar.
+- En el Studio: **Ejecutar → Gateway (BFF) → Proveedor de identidad local**, y el realm en **Código del sistema**.
+  Asistentes de IA: `set_identity`.
 
 ## `stratum add entity`
 
@@ -1052,4 +1078,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 31. ✅ Al eliminar un servicio, borrar también su base de datos del contenedor (`--drop-database`).
 32. ✅ Gateway único (YARP) para el frontend, en modo proxy o BFF (`stratum gateway`).
 33. ✅ Editar tu código desde el Studio (Tu código), sin salir del navegador.
+34. ✅ Proveedor de identidad local (Keycloak) para el BFF y los servicios con Autenticación; Código del sistema en el Studio.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
