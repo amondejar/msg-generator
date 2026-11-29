@@ -56,6 +56,7 @@
                         <span class="badge">@(current.Broker switch { MessagingSettings.Kafka => "kafka", MessagingSettings.AzureServiceBus => "service bus", _ => L("memoria", "memory") })</span>
                     }
                 </NavLink>
+                <NavLink class="nav" href="service/files" ActiveClass="active"><Icon Name="edit" /> @L("Tu código", "Your code")</NavLink>
                 <NavLink class="nav" href="service/code" ActiveClass="active"><Icon Name="code" /> @L("Código generado", "Generated code")</NavLink>
                 <NavLink class="nav" href="service/build" ActiveClass="active"><Icon Name="build" /> @L("Compilar y probar", "Build and test")</NavLink>
                 <NavLink class="nav" href="service/spec" ActiveClass="active"><Icon Name="spec" /> @L("Especificación", "Specification")</NavLink>

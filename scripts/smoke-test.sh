@@ -814,7 +814,7 @@ for s in Orders Billing Notifications; do
   echo "$HOME_HTML" | grep -q ">$s<" || fail "studio: $s missing on the system page"
 done
 pass "studio lists the services of the system"
-for p in services events spec run templates service entities service/data service/messaging service/code service/build service/spec service/remove apply; do
+for p in services events spec run templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"

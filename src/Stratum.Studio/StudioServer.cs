@@ -34,7 +34,8 @@ public static class StudioServer
         builder.Services.AddSingleton<MigrationAssistant>();
         builder.Services.AddSingleton<EditorLauncher>();
         builder.Services.AddSingleton<BuildRunner>();
-        builder.Services.AddRazorComponents().AddInteractiveServerComponents();
+        builder.Services.AddRazorComponents().AddInteractiveServerComponents()
+            .AddHubOptions(hub => hub.MaximumReceiveMessageSize = 1024 * 1024);   // the editor of "Your code" sends whole files
 
         var app = builder.Build();
         app.UseAntiforgery();

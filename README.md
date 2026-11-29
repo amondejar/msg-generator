@@ -12,9 +12,14 @@ Stratum genera microservicios .NET 10 desde la línea de comandos o desde un edi
 - **Sistema:** Resumen (cifras y accesos rápidos), Servicios (crear, en cualquier carpeta, o añadir uno existente),
   Mapa de eventos, Ejecutar (Aspire) y Plantillas del equipo.
 - **Servicio** (el que eliges en el selector): General (arquitectura y features), Entidades, Datos y migraciones,
-  Mensajería (broker, eventos que publica y que escucha), Código generado y Revisar y aplicar.
+  Mensajería (broker, eventos que publica y que escucha), Tu código, Código generado y Revisar y aplicar.
 
 Nada se escribe en disco hasta que revisas los cambios (con su diff) y los aplicas.
+
+**Tu código** edita en el navegador los archivos tuyos del servicio (handlers, endpoints propios, reglas de las
+operaciones, appsettings, `.http`…), también con el Studio en otra máquina: Guardar (o Ctrl+S) los escribe respetando
+sus saltos de línea y su BOM, y **+ Archivo nuevo** crea uno con el namespace de su carpeta. No salen los `*.g.cs`, el
+`stratum.json` ni `bin`/`obj`: lo de Stratum se cambia con el modelo. Después, **Compilar y probar** dice si compila.
 
 ```bash
 stratum new Orders                 # servicio completo (vertical slice)
@@ -1046,4 +1051,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 30. ✅ Despliegue opcional con Docker Compose o Azure Container Apps (`stratum deploy`, `aspire deploy`).
 31. ✅ Al eliminar un servicio, borrar también su base de datos del contenedor (`--drop-database`).
 32. ✅ Gateway único (YARP) para el frontend, en modo proxy o BFF (`stratum gateway`).
+33. ✅ Editar tu código desde el Studio (Tu código), sin salir del navegador.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
