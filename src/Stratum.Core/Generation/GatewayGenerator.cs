@@ -130,9 +130,9 @@ public static partial class GatewayGenerator
             {
                 // Packages: the missing ones are added, the other mode's go (OpenID Connect), Stratum's are brought up to this version.
                 var existing = File.ReadAllText(path);
-                var text = ProjectFileMerger.MergeItems(existing, content) ?? existing;
+                var text = StratumPackageVersions(existing);
+                text = ProjectFileMerger.MergeItems(text, content) ?? text;
                 text = ProjectFileMerger.RemoveItems(text, Render(file, mode == Bff ? Proxy : Bff), content) ?? text;
-                text = StratumPackageVersions(text);
                 if (text != existing)
                 {
                     File.WriteAllText(path, text);
@@ -149,13 +149,19 @@ public static partial class GatewayGenerator
     }
 
     /// <summary>StratumKit.* packages of an older version → this one (never down).</summary>
-    private static string StratumPackageVersions(string csproj) =>
-        Regex.Replace(csproj, "(<PackageReference\\s+Include=\"StratumKit\\.[^\"]+\"\\s+Version=\")(?<v>[^\"]+)(\")", m =>
-            Version.TryParse(m.Groups["v"].Value.Split('-')[0], out var current)
+    private static string StratumPackageVersions(string csproj)
+    {
+        // 0.45–0.47 wrote the new version next to the old one without the closing quote (Version="0.47.00.45.0 />): repaired.
+        var repaired = Regex.Replace(csproj,
+            "(?<start><PackageReference\\s+Include=\"StratumKit\\.[^\"]+\"\\s+Version=\")\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?\\d+\\.\\d+\\.\\d+(-[0-9A-Za-z.]+)?\\s*/>",
+            m => m.Groups["start"].Value + StratumInfo.Version + "\" />");
+        return Regex.Replace(repaired, "(?<start><PackageReference\\s+Include=\"StratumKit\\.[^\"]+\"\\s+Version=\")(?<version>[^\"]+)(?<end>\")", m =>
+            Version.TryParse(m.Groups["version"].Value.Split('-')[0], out var current)
             && Version.TryParse(StratumInfo.Version.Split('-')[0], out var stratum)
             && current < stratum
-                ? m.Groups[1].Value + StratumInfo.Version + m.Groups[3].Value
+                ? m.Groups["start"].Value + StratumInfo.Version + m.Groups["end"].Value
                 : m.Value);
+    }
 
     private static void Write(string path, string relative, string content, List<string> created, List<string> updated, bool overwrite)
     {

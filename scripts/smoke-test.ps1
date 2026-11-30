@@ -776,6 +776,13 @@ namespace Catalog.Infrastructure.Migrations
     if ($realmText.Contains('"username": "mine"') -and ([regex]'"secret": "[^"]*"').Match($realmText).Value -eq $secret -and "$idStatus".Contains('demo / demo')) {
         Pass 'identity: the realm is yours (users kept, same secret)'
     } else { Fail 'identity realm kept' }
+    $gwProj = Join-Path $gw 'Shop.Gateway.csproj'
+    Set-Content -Path $gwProj -Value ((Get-Content $gwProj -Raw) -replace '(Include="StratumKit\.ServiceDefaults" Version=")[^"]*"', '${1}0.1.0"') -NoNewline
+    Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
+    $gwProjText = Get-Content $gwProj -Raw
+    if ($gwProjText -match 'Include="StratumKit\.ServiceDefaults" Version="[0-9][^" ]*" />' -and -not $gwProjText.Contains('Version="0.1.0"')) {
+        Pass 'gateway: an older StratumKit version is brought up to this one (well-formed)'
+    } else { Fail 'gateway package version' }
     # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
     $dsys = Join-Path $Work 'system-docker'
     New-Item -ItemType Directory -Path $dsys -Force | Out-Null

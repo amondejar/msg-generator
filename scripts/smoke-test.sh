@@ -768,6 +768,10 @@ SECRET="$(grep -o '"secret": "[^"]*"' "$REALM")"
 grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REALM")" == "$SECRET" ]] \
   && "${MSG[@]}" identity --path "$SYS" | grep -q 'demo / demo' \
   && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
+sed -i 's/\(Include="StratumKit.ServiceDefaults" Version="\)[^"]*"/\10.1.0"/' "$GW/Shop.Gateway.csproj"
+"${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
+grep -Eq 'Include="StratumKit.ServiceDefaults" Version="[0-9][^" ]*" />' "$GW/Shop.Gateway.csproj" && ! grep -q 'Version="0.1.0"' "$GW/Shop.Gateway.csproj" \
+  && pass "gateway: an older StratumKit version is brought up to this one (well-formed)" || fail "gateway package version"
 # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
 DSYS="$WORK/system-docker"; mkdir -p "$DSYS"; cp -r "$SYS/orders" "$SYS/billing" "$DSYS/"
 "${MSG[@]}" aspire --path "$DSYS" --name Store >/dev/null
