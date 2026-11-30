@@ -29,6 +29,7 @@ using {{Service}}.Infrastructure.Persistence.Replicas;
 using {{Service}}.Api.Replicas;
 // @stratum:end
 // @stratum:end
+using Microsoft.AspNetCore.HttpOverrides;
 // @stratum:if openApi
 using Scalar.AspNetCore;
 // @stratum:end
@@ -44,6 +45,10 @@ internal static class StratumWiring
         ArgumentNullException.ThrowIfNull(builder);
 
         builder.AddStratumServiceDefaults();
+        // Behind the gateway ("stratum gateway"): its address, scheme and prefix (/services/<name>), so links and the
+        // OpenAPI document point to the gateway (Scalar opened through it calls it). Trusted only from loopback (the default).
+        builder.Services.Configure<ForwardedHeadersOptions>(options => options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedHost | ForwardedHeaders.XForwardedPrefix);
         // @stratum:if observability
         builder.AddStratumOpenTelemetry("{{service-kebab}}");
         // @stratum:end
@@ -101,6 +106,7 @@ internal static class StratumWiring
     {
         ArgumentNullException.ThrowIfNull(app);
 
+        app.UseForwardedHeaders();          // first: everything after sees the gateway's address (see AddStratumWiring)
         app.UseStratumServiceDefaults();
         // @stratum:if auth
         app.UseAuthentication();

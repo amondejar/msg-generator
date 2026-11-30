@@ -783,6 +783,11 @@ namespace Catalog.Infrastructure.Migrations
     if ($gwProjText -match 'Include="StratumKit\.ServiceDefaults" Version="[0-9][^" ]*" />' -and -not $gwProjText.Contains('Version="0.1.0"')) {
         Pass 'gateway: an older StratumKit version is brought up to this one (well-formed)'
     } else { Fail 'gateway package version' }
+    $ordersWiring = Get-Content (Join-Path $sys 'orders\src\Orders.Api\StratumWiring.g.cs') -Raw
+    if ((Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('["RequestHeader"] = "X-Forwarded-Prefix"') `
+        -and $ordersWiring.Contains('app.UseForwardedHeaders();') -and $ordersWiring.Contains('ForwardedHeaders.XForwardedPrefix')) {
+        Pass 'gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)'
+    } else { Fail 'gateway forwarded prefix' }
     # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
     $dsys = Join-Path $Work 'system-docker'
     New-Item -ItemType Directory -Path $dsys -Force | Out-Null

@@ -772,6 +772,10 @@ sed -i 's/\(Include="StratumKit.ServiceDefaults" Version="\)[^"]*"/\10.1.0"/' "$
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
 grep -Eq 'Include="StratumKit.ServiceDefaults" Version="[0-9][^" ]*" />' "$GW/Shop.Gateway.csproj" && ! grep -q 'Version="0.1.0"' "$GW/Shop.Gateway.csproj" \
   && pass "gateway: an older StratumKit version is brought up to this one (well-formed)" || fail "gateway package version"
+grep -q '\["RequestHeader"\] = "X-Forwarded-Prefix"' "$GW/GatewayWiring.g.cs" \
+  && grep -q 'app.UseForwardedHeaders();' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
+  && grep -q 'ForwardedHeaders.XForwardedPrefix' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
+  && pass "gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)" || fail "gateway forwarded prefix"
 # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
 DSYS="$WORK/system-docker"; mkdir -p "$DSYS"; cp -r "$SYS/orders" "$SYS/billing" "$DSYS/"
 "${MSG[@]}" aspire --path "$DSYS" --name Store >/dev/null

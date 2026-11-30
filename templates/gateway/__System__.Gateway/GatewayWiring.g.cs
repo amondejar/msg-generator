@@ -155,7 +155,14 @@ internal static class GatewayWiring
                 RouteId = $"services-{service}",
                 ClusterId = service,
                 Match = new RouteMatch { Path = $"{ServicesPrefix}/{service}/{{**rest}}" },
-                Transforms = [new Dictionary<string, string> { ["PathRemovePrefix"] = $"{ServicesPrefix}/{service}" }],
+                Transforms =
+                [
+                    new Dictionary<string, string> { ["PathRemovePrefix"] = $"{ServicesPrefix}/{service}" },
+                    // The service learns the prefix it is under, besides the gateway's host and scheme: its links and its
+                    // OpenAPI document point here, so its Scalar opened through the gateway calls the gateway (no CORS).
+                    new Dictionary<string, string> { ["X-Forwarded"] = "Set", ["Prefix"] = "Off" },
+                    new Dictionary<string, string> { ["RequestHeader"] = "X-Forwarded-Prefix", ["Set"] = $"{ServicesPrefix}/{service}" },
+                ],
             });
         }
 
