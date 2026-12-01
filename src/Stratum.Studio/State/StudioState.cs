@@ -415,11 +415,16 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
         var count = Plan.Changes.Count;
         lastOwnWrite = DateTimeOffset.UtcNow;
-        Plan.Apply();
         var full = FullPath(Current.Directory);
+        var before = HasEntitiesInDatabase(full);
+        Plan.Apply();
         WorkspaceFile.Add(Workspace, full);   // no-op inside the workspace
         Reload();
         LastMessage = L($"✔ {count} archivo(s) escritos en {full}", $"✔ {count} file(s) written in {full}");
+
+        // Its first entities: the Initial migration goes now, before the first run (ApplyPage creates it). Without it
+        // the first run creates the tables with EnsureCreated, and later changes never reach the database.
+        InitialMigrationFor = !before && HasEntitiesInDatabase(full) && Unmigrated(full) ? full : null;
 
         if (Services.FirstOrDefault(s => FullPath(s.Directory) == full) is { } service)
         {
@@ -450,6 +455,38 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+    }
+
+    /// <summary>The service whose first entities were just applied (its Initial migration is due), or null.</summary>
+    public string? InitialMigrationFor { get; private set; }
+
+    /// <summary>Services with entities in a database and no migration: their first run would create the tables without one.</summary>
+    public IReadOnlyList<WorkspaceService> WithoutMigrations =>
+        [.. Services.Where(s => s.Definition.Persistence is not null && s.Definition.Entities.Count > 0 && Unmigrated(FullPath(s.Directory)))];
+
+    private static bool HasEntitiesInDatabase(string serviceDirectory)
+    {
+        try
+        {
+            return File.Exists(Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName))
+                   && ServicePlanner.Load(serviceDirectory) is { Persistence: not null, Entities.Count: > 0 };
+        }
+        catch (StratumException)
+        {
+            return false;
+        }
+    }
+
+    private static bool Unmigrated(string serviceDirectory)
+    {
+        try
+        {
+            return MigrationReviewer.List(serviceDirectory, ServicePlanner.Load(serviceDirectory)).Count == 0;
+        }
+        catch (StratumException)
+        {
+            return false;
         }
     }
 

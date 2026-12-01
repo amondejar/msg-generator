@@ -1,0 +1,214 @@
+# End to end (PowerShell 5.1 or 7+): generates a small system with Stratum, runs it for real (Aspire: Postgres and
+# Kafka in Docker) and calls it through its gateway: create and read, validation, an event that reaches the other
+# service, the initial load of a replica, and Scalar through the gateway. It needs Docker Desktop (or Podman) running
+# and nuget.org; it takes a few minutes (the first time, pulling the images).
+#
+# Usage (from the repo root):
+#   powershell -ExecutionPolicy Bypass -File scripts\e2e-test.ps1          builds and packs Stratum first
+#   scripts\e2e-test.ps1 -Stratum <stratum.dll> -Packages <folder>        (what smoke-test.ps1 passes)
+#   -TimeoutSeconds 900                                                    to wait longer for the system
+param(
+    [string]$Stratum,
+    [string]$Packages,
+    [int]$TimeoutSeconds = 600
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Net.Http
+
+$Root = Split-Path -Parent $PSScriptRoot
+$Work = Join-Path ([IO.Path]::GetTempPath()) ("stratum-e2e-" + [guid]::NewGuid().ToString('N'))
+$AppHost = $null
+$AppLog = Join-Path $Work 'apphost.log'
+$Http = New-Object System.Net.Http.HttpClient
+$Http.Timeout = [TimeSpan]::FromSeconds(30)
+New-Item -ItemType Directory -Path $Work | Out-Null
+
+function Pass([string]$msg) { Write-Host "  [OK]   $msg" -ForegroundColor Green }
+function Fail([string]$msg) {
+    Write-Host "  [FAIL] $msg" -ForegroundColor Red
+    foreach ($log in $AppLog, "$AppLog.err") {
+        if (Test-Path $log) { Write-Host "  --- $(Split-Path $log -Leaf) (last lines) ---"; Get-Content $log -Tail 40 | Out-Host }
+    }
+    throw "End-to-end test failed: $msg"
+}
+
+# Runs dotnet, hides its output unless it fails (5.1 turns stderr lines into errors: relaxed here).
+function Invoke-Dotnet {
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & dotnet @args 2>&1 | ForEach-Object { "$_" }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+    if ($code -ne 0) {
+        $out | Where-Object { $_ -match ' error ' } | Select-Object -Unique -First 20 | Out-Host
+        if (-not ($out | Where-Object { $_ -match ' error ' })) { $out | Select-Object -Last 30 | Out-Host }
+        Fail "dotnet $($args -join ' ') (exit $code)"
+    }
+}
+
+# An HTTP call that never throws for a status code: Status (0 when nothing answers), Body (text), Json, Location.
+function Call([string]$Method, [string]$Url, [string]$Json = $null) {
+    $request = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($Method)), $Url)
+    if ($Json) { $request.Content = New-Object System.Net.Http.StringContent($Json, [Text.Encoding]::UTF8, 'application/json') }
+    try {
+        $response = $Http.SendAsync($request).GetAwaiter().GetResult()
+    } catch {
+        return [pscustomobject]@{ Status = 0; Body = $_.Exception.Message; Json = $null; Location = $null }
+    }
+    $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    $parsed = $null
+    if ($body -and $response.Content.Headers.ContentType -and $response.Content.Headers.ContentType.MediaType -like '*json*') {
+        try { $parsed = $body | ConvertFrom-Json } catch { $parsed = $null }
+    }
+    $location = if ($response.Headers.Location) { $response.Headers.Location.ToString() } else { $null }
+    return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $body; Json = $parsed; Location = $location }
+}
+
+function Short([string]$text) { if ($text -and $text.Length -gt 400) { $text.Substring(0, 400) + '...' } else { $text } }
+
+try {
+    Write-Host '> End to end (a system running for real)' -ForegroundColor Cyan
+    $runtime = if ($env:DOTNET_ASPIRE_CONTAINER_RUNTIME) { $env:DOTNET_ASPIRE_CONTAINER_RUNTIME } else { 'docker' }
+    $running = $false
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $runtime info *> $null; $running = $LASTEXITCODE -eq 0 } catch { $running = $false } finally { $ErrorActionPreference = $eap }
+    if (-not $running) {
+        Write-Host "  - $runtime isn't running: skipped (start Docker Desktop or Podman and run scripts\e2e-test.ps1)" -ForegroundColor Yellow
+        return
+    }
+    if ($runtime -eq 'docker') {
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { $osType = (& docker info --format '{{.OSType}}' 2>$null | Out-String).Trim() } finally { $ErrorActionPreference = $eap }
+        if ($osType -ne 'linux') {
+            Write-Host '  - Docker runs Windows containers: skipped (Postgres and Kafka need Linux containers)' -ForegroundColor Yellow
+            return
+        }
+    }
+
+    if (-not $Stratum -or -not $Packages) {
+        $Packages = Join-Path $Work 'packages'
+        $sln = Join-Path $Root 'Stratum.slnx'
+        Invoke-Dotnet build $sln -c Release -v q -nologo
+        Invoke-Dotnet pack $sln -c Release --no-build -o $Packages -v q -nologo
+        $globalLine = (& dotnet nuget locals global-packages --list | Out-String).Trim()
+        $global = $globalLine.Substring($globalLine.IndexOf(':') + 1).Trim()
+        Get-ChildItem $global -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'stratumkit.*' } | Remove-Item -Recurse -Force
+        $Stratum = Join-Path $Root 'src\Stratum.Cli\bin\Release\net10.0\stratum.dll'
+    }
+
+    # The system: Catalog (vertical slice) publishes Product; Orders (clean-ddd) keeps a replica of it; a gateway in front.
+    $sys = Join-Path $Work 'e2e'
+    New-Item -ItemType Directory -Path $sys | Out-Null
+    $catalog = Join-Path $sys 'catalog'
+    $orders = Join-Path $sys 'orders'
+    Invoke-Dotnet $Stratum new Catalog -o $catalog --package-source $Packages --no-tests
+    Invoke-Dotnet $Stratum add entity Product --props 'Name:string, Price:decimal' --path $catalog
+    Invoke-Dotnet $Stratum rule set Product.Name --min-length 2 --path $catalog
+    Invoke-Dotnet $Stratum messaging on --broker kafka --path $catalog
+    Invoke-Dotnet $Stratum events on Product --path $catalog
+    Invoke-Dotnet $Stratum new Orders -o $orders --architecture clean-ddd --package-source $Packages --no-tests
+    Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int' --path $orders
+    Invoke-Dotnet $Stratum messaging on --broker kafka --path $orders
+    Invoke-Dotnet $Stratum replica add $catalog Product --fields 'Name, Price' --path $orders
+    Invoke-Dotnet $Stratum aspire --name E2e --path $sys
+    Invoke-Dotnet $Stratum gateway on --path $sys
+    Pass 'generated: Catalog (publishes Product), Orders (replica of Product), gateway and AppHost'
+
+    $appHostDir = Join-Path $sys 'E2e.AppHost'
+    Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
+    Pass 'the AppHost builds (services and gateway)'
+
+    # Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
+    # "http" profile (the gateway also has "https": no development certificate needed).
+    $hostProfile = (Get-Content (Join-Path $appHostDir 'Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http
+    $gatewayProfile = (Get-Content (Join-Path $sys 'E2e.Gateway\Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http
+    $gateway = ($gatewayProfile.applicationUrl -split ';')[0].TrimEnd('/')
+    $variables = @{ ASPNETCORE_URLS = $hostProfile.applicationUrl; DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS = 'true'; DOTNET_LAUNCH_PROFILE = 'http' }
+    foreach ($p in $hostProfile.environmentVariables.PSObject.Properties) { $variables[$p.Name] = [string]$p.Value }
+    $saved = @{}
+    foreach ($name in $variables.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $variables[$name]) }
+    try {
+        $AppHost = Start-Process -FilePath 'dotnet' -ArgumentList (Join-Path $appHostDir 'bin\Debug\net10.0\E2e.AppHost.dll') `
+            -WorkingDirectory $appHostDir -RedirectStandardOutput $AppLog -RedirectStandardError "$AppLog.err" -PassThru -NoNewWindow
+    } finally {
+        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    }
+
+    Write-Host "  ... waiting for the system on $gateway (the first time Docker pulls Postgres and Kafka)"
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $started = Get-Date
+    $nextNote = 60
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ($AppHost.HasExited) { Fail "the AppHost stopped (exit $($AppHost.ExitCode))" }
+        if ((Call GET "$gateway/health/ready").Status -eq 200 -and (Call GET "$gateway/services/catalog/health/ready").Status -eq 200 `
+            -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200) { $ready = $true; break }
+        $elapsed = [int]((Get-Date) - $started).TotalSeconds
+        if ($elapsed -ge $nextNote) { Write-Host "  ... ${elapsed}s"; $nextNote += 60 }
+        Start-Sleep -Seconds 5
+    }
+    if (-not $ready) { Fail "the system isn't ready after ${TimeoutSeconds}s" }
+    Pass 'running: gateway, Catalog and Orders ready (Postgres and Kafka in containers)'
+
+    # Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
+    $created = Call POST "$gateway/api/v1/products" '{"name":"Lamp","price":19.5}'
+    if ($created.Status -ne 201) { Fail "POST /api/v1/products through the gateway: $($created.Status) $(Short $created.Body)" }
+    $product = $created.Json.id
+    $read = Call GET $created.Location
+    if ($created.Location -eq "$gateway/api/v1/products/$product" -and $read.Status -eq 200 -and $read.Json.name -eq 'Lamp') {
+        Pass "create and read through the gateway (Location: $($created.Location))"
+    } else { Fail "Location/read: '$($created.Location)' $($read.Status)" }
+
+    $invalid = Call POST "$gateway/api/v1/products" '{"name":"x","price":1}'
+    if ($invalid.Status -eq 400) { Pass 'validation: 400 through the gateway' } else { Fail "validation: $($invalid.Status) $(Short $invalid.Body)" }
+
+    $order = Call POST "$gateway/api/v1/orders" ('{"productId":"' + $product + '","quantity":2}')
+    $list = Call GET "$gateway/api/v1/orders"
+    if ($order.Status -eq 201 -and $list.Status -eq 200 -and $list.Json.total -eq 1) { Pass 'the clean-ddd service through the same gateway' } else {
+        Fail "orders: $($order.Status) $(Short $order.Body) / $($list.Status) $(Short $list.Body)"
+    }
+
+    # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
+    $processed = $false
+    $last = $null
+    for ($i = 0; $i -lt 30 -and -not $processed; $i++) {
+        $last = Call GET "$gateway/services/orders/_stratum/messaging?minutes=15"
+        if ($last.Status -eq 200 -and $last.Json) {
+            $processed = @($last.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -gt 0
+        }
+        if (-not $processed) { Start-Sleep -Seconds 2 }
+    }
+    if ($processed) { Pass 'event: ProductCreated published by Catalog, processed by Orders' } else { Fail "event not processed: $($last.Status) $(Short $last.Body)" }
+
+    # Initial load of the replica: reads Catalog's API (the AppHost gives the address).
+    $load = Call POST "$gateway/services/orders/_stratum/replicas/catalog/product/load"
+    if ($load.Status -eq 200 -and $load.Json.read -ge 1) { Pass "replica: initial load from Catalog's API ($($load.Json.read) read)" } else {
+        Fail "replica load: $($load.Status) $(Short $load.Body)"
+    }
+
+    # Scalar through the gateway: the OpenAPI document points to the gateway, so "Send" doesn't hit CORS.
+    $openApi = Call GET "$gateway/services/catalog/openapi/v1.json"
+    $scalar = Call GET "$gateway/services/catalog/scalar"
+    $server = if ($openApi.Json -and $openApi.Json.servers) { @($openApi.Json.servers)[0].url } else { $null }
+    if ($openApi.Status -eq 200 -and $server -eq "$gateway/services/catalog" -and $scalar.Status -eq 200) {
+        Pass "Scalar through the gateway: its OpenAPI points to $server"
+    } else { Fail "openapi through the gateway: $($openApi.Status) server '$server', scalar $($scalar.Status)" }
+
+    Write-Host 'End to end OK' -ForegroundColor Green
+}
+finally {
+    if ($AppHost -and -not $AppHost.HasExited) {
+        # Aspire's orchestrator (dcp) watches the AppHost: when it ends, it removes the containers it started.
+        Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 10
+    }
+    $Http.Dispose()
+    Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
+}

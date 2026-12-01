@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # End-to-end check: build + test + pack Stratum, generate services that consume the local Stratum.* packages,
 # build them with warnings-as-errors, run one and hit its endpoints, check "stratum upgrade",
-# then build and test the full variants. Usage: scripts/smoke-test.sh
+# then build and test the full variants, and run a system for real (scripts/e2e-test.sh, needs Docker).
+# Usage: scripts/smoke-test.sh   (STRATUM_SKIP_E2E=1 skips the system run)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -844,6 +845,8 @@ pass "studio pages render"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Gateway (BFF)'* && "$RUN_HTML" == *'/api/v1/orders'* && "$RUN_HTML" == *'Shop.Gateway'* ]] \
   && pass "studio: gateway section (mode and routes)" || fail "studio: gateway section"
+[[ "$RUN_HTML" == *'Sin migraciones:'*'Orders'* ]] \
+  && pass "studio: run warns about services without migrations" || fail "studio: no-migrations warning"
 ENT="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=property:Total")"
 ENUM_DLG="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=enum")"
 [[ "$ENT" == *'class="modal-backdrop"'* && "$ENT" == *'Propiedad Total'* && "$ENT" == *'Guardar y cerrar'* && "$ENUM_DLG" == *'Nuevo enumerado'* ]] \
@@ -913,6 +916,11 @@ if [[ $ONLINE == 1 ]]; then
   done
   dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys to Azure)"
   dotnet build "$DSYS/Store.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys with Docker Compose)"
+  if [[ "${STRATUM_SKIP_E2E:-0}" == 1 ]]; then
+    echo "  – end to end skipped (STRATUM_SKIP_E2E=1)"
+  else
+    bash "$ROOT/scripts/e2e-test.sh" --stratum "$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll" --packages "$PKGS"
+  fi
 else
   echo "  – nuget.org not reachable: skipped (run this script on your machine)"
 fi

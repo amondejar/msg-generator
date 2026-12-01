@@ -16,6 +16,12 @@ Stratum genera microservicios .NET 10 desde la línea de comandos o desde un edi
 
 Nada se escribe en disco hasta que revisas los cambios (con su diff) y los aplicas.
 
+**Migraciones desde el principio**: al aplicar las primeras entidades de un servicio, el Studio crea su migración
+`Initial` (con `dotnet-ef`; si falta, te lo dice). Así la base de datos nace con migraciones y cada cambio posterior de
+las entidades va en una migración nueva, revisada en **Datos y migraciones** (renombrados sin perder datos, aviso de lo
+que borra). **Ejecutar** avisa de los servicios con entidades y sin migraciones: sin ellas, el primer arranque crea las
+tablas directamente y los cambios posteriores no llegan nunca a la base de datos.
+
 **Código del sistema** (menú Sistema) hace lo mismo con el AppHost (`AppHost.cs`, el realm de Keycloak) y el gateway
 (`Program.cs`, `appsettings.json` con su proveedor de identidad o CORS, `wwwroot`).
 
@@ -987,6 +993,18 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
 ./scripts/smoke-test.sh
 ```
 
+Al final, si Docker está arrancado (con contenedores Linux), los dos lanzan la **prueba de punta a punta**
+(`scripts/e2e-test.ps1` / `scripts/e2e-test.sh`): genera un sistema pequeño (Catalog publica `Product`, Orders en
+clean-ddd guarda una réplica, gateway delante), lo arranca de verdad con Aspire (Postgres y Kafka en contenedores) y lo
+llama por el gateway: crear y leer (con `Location` apuntando al gateway), validación, el evento procesado por Orders,
+la carga inicial de la réplica y Scalar a través del gateway. Tarda unos minutos (la primera vez, lo que tarda Docker
+en bajar las imágenes). En CI corre en Ubuntu (el runner de Windows solo tiene contenedores Windows: se salta). Se
+salta con `-SkipE2e` / `STRATUM_SKIP_E2E=1`, y se puede lanzar sola:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\e2e-test.ps1
+```
+
 ### Publicar una versión en nuget.org
 
 Los paquetes se llaman **`StratumKit.*`** en nuget.org (`StratumKit.Cli`, `StratumKit.ServiceDefaults`,
@@ -1079,4 +1097,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 32. ✅ Gateway único (YARP) para el frontend, en modo proxy o BFF (`stratum gateway`).
 33. ✅ Editar tu código desde el Studio (Tu código), sin salir del navegador.
 34. ✅ Proveedor de identidad local (Keycloak) para el BFF y los servicios con Autenticación; Código del sistema en el Studio.
+35. ✅ Prueba de punta a punta: un sistema arrancado de verdad y llamado por su gateway, en el smoke test y en CI.
+36. ✅ Migración Initial automática al aplicar las primeras entidades (Studio), y aviso de servicios sin migraciones.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -1,6 +1,8 @@
 @page "/apply"
 @implements IDisposable
 @inject StudioState State
+@inject MigrationAssistant Migrations
+@inject Toolchain Tools
 
 <PageTitle>@L("Revisar y aplicar", "Review and apply") · Stratum Studio</PageTitle>
 
@@ -39,10 +41,23 @@ else
         {
             <div class="msg ok" role="status">
                 @message
+                @if (initial is { } initialDirectory)
+                {
+                    <div style="margin-top: 8px">
+                        @if (Migrations.IsCreating(initialDirectory))
+                        {
+                            <span>⏳ @L("Creando la migración Initial con sus primeras entidades (compila el servicio, tarda un poco). Espera a que termine antes de ejecutar.", "Creating the Initial migration with its first entities (it builds the service, it takes a moment). Wait for it before running.")</span>
+                        }
+                        else if (initialNote is { } note)
+                        {
+                            <span style="@(initialOk ? string.Empty : "color: var(--warn)")">@note</span>
+                        }
+                    </div>
+                }
                 <div class="row" style="margin-top: 10px">
                     @if (draft.Entities.Count > 0)
                     {
-                        <a class="btn" href="service/data">@L("Crear la migración →", "Create the migration →")</a>
+                        <a class="btn" href="service/data">@(initial is null ? L("Crear la migración →", "Create the migration →") : L("Datos y migraciones →", "Data and migrations →"))</a>
                     }
                     <a class="btn" href="run">@L("Ejecutar el sistema →", "Run the system →")</a>
                     <span class="mono hint">@L("o:", "or:") dotnet test @(draft.Directory)</span>
@@ -127,16 +142,57 @@ else
     {
         State.Initialize();
         State.Changed += OnChanged;
+        Migrations.Changed += OnChanged;
     }
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
-    public void Dispose() => State.Changed -= OnChanged;
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        Migrations.Changed -= OnChanged;
+    }
+
+    private string? initial;
+    private string? initialNote;
+    private bool initialOk;
 
     private void Apply()
     {
         selectedPath = null;
+        initial = initialNote = null;
         State.ApplyPlan();
+        if (State.InitialMigrationFor is { } directory)
+        {
+            initial = directory;
+            _ = CreateInitialAsync(directory);
+        }
+    }
+
+    /// <summary>
+    /// The first entities of a service: its Initial migration, before it ever runs. Without it, the first run creates the
+    /// tables with EnsureCreated and later changes never reach the database (nor can a first migration be applied then).
+    /// </summary>
+    private async Task CreateInitialAsync(string directory)
+    {
+        if (!await Tools.HasDotnetEfAsync())
+        {
+            (initialOk, initialNote) = (false, L("⚠ Falta dotnet-ef para crear la migración Initial: instálalo en Datos y migraciones y créala ahí antes de ejecutar el sistema.",
+                "⚠ dotnet-ef is missing to create the Initial migration: install it in Data and migrations and create it there before running the system."));
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        await InvokeAsync(StateHasChanged);
+        await Migrations.CreateAsync(directory, "Initial");
+        var status = Migrations.Get(directory);
+        var created = State.WithoutMigrations.All(s => State.FullPath(s.Directory) != directory);
+        (initialOk, initialNote) = created
+            ? (true, L("✔ Migración Initial creada: al ejecutar, la base de datos se crea con ella. Cada cambio de las entidades irá en una migración nueva (Datos y migraciones).",
+                       "✔ Initial migration created: on run, the database is created with it. Every change to the entities goes in a new migration (Data and migrations)."))
+            : (false, L("⚠ No se pudo crear la migración Initial", "⚠ The Initial migration couldn't be created")
+                      + (status.Error is { } error ? $": {error}" : L(" (mira la salida en la barra de tareas). Créala en Datos y migraciones antes de ejecutar.", " (see the output in the jobs bar). Create it in Data and migrations before running.")));
+        await InvokeAsync(StateHasChanged);
     }
 
     private static int Count(IReadOnlyList<FileChange> changes, ChangeKind kind) => changes.Count(c => c.Kind == kind);

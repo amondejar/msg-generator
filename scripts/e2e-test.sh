@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+# End to end: generates a small system with Stratum, runs it for real (Aspire: Postgres and Kafka in Docker) and calls
+# it through its gateway: create and read, validation, an event that reaches the other service, the initial load of a
+# replica, and Scalar through the gateway. It needs Docker (or Podman) running and nuget.org; it takes a few minutes
+# (the first time, pulling the images).
+#   scripts/e2e-test.sh                                   builds and packs Stratum first
+#   scripts/e2e-test.sh --stratum <stratum.dll> --packages <folder>   (what smoke-test.sh passes)
+# E2E_TIMEOUT: seconds to wait for the system to be ready (default 600).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+STRATUM=""
+PKGS=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --stratum) STRATUM="$2"; shift 2 ;;
+    --packages) PKGS="$2"; shift 2 ;;
+    *) echo "Unexpected argument: $1"; exit 2 ;;
+  esac
+done
+
+WORK="$(mktemp -d)"
+APPHOST_PID=""
+cleanup() {
+  if [[ -n "$APPHOST_PID" ]] && kill -0 "$APPHOST_PID" 2>/dev/null; then
+    kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops its containers
+    for _ in $(seq 1 60); do kill -0 "$APPHOST_PID" 2>/dev/null || break; sleep 1; done
+    kill -9 "$APPHOST_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+pass() { echo "  ✔ $1"; }
+fail() {
+  echo "  ✘ $1"
+  if [[ -f "$WORK/apphost.log" ]]; then echo "  --- AppHost (last lines) ---"; tail -40 "$WORK/apphost.log" | sed 's/^/  /'; fi
+  exit 1
+}
+
+echo "▶ End to end (a system running for real)"
+RUNTIME="${DOTNET_ASPIRE_CONTAINER_RUNTIME:-docker}"
+if ! "$RUNTIME" info >/dev/null 2>&1; then
+  echo "  – $RUNTIME isn't running: skipped (start Docker Desktop or Podman and run scripts/e2e-test.sh)"
+  exit 0
+fi
+if [[ "$RUNTIME" == docker && "$(docker info --format '{{.OSType}}' 2>/dev/null)" != linux ]]; then
+  echo "  – Docker runs Windows containers: skipped (Postgres and Kafka need Linux containers)"
+  exit 0
+fi
+
+if [[ -z "$STRATUM" || -z "$PKGS" ]]; then
+  PKGS="$WORK/packages"
+  dotnet build "$ROOT/Stratum.slnx" -c Release -v q -nologo >/dev/null
+  dotnet pack "$ROOT/Stratum.slnx" -c Release --no-build -o "$PKGS" -v q -nologo >/dev/null
+  GLOBAL="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //')"
+  rm -rf "$GLOBAL"/stratumkit.servicedefaults* "$GLOBAL"/stratumkit.ddd "$GLOBAL"/stratumkit.messaging*
+  STRATUM="$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll"
+fi
+MSG=(dotnet "$STRATUM")
+
+# The system: Catalog (vertical slice) publishes Product; Orders (clean-ddd) keeps a replica of it; a gateway in front.
+SYS="$WORK/e2e"
+mkdir -p "$SYS"
+(
+  cd "$SYS"
+  "${MSG[@]}" new Catalog -o catalog --package-source "$PKGS" --no-tests
+  "${MSG[@]}" add entity Product --props "Name:string, Price:decimal" --path catalog
+  "${MSG[@]}" rule set Product.Name --min-length 2 --path catalog
+  "${MSG[@]}" messaging on --broker kafka --path catalog
+  "${MSG[@]}" events on Product --path catalog
+  "${MSG[@]}" new Orders -o orders --architecture clean-ddd --package-source "$PKGS" --no-tests
+  "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int" --path orders
+  "${MSG[@]}" messaging on --broker kafka --path orders
+  "${MSG[@]}" replica add catalog Product --fields "Name, Price" --path orders
+  "${MSG[@]}" aspire --name E2e --path .
+  "${MSG[@]}" gateway on --path .
+) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
+pass "generated: Catalog (publishes Product), Orders (replica of Product), gateway and AppHost"
+
+dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds (services and gateway)"; }
+pass "the AppHost builds (services and gateway)"
+
+# Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
+# "http" profile (the gateway also has "https": no development certificate needed).
+read -r APP_URLS APP_ENV < <(python3 - "$SYS/E2e.AppHost/Properties/launchSettings.json" <<'PY'
+import json, shlex, sys
+profile = json.load(open(sys.argv[1]))["profiles"]["http"]
+env = dict(profile.get("environmentVariables", {}), DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS="true", DOTNET_LAUNCH_PROFILE="http")
+print(profile["applicationUrl"], " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()))
+PY
+)
+GATEWAY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/E2e.Gateway/Properties/launchSettings.json")"
+cd "$SYS/E2e.AppHost"
+eval "exec env ASPNETCORE_URLS=$APP_URLS $APP_ENV dotnet bin/Debug/net10.0/E2e.AppHost.dll" >"$WORK/apphost.log" 2>&1 &
+APPHOST_PID=$!
+cd "$ROOT"
+
+code() { curl -s -o "$WORK/body" -w '%{http_code}' "$@" || echo 000; }
+TIMEOUT="${E2E_TIMEOUT:-600}"
+echo "  … waiting for the system on $GATEWAY (the first time Docker pulls Postgres and Kafka)"
+for ((i = 0; i < TIMEOUT; i += 5)); do
+  kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped"
+  if [[ "$(code "$GATEWAY/health/ready")" == 200 && "$(code "$GATEWAY/services/catalog/health/ready")" == 200 \
+        && "$(code "$GATEWAY/services/orders/health/ready")" == 200 ]]; then
+    break
+  fi
+  (( i > 0 && i % 60 == 0 )) && echo "  … ${i}s"
+  sleep 5
+done
+[[ "$(code "$GATEWAY/services/orders/health/ready")" == 200 ]] || fail "the system isn't ready after ${TIMEOUT}s"
+pass "running: gateway, Catalog and Orders ready (Postgres and Kafka in containers)"
+
+json() { python3 -c "import json,sys; d=json.load(open('$WORK/body')); print($1)"; }
+
+# Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
+[[ "$(code -D "$WORK/headers" -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"Lamp","price":19.5}')" == 201 ]] \
+  || fail "POST /api/v1/products through the gateway: $(cat "$WORK/body")"
+PRODUCT="$(json 'd["id"]')"
+LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2-)"
+[[ "$LOCATION" == "$GATEWAY/api/v1/products/$PRODUCT" ]] && [[ "$(code "$LOCATION")" == 200 ]] && [[ "$(json 'd["name"]')" == Lamp ]] \
+  && pass "create and read through the gateway (Location: $LOCATION)" || fail "Location/read: '$LOCATION'"
+[[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"x","price":1}')" == 400 ]] \
+  && pass "validation: 400 through the gateway" || fail "validation: $(cat "$WORK/body")"
+[[ "$(code -X POST "$GATEWAY/api/v1/orders" -H 'Content-Type: application/json' -d "{\"productId\":\"$PRODUCT\",\"quantity\":2}")" == 201 ]] \
+  && [[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json 'd["total"]')" == 1 ]] \
+  && pass "the clean-ddd service through the same gateway" || fail "orders: $(cat "$WORK/body")"
+
+# The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
+RECEIVED=""
+for _ in $(seq 1 30); do
+  if [[ "$(code "$GATEWAY/services/orders/_stratum/messaging?minutes=15")" == 200 ]]; then
+    RECEIVED="$(json '[m["status"] for m in d["received"] if "product" in m["topic"].lower()]')"
+    [[ "$RECEIVED" == *processed* ]] && break
+  fi
+  sleep 2
+done
+[[ "$RECEIVED" == *processed* ]] && pass "event: ProductCreated published by Catalog, processed by Orders" || fail "event not processed: $RECEIVED $(cat "$WORK/body" | head -c 600)"
+
+# Initial load of the replica: reads Catalog's API (the AppHost gives the address).
+[[ "$(code -X POST "$GATEWAY/services/orders/_stratum/replicas/catalog/product/load")" == 200 ]] && [[ "$(json 'd["read"]')" -ge 1 ]] \
+  && pass "replica: initial load from Catalog's API ($(json 'd["read"]') read)" || fail "replica load: $(cat "$WORK/body")"
+
+# Scalar through the gateway: the OpenAPI document points to the gateway, so "Send" doesn't hit CORS.
+[[ "$(code "$GATEWAY/services/catalog/openapi/v1.json")" == 200 ]] && [[ "$(json 'd["servers"][0]["url"]')" == "$GATEWAY/services/catalog" ]] \
+  && [[ "$(code -L "$GATEWAY/services/catalog/scalar")" == 200 ]] \
+  && pass "Scalar through the gateway: its OpenAPI points to $GATEWAY/services/catalog" || fail "openapi through the gateway: $(head -c 400 "$WORK/body")"
+
+echo "✅ End to end OK"

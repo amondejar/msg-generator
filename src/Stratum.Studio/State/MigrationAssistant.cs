@@ -43,7 +43,18 @@ public sealed class MigrationAssistant(ProcessRunner runner)
     private readonly Dictionary<string, MigrationStatus> _status = new(StringComparer.Ordinal);
     private readonly Lock _lock = new();
 
+    private readonly HashSet<string> _creating = new(StringComparer.Ordinal);
+
     public event Action? Changed;
+
+    /// <summary>A migration of the service is being created (restore, build and "dotnet ef migrations add").</summary>
+    public bool IsCreating(string serviceDirectory)
+    {
+        lock (_lock)
+        {
+            return _creating.Contains(serviceDirectory);
+        }
+    }
 
     public MigrationStatus Get(string serviceDirectory)
     {
@@ -115,6 +126,32 @@ public sealed class MigrationAssistant(ProcessRunner runner)
 
     /// <summary>Creates the migration, then reviews and fixes it (pending renames become RenameColumn).</summary>
     public async Task CreateAsync(string serviceDirectory, string name)
+    {
+        lock (_lock)
+        {
+            if (!_creating.Add(serviceDirectory))
+            {
+                return;   // one at a time per service
+            }
+        }
+
+        Notify();
+        try
+        {
+            await CreateCoreAsync(serviceDirectory, name).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _creating.Remove(serviceDirectory);
+            }
+
+            Notify();
+        }
+    }
+
+    private async Task CreateCoreAsync(string serviceDirectory, string name)
     {
         var status = Get(serviceDirectory);
         var definition = ServicePlanner.Load(serviceDirectory);

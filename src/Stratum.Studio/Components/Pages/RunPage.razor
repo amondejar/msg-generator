@@ -4,6 +4,7 @@
 @inject BuildRunner Builds
 @inject ProcessRunner Runner
 @inject Toolchain Tools
+@inject MigrationAssistant Migrations
 
 <PageTitle>@L("Ejecutar", "Run") · Stratum Studio</PageTitle>
 
@@ -35,6 +36,18 @@
                     <span class="hint">@L("Genera o actualiza el AppHost y arranca todos los servicios con sus bases de datos.", "Generates or updates the AppHost and starts every service with its databases.")</span>
                 }
             </div>
+            @if (State.WithoutMigrations is { Count: > 0 } unmigrated)
+            {
+                <div class="msg warn" role="status">
+                    @L("Sin migraciones:", "No migrations:")
+                    @foreach (var service in unmigrated)
+                    {
+                        <b style="margin-left: 6px">@service.Definition.Service.Name@(Migrations.IsCreating(State.FullPath(service.Directory)) ? L(" (creándose…)", " (being created…)") : string.Empty)</b>
+                    }.
+                    @L(@<text> Al arrancar crearían sus tablas sin migración y los cambios posteriores de sus entidades no llegarían a la base de datos. Crea su migración <span class="mono">Initial</span> en <b>Datos y migraciones</b> antes de ejecutar (si ya se ejecutaron y tienen datos, pregunta antes: la migración inicial chocaría con las tablas que ya existen).</text>,
+                       @<text> On start they would create their tables without a migration, and later changes to their entities would never reach the database. Create their <span class="mono">Initial</span> migration in <b>Data and migrations</b> before running (if they already ran and have data, ask first: an initial migration would clash with the existing tables).</text>)
+                </div>
+            }
             @if (dockerMissing)
             {
                 <div class="msg warn" role="alert">@L("Hay servicios con base de datos o broker (Kafka, emulador de Service Bus) y no se encuentra Docker. Arranca Docker Desktop (o Podman) y", "There are services with a database or broker (Kafka, Service Bus emulator) and Docker isn't found. Start Docker Desktop (or Podman) and") <button type="button" class="btn" style="min-height: 30px; padding: 0 10px" @onclick="RecheckDocker">@L("vuelve a comprobar", "check again")</button>.</div>
@@ -273,6 +286,7 @@
         State.Initialize();
         systemName = AspireGenerator.DefaultSystemName(State.Workspace);   // the existing AppHost, if there is one
         Runner.Changed += OnChanged;
+        Migrations.Changed += OnChanged;
         await Task.CompletedTask;
     }
 
@@ -289,7 +303,11 @@
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
 
-    public void Dispose() => Runner.Changed -= OnChanged;
+    public void Dispose()
+    {
+        Runner.Changed -= OnChanged;
+        Migrations.Changed -= OnChanged;
+    }
 
     private async Task CheckDockerAsync()
     {
