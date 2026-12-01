@@ -32,7 +32,10 @@ remove_e2e_containers() {
       "$RUNTIME" rm -f "$id" >/dev/null 2>&1 || true
     fi
   done
-  "$RUNTIME" volume ls -q 2>/dev/null | grep -i 'e2e\.apphost' | while read -r volume; do "$RUNTIME" volume rm -f "$volume" >/dev/null 2>&1 || true; done
+  # (with pipefail, a grep that finds nothing would stop the script: hence the "|| true")
+  { "$RUNTIME" volume ls -q 2>/dev/null | grep -i 'e2e\.apphost' || true; } | while read -r volume; do
+    "$RUNTIME" volume rm -f "$volume" >/dev/null 2>&1 || true
+  done
 }
 
 cleanup() {
@@ -45,6 +48,8 @@ cleanup() {
   rm -rf "$WORK"
 }
 trap cleanup EXIT
+# A command that fails where no check expected it: say which, instead of ending without a word.
+trap 'echo "  ✘ unexpected failure at line $LINENO: $BASH_COMMAND"' ERR
 
 pass() { echo "  ✔ $1"; }
 fail() {
@@ -131,8 +136,8 @@ json() { python3 -c "import json,sys; d=json.load(open('$WORK/body')); print($1)
 # Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
 [[ "$(code -D "$WORK/headers" -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"Lamp","price":19.5}')" == 201 ]] \
   || fail "POST /api/v1/products through the gateway: $(cat "$WORK/body")"
-PRODUCT="$(json 'd["id"]')"
-LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2-)"
+PRODUCT="$(json 'd["id"]' || true)"
+LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- || true)"
 [[ "$LOCATION" == "$GATEWAY/api/v1/products/$PRODUCT" ]] && [[ "$(code "$LOCATION")" == 200 ]] && [[ "$(json 'd["name"]')" == Lamp ]] \
   && pass "create and read through the gateway (Location: $LOCATION)" || fail "Location/read: '$LOCATION'"
 [[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"x","price":1}')" == 400 ]] \
@@ -145,7 +150,7 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2-)"
 RECEIVED=""
 for _ in $(seq 1 30); do
   if [[ "$(code "$GATEWAY/services/orders/_stratum/messaging?minutes=15")" == 200 ]]; then
-    RECEIVED="$(json '[m["status"] for m in d["received"] if "product" in m["topic"].lower()]')"
+    RECEIVED="$(json '[m["status"] for m in d["received"] if "product" in (m.get("topic") or "").lower()]' || true)"
     [[ "$RECEIVED" == *processed* ]] && break
   fi
   sleep 2
