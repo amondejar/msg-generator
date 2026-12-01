@@ -848,8 +848,8 @@ pass "studio pages render"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Gateway (BFF)'* && "$RUN_HTML" == *'/api/v1/orders'* && "$RUN_HTML" == *'Shop.Gateway'* ]] \
   && pass "studio: gateway section (mode and routes)" || fail "studio: gateway section"
-[[ "$RUN_HTML" == *'Sin migraciones:'*'Orders'* ]] \
-  && pass "studio: run warns about services without migrations" || fail "studio: no-migrations warning"
+[[ "$RUN_HTML" == *'Sin migraciones:'*'Orders'*'crea antes su migración'* ]] \
+  && pass "studio: run warns about services without migrations (and creates their Initial first)" || fail "studio: no-migrations warning"
 ENT="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=property:Total")"
 ENUM_DLG="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=enum")"
 [[ "$ENT" == *'class="modal-backdrop"'* && "$ENT" == *'Propiedad Total'* && "$ENT" == *'Guardar y cerrar'* && "$ENUM_DLG" == *'Nuevo enumerado'* ]] \

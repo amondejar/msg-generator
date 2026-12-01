@@ -32,10 +32,30 @@
                 }
                 else
                 {
-                    <button type="button" class="btn btn-primary" disabled="@(State.Services.Count == 0 || dockerMissing)" @onclick="RunSystem">@L("▶ Ejecutar sistema", "▶ Run system")</button>
+                    <button type="button" class="btn btn-primary" disabled="@(State.Services.Count == 0 || dockerMissing || preparing is not null)" @onclick="RunSystem">@L("▶ Ejecutar sistema", "▶ Run system")</button>
+                    @if (preparing is not null)
+                    {
+                        <span class="hint">@preparing</span>
+                    }
                     <span class="hint">@L("Genera o actualiza el AppHost y arranca todos los servicios con sus bases de datos.", "Generates or updates the AppHost and starts every service with its databases.")</span>
                 }
             </div>
+            @if (clashes is { Count: > 0 })
+            {
+                <div class="msg err" role="alert">
+                    @foreach (var clash in clashes)
+                    {
+                        <div>@L(@<text>La base de datos de <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, en <span class="mono">@clash.Container.Name</span>) se creó <b>sin migraciones</b> en una ejecución anterior. Ahora el servicio tiene migraciones: al arrancar intentaría crear tablas que ya existen y no arrancaría.</text>,
+                                    @<text>The database of <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, in <span class="mono">@clash.Container.Name</span>) was created <b>without migrations</b> in an earlier run. Now the service has migrations: on start it would try to create tables that already exist and wouldn't start.</text>)</div>
+                    }
+                    <div style="margin-top: 6px">@L("Si son datos de prueba, bórrala: al ejecutar se crea de nuevo con sus migraciones y, a partir de ahí, cada cambio de las entidades llega con su migración. Si quieres conservar los datos, no ejecutes todavía.",
+                                                   "If it's test data, delete it: on run it is created again with its migrations and, from then on, every change of the entities arrives with its migration. To keep the data, don't run yet.")</div>
+                    <div class="row" style="margin-top: 8px; gap: 8px">
+                        <button type="button" class="btn" style="color: var(--err)" disabled="@(preparing is not null)" @onclick="DropAndRun">@L($"Borrar {string.Join(", ", clashes.Select(c => c.Name))} y ejecutar", $"Delete {string.Join(", ", clashes.Select(c => c.Name))} and run")</button>
+                        <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="() => clashes = null">@L("Cancelar", "Cancel")</button>
+                    </div>
+                </div>
+            }
             @if (State.WithoutMigrations is { Count: > 0 } unmigrated)
             {
                 <div class="msg warn" role="status">
@@ -44,8 +64,8 @@
                     {
                         <b style="margin-left: 6px">@service.Definition.Service.Name@(Migrations.IsCreating(State.FullPath(service.Directory)) ? L(" (creándose…)", " (being created…)") : string.Empty)</b>
                     }.
-                    @L(@<text> Al arrancar crearían sus tablas sin migración y los cambios posteriores de sus entidades no llegarían a la base de datos. Crea su migración <span class="mono">Initial</span> en <b>Datos y migraciones</b> antes de ejecutar (si ya se ejecutaron y tienen datos, pregunta antes: la migración inicial chocaría con las tablas que ya existen).</text>,
-                       @<text> On start they would create their tables without a migration, and later changes to their entities would never reach the database. Create their <span class="mono">Initial</span> migration in <b>Data and migrations</b> before running (if they already ran and have data, ask first: an initial migration would clash with the existing tables).</text>)
+                    @L(@<text> <b>Ejecutar sistema</b> crea antes su migración <span class="mono">Initial</span>, para que sus tablas nazcan con migraciones y los cambios posteriores de sus entidades lleguen a la base de datos (también puedes crearla tú en <b>Datos y migraciones</b>).</text>,
+                       @<text> <b>Run system</b> first creates their <span class="mono">Initial</span> migration, so their tables are born with migrations and later changes of their entities reach the database (you can also create it yourself in <b>Data and migrations</b>).</text>)
                 </div>
             }
             @if (dockerMissing)
@@ -277,6 +297,8 @@
         Builds.Start(kind, State.Workspace, kind == BuildRunner.Test ? L("Tests del sistema", "System tests") : L("Compilar el sistema", "Build the system"), solution);
 
     private string? error;
+    private string? preparing;
+    private IReadOnlyList<ServerDatabase>? clashes;
     private string systemName = string.Empty;
     private AspireResult? aspire;
     private bool dockerMissing;
@@ -321,12 +343,92 @@
         await CheckDockerAsync();
     }
 
-    private void RunSystem()
+    /// <summary>
+    /// Runs the system, after making sure every database will be born (or already is) with migrations: the services
+    /// with entities and no migration get their Initial one first, and a database an earlier run created without
+    /// migrations (EnsureCreated) stops the run with the choice of deleting it (it would clash with the migrations).
+    /// </summary>
+    private async Task RunSystem()
+    {
+        error = null;
+        clashes = null;
+        try
+        {
+            aspire = State.GenerateAppHost(systemName);   // always up to date with the services on disk
+
+            foreach (var service in State.WithoutMigrations)
+            {
+                var directory = State.FullPath(service.Directory);
+                preparing = L($"Creando la migración Initial de {service.Definition.Service.Name}…", $"Creating the Initial migration of {service.Definition.Service.Name}…");
+                StateHasChanged();
+                await Migrations.CreateAsync(directory, "Initial");
+                if (State.WithoutMigrations.Any(s => State.FullPath(s.Directory) == directory))
+                {
+                    error = L($"No se pudo crear la migración Initial de {service.Definition.Service.Name}: ", $"The Initial migration of {service.Definition.Service.Name} couldn't be created: ")
+                            + (Migrations.Get(directory).Error ?? L("mira su página Datos y migraciones.", "see its Data and migrations page."));
+                    return;
+                }
+            }
+
+            preparing = L("Comprobando las bases de datos del sistema…", "Checking the system's databases…");
+            StateHasChanged();
+            var appHost = aspire.AppHostName;
+            var services = AspireGenerator.Discover(State.Workspace);
+            var found = await Task.Run(() => ContainerDatabase.CreatedWithoutMigrations(appHost, services));
+            if (found.Count > 0)
+            {
+                clashes = found;
+                return;
+            }
+
+            Start();
+        }
+        catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            preparing = null;
+        }
+    }
+
+    /// <summary>Deletes the databases created without migrations (test data, the user said) and runs.</summary>
+    private async Task DropAndRun()
+    {
+        if (clashes is not { Count: > 0 } toDrop)
+        {
+            return;
+        }
+
+        error = null;
+        preparing = L("Borrando…", "Deleting…");
+        try
+        {
+            foreach (var database in toDrop)
+            {
+                var (ok, message) = await Task.Run(() => ContainerDatabase.Drop(database));
+                if (!ok)
+                {
+                    error = message;
+                    return;
+                }
+            }
+
+            clashes = null;
+            Start();
+        }
+        finally
+        {
+            preparing = null;
+        }
+    }
+
+    private void Start()
     {
         try
         {
-            error = null;
-            aspire = State.GenerateAppHost(systemName);   // always up to date with the services on disk
+            aspire ??= State.GenerateAppHost(systemName);
             var project = Path.Combine(State.Workspace, aspire.AppHostName, $"{aspire.AppHostName}.csproj");
             Runner.Start(ServiceCommands.DashboardJob, L("Sistema (Aspire)", "System (Aspire)"), State.Workspace, "dotnet",
                 ["run", "--project", project], ServiceCommands.DashboardUrl());

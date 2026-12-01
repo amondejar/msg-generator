@@ -84,11 +84,17 @@ public static partial class MigrationReviewer
                 File.WriteAllText(path, review.Source);
             }
 
-            if (definition.PendingRenames is not null)
+            // The renames this migration performed are done; one it doesn't have (created before the change, or a
+            // first migration that creates the table already renamed) stays pending for the next one.
+            if (definition.PendingRenames is { Count: > 0 } pending)
             {
-                File.WriteAllText(
-                    Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName),
-                    ServiceGenerator.Serialize(definition with { PendingRenames = null }));
+                var remaining = pending.Where(p => !review.Renames.Contains(p)).ToList();
+                if (remaining.Count != pending.Count)
+                {
+                    File.WriteAllText(
+                        Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName),
+                        ServiceGenerator.Serialize(definition with { PendingRenames = remaining.Count == 0 ? null : remaining }));
+                }
             }
         }
 
@@ -153,6 +159,14 @@ public static partial class MigrationReviewer
                 continue;
             }
 
+            // A migration that creates the table (the service's first one) creates it already with the new name.
+            if (upOps.Any(o => o.Method == "CreateTable" && o.Str("name") == table))
+            {
+                applied.Add(rename);
+                findings.Add(new MigrationFinding(FindingLevel.Info, $"Renombrado {label}: esta migración crea la tabla {table}, ya con {rename.To}."));
+                continue;
+            }
+
             var upDrop = upOps.FirstOrDefault(o => o.Method == "DropColumn" && o.Str("table") == table && o.Str("name") == rename.From);
             var upAdd = upOps.FirstOrDefault(o => o.Method == "AddColumn" && o.Str("table") == table && o.Str("name") == rename.To);
             var downDrop = downOps.FirstOrDefault(o => o.Method == "DropColumn" && o.Str("table") == table && o.Str("name") == rename.To);
@@ -161,7 +175,7 @@ public static partial class MigrationReviewer
             if (upDrop is null || upAdd is null || downDrop is null || downAdd is null)
             {
                 findings.Add(new MigrationFinding(FindingLevel.Warning,
-                    $"Renombrado {label}: no está en esta migración (¿se creó antes del cambio?). Revisa que la columna no se borre y se cree de nuevo."));
+                    $"Renombrado {label}: no está en esta migración (¿se creó antes del cambio?): sigue pendiente para la siguiente. Revisa que esta no borre la columna y la cree de nuevo."));
                 continue;
             }
 

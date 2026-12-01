@@ -45,6 +45,15 @@
         }
         else
         {
+            @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+            {
+                <div class="msg warn" role="status">
+                    @L(@<text><b>El sistema está en marcha.</b> Comprobar, crear o deshacer una migración compila el servicio, y mientras está arrancado sus archivos están bloqueados (en Windows): la compilación fallaría. Detenlo antes; la migración se aplica al volver a ejecutarlo.</text>,
+                       @<text><b>The system is running.</b> Checking, creating or undoing a migration builds the service, and while it runs its files are locked (on Windows): the build would fail. Stop it first; the migration is applied when you run it again.</text>)
+                    <button type="button" class="btn" style="margin-left: 6px; color: var(--err)" @onclick="StopSystem">@L("■ Detener sistema", "■ Stop system")</button>
+                </div>
+            }
+
             @* 1. Does the model have changes without a migration? *@
             <div class="row" style="align-items: center; gap: 10px">
                 @switch (status.Check)
@@ -69,7 +78,7 @@
             </div>
             @if (status.Check == ModelCheck.Failed && status.CheckOutput is { } checkOutput)
             {
-                <pre class="code" style="max-height: 180px; overflow: auto; margin: 0">@checkOutput</pre>
+                <pre class="code" style="max-height: 180px; overflow: auto; margin: 0; white-space: pre-wrap">@checkOutput</pre>
             }
 
             @if (definition.PendingRenames is { Count: > 0 } renames)
@@ -182,6 +191,8 @@
     }
 
     private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    private void StopSystem() => Runner.Stop(ServiceCommands.DashboardJob);
 
     public void Dispose()
     {

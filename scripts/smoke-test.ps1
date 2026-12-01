@@ -878,7 +878,7 @@ namespace Catalog.Infrastructure.Migrations
     $eventsHtml = $studioHttp.GetStringAsync("$studioBase/events").GetAwaiter().GetResult()
     $runHtml = $studioHttp.GetStringAsync("$studioBase/run").GetAwaiter().GetResult()
     if ($runHtml -like '*Gateway (BFF)*' -and $runHtml -like '*/api/v1/orders*' -and $runHtml -like '*Shop.Gateway*') { Pass 'studio: gateway section (mode and routes)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: gateway section' }
-    if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders')) { Pass 'studio: run warns about services without migrations' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }
+    if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders') -and $runHtml.Contains('Initial</span>, para que sus tablas')) { Pass 'studio: run warns about services without migrations (and creates their Initial first)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }
     $studioHttp.Dispose()
     Pass 'studio pages render and blazor.web.js is served (interactive UI)'
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }

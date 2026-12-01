@@ -69,6 +69,13 @@ public static partial class ServiceCommands
         return args;
     }
 
+    /// <summary>"dotnet build" of the project "dotnet ef" builds (the Api: the startup project), to see why it failed.</summary>
+    public static IReadOnlyList<string> Build(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return ["build", definition.Architecture == Architectures.CleanDdd ? $"src/{definition.Service.Name}.Api" : MigrationsProject(definition), "-nologo", "-v", "q"];
+    }
+
     public static IReadOnlyList<string> Migrations(string serviceDirectory, ServiceDefinition definition) =>
         MigrationReviewer.List(serviceDirectory, definition);
 

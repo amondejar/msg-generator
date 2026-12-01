@@ -210,6 +210,135 @@ public static class ContainerDatabase
         return Drop(new DatabaseLocation(database.Provider, database.Name, database.Container with { Running = IsRunning(database.Container) }, null));
     }
 
+    /// <summary>
+    /// The databases of the system's services that have tables but no __EFMigrationsHistory: an earlier run created
+    /// them without migrations (EnsureCreated). Now that the service has migrations, starting it would try to create
+    /// those tables again and fail. A stopped container is started for it, and stopped again. Never throws: what can't
+    /// be read is left out.
+    /// </summary>
+    public static IReadOnlyList<ServerDatabase> CreatedWithoutMigrations(string? appHost, IReadOnlyList<AspireService> services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        var found = new List<ServerDatabase>();
+        foreach (var provider in PersistenceSettings.Providers)
+        {
+            var mine = services.Where(s => s.Definition.Persistence?.Provider == provider).ToList();
+            if (mine.Count == 0 || Locate(provider, "-", appHost).Container is not { } container)
+            {
+                continue;
+            }
+
+            found.AddRange(WithContainer(container, started =>
+            {
+                var listed = ExecWithRetry(container, ListCommand(provider), started);
+                if (listed.ExitCode != 0)
+                {
+                    return [];
+                }
+
+                var names = ParseList(listed.Output).Select(row => row.Name).ToHashSet(StringComparer.Ordinal);
+                var hits = new List<ServerDatabase>();
+                foreach (var service in mine)
+                {
+                    var name = $"{service.ResourceName}-db";
+                    if (names.Contains(name)
+                        && Run(container.Runtime, ["exec", container.Id, .. SchemaCommand(provider, name)]) is { ExitCode: 0 } schema
+                        && ParseSchema(schema.Output) is { Tables: > 0, History: false })
+                    {
+                        hits.Add(new ServerDatabase(provider, name, null, container, service.Name));
+                    }
+                }
+
+                return hits;
+            }, []));
+        }
+
+        return found;
+    }
+
+    /// <summary>Runs <paramref name="body"/> with the container running (started for it and stopped again if it was stopped).</summary>
+    private static T WithContainer<T>(DatabaseContainer container, Func<bool, T> body, T whenNotStarted)
+    {
+        var started = false;
+        if (!IsRunning(container))
+        {
+            if (Run(container.Runtime, ["start", container.Id]).ExitCode != 0)
+            {
+                return whenNotStarted;
+            }
+
+            started = true;
+        }
+
+        try
+        {
+            return body(started);
+        }
+        finally
+        {
+            if (started)
+            {
+                Run(container.Runtime, ["stop", container.Id]);   // as it was
+            }
+        }
+    }
+
+    /// <summary>Right after starting, the server needs a few seconds before it accepts connections: retried until then.</summary>
+    private static (int ExitCode, string Output) ExecWithRetry(DatabaseContainer container, IReadOnlyList<string> command, bool justStarted)
+    {
+        var deadline = DateTime.UtcNow + (justStarted ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(5));
+        while (true)
+        {
+            var result = Run(container.Runtime, ["exec", container.Id, .. command]);
+            if (result.ExitCode == 0 || DateTime.UtcNow > deadline)
+            {
+                return result;
+            }
+
+            Thread.Sleep(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    /// <summary>"&lt;user tables&gt; &lt;true|false&gt;" (has __EFMigrationsHistory) from the client's output; null when unreadable.</summary>
+    internal static (int Tables, bool History)? ParseSchema(string output)
+    {
+        foreach (var line in output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var match = Regex.Match(line, @"^(\d+)\s+(true|false|t|f|1|0)$", RegexOptions.IgnoreCase);
+            if (match.Success)
+            {
+                var history = match.Groups[2].Value.ToLowerInvariant() is "true" or "t" or "1";
+                return (int.Parse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), history);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The client inside the container: how many user tables the database has, and whether EF's history table is one.</summary>
+    internal static IReadOnlyList<string> SchemaCommand(string provider, string database) => provider == PersistenceSettings.SqlServer
+        ?
+        [
+            "sh", "-c",
+            "t=/opt/mssql-tools18/bin/sqlcmd; [ -x \"$t\" ] || t=/opt/mssql-tools/bin/sqlcmd; SQLCMDPASSWORD=\"$MSSQL_SA_PASSWORD\" exec \"$t\" \"$@\"",
+            "sh", "-C", "-S", "localhost", "-U", "sa", "-b", "-h", "-1", "-W", "-d", database, "-Q",
+            "SET NOCOUNT ON; SELECT CAST((SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0) AS varchar(10)) + ' ' + CASE WHEN OBJECT_ID(N'__EFMigrationsHistory') IS NULL THEN 'false' ELSE 'true' END",
+        ]
+        :
+        [
+            "sh", "-c",
+            "PGPASSWORD=\"$POSTGRES_PASSWORD\" exec psql -U \"${POSTGRES_USER:-postgres}\" -v ON_ERROR_STOP=1 -At \"$@\"",
+            "sh", "-d", database, "-c",
+            "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema'))::text || ' ' || (EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '__EFMigrationsHistory'))::text",
+        ];
+
+    /// <summary>Deletes one database of the inventory (its container as it is now: started for it if stopped). Never throws.</summary>
+    public static (bool Ok, string Message) Drop(ServerDatabase database)
+    {
+        ArgumentNullException.ThrowIfNull(database);
+        return Drop(new DatabaseLocation(database.Provider, database.Name, database.Container with { Running = IsRunning(database.Container) }, null));
+    }
+
     private static bool IsRunning(DatabaseContainer container) =>
         Run(container.Runtime, ["inspect", "--format", "{{.State.Running}}", container.Id]) is { ExitCode: 0 } result
         && result.Output.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);

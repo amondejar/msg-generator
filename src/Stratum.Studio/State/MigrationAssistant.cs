@@ -1,5 +1,6 @@
 using Stratum.Core;
 using Stratum.Core.Generation;
+using Stratum.Core.Model;
 
 using static Stratum.Studio.Localization.I18n;
 
@@ -120,7 +121,7 @@ public sealed class MigrationAssistant(ProcessRunner runner)
             exitCode == 0 && output.Contains("No changes", StringComparison.OrdinalIgnoreCase) ? (ModelCheck.UpToDate, null)
             : output.Contains("Changes have been made", StringComparison.OrdinalIgnoreCase) ? (ModelCheck.Pending, null)
             : exitCode == 0 ? (ModelCheck.UpToDate, null)
-            : (ModelCheck.Failed, Tail(output));
+            : (ModelCheck.Failed, await ExplainBuildFailureAsync(serviceDirectory, definition, output).ConfigureAwait(false) ?? Tail(output));
         Notify();
     }
 
@@ -168,6 +169,11 @@ public sealed class MigrationAssistant(ProcessRunner runner)
         await job.Completion.ConfigureAwait(false);
         if (job.Status != JobStatus.Succeeded)
         {
+            if (job.Status == JobStatus.Failed)
+            {
+                status.Error = await ExplainBuildFailureAsync(serviceDirectory, definition, string.Join('\n', job.Output)).ConfigureAwait(false);
+            }
+
             Notify();
             return;
         }
@@ -236,7 +242,9 @@ public sealed class MigrationAssistant(ProcessRunner runner)
             File.Delete(file);
         }
 
-        status.Error = exitCode == 0 ? null : L("No se pudo generar el SQL:", "The SQL couldn't be generated:") + "\n" + Tail(output);
+        status.Error = exitCode == 0 ? null
+            : await ExplainBuildFailureAsync(serviceDirectory, definition, output).ConfigureAwait(false)
+              ?? L("No se pudo generar el SQL:", "The SQL couldn't be generated:") + "\n" + Tail(output);
         Notify();
     }
 
@@ -273,11 +281,31 @@ public sealed class MigrationAssistant(ProcessRunner runner)
             status.Sql = null;
             status.Check = ModelCheck.Pending;
         }
+        else if (job.Status == JobStatus.Failed)
+        {
+            status.Error = await ExplainBuildFailureAsync(serviceDirectory, definition, string.Join('\n', job.Output)).ConfigureAwait(false);
+        }
 
         Notify();
     }
 
     private void Notify() => Changed?.Invoke();
+
+    /// <summary>
+    /// "dotnet ef" only says "Build failed. Use dotnet build to see the errors.": then the service is built here to
+    /// tell why (its errors, or its files locked because it's running). Null when the failure wasn't a build.
+    /// </summary>
+    private static async Task<string?> ExplainBuildFailureAsync(string serviceDirectory, ServiceDefinition definition, string efOutput)
+    {
+        if (!BuildDiagnostics.IsEfBuildFailure(efOutput))
+        {
+            return null;
+        }
+
+        var (exitCode, output) = await ProcessRunner.RunAsync("dotnet", ServiceCommands.Build(definition), serviceDirectory, TimeSpan.FromMinutes(5)).ConfigureAwait(false);
+        var (es, en) = BuildDiagnostics.Explain(definition.Service.Name, exitCode, output);
+        return L(es, en);
+    }
 
     private static string Tail(string output)
     {

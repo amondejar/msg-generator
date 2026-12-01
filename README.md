@@ -19,8 +19,11 @@ Nada se escribe en disco hasta que revisas los cambios (con su diff) y los aplic
 **Migraciones desde el principio**: al aplicar las primeras entidades de un servicio, el Studio crea su migración
 `Initial` (con `dotnet-ef`; si falta, te lo dice). Así la base de datos nace con migraciones y cada cambio posterior de
 las entidades va en una migración nueva, revisada en **Datos y migraciones** (renombrados sin perder datos, aviso de lo
-que borra). **Ejecutar** avisa de los servicios con entidades y sin migraciones: sin ellas, el primer arranque crea las
-tablas directamente y los cambios posteriores no llegan nunca a la base de datos.
+que borra). **Ejecutar sistema** crea antes la migración `Initial` de los servicios con entidades que aún no tienen
+ninguna (sin ella, el primer arranque crearía las tablas directamente y los cambios posteriores no llegarían nunca a la
+base de datos). Y si una base de datos se creó así en una ejecución anterior (tiene tablas y no tiene
+`__EFMigrationsHistory`), no arranca a ciegas: avisa de que sus migraciones chocarían con esas tablas y ofrece borrarla
+(datos de prueba) antes de ejecutar.
 
 **Código del sistema** (menú Sistema) hace lo mismo con el AppHost (`AppHost.cs`, el realm de Keycloak) y el gateway
 (`Program.cs`, `appsettings.json` con su proveedor de identidad o CORS, `wwwroot`).
@@ -608,6 +611,9 @@ stratum migration review                                             # corrige l
 - En el Studio (página del servicio, sección Migraciones) es un solo paso: **Comprobar** dice si las entidades tienen cambios sin
   migración, **Crear y revisar migración** la crea y la corrige, **Ver SQL** enseña el script y **Deshacer esta migración**
   la quita (y devuelve sus renombrados a `stratum.json`) mientras no se haya aplicado.
+- Todo eso compila el servicio. Con el sistema arrancado, en Windows sus archivos están bloqueados: el Studio lo avisa con
+  un botón para detenerlo, y si la compilación falla explica por qué (archivos bloqueados o los errores del compilador),
+  en lugar del «Build failed» de `dotnet ef`.
 
 ## Eliminar un servicio
 
@@ -1115,4 +1121,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 35. ✅ Prueba de punta a punta: un sistema arrancado de verdad y llamado por su gateway, en el smoke test y en CI.
 36. ✅ Migración Initial automática al aplicar las primeras entidades (Studio), y aviso de servicios sin migraciones.
 37. ✅ Bases de datos del sistema (`stratum database`, Studio): ver cuáles usa cada servicio y borrar las que ya no usa ninguno.
+38. ✅ Ejecutar sistema crea la migración Initial que falte y detecta las bases de datos creadas sin migraciones; migraciones con el sistema arrancado (aviso y errores explicados).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
