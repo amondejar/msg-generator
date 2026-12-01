@@ -88,6 +88,8 @@ internal static partial class Cli
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
+          stratum database [list] | drop <base> [--yes]  [--path <sistema>]
+                                                 Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
           stratum identity [status] | keycloak | none  [--path <sistema>]
                                                  Proveedor de identidad local (Keycloak) para el BFF y los servicios, en aspire run
           stratum replica list | add <carpeta del publicador> <Entidad> [--fields "Name, Email"]
@@ -178,6 +180,7 @@ internal static partial class Cli
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "identity" => Identity(args[1..], output),
+            "database" => Database(args[1..], output),
             "templates" => Templates(args[1..], output),
             "import" => Import(args[1..], output),
             "enum" => Enums(args[1..], output),
@@ -930,6 +933,81 @@ internal static partial class Cli
         }
 
         return 0;
+    }
+
+    private static int Database(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum database [list] | drop <base de datos> [--yes]  [--path <carpeta del sistema>]";
+        var root = ".";
+        var yes = false;
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": root = Value(args, ref i, args[i]); break;
+                case "--yes": yes = true; break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        if (ServiceGenerator.FindDefinition(root) is not null)
+        {
+            throw new StratumException("Esta carpeta es un servicio. Las bases de datos son del sistema: ejecútalo en la carpeta que contiene tus servicios (o usa --path).");
+        }
+
+        var action = positional.Count == 0 ? "list" : positional[0].ToLowerInvariant();
+        var services = AspireGenerator.Discover(root);
+        var appHost = Directory.Exists(root) ? Path.GetFileName(Directory.GetDirectories(root, "*.AppHost").FirstOrDefault()) : null;
+        switch (action)
+        {
+            case "list" when positional.Count <= 1:
+            {
+                var inventory = ContainerDatabase.Inventory(appHost, services, startStopped: true);
+                if (inventory.Databases.Count == 0)
+                {
+                    output.WriteLine("No hay bases de datos en los contenedores del sistema.");
+                }
+
+                foreach (var database in inventory.Databases)
+                {
+                    var size = database.SizeBytes is { } bytes ? $"{bytes / 1024d / 1024d:0.0} MB" : "?";
+                    output.WriteLine($"  {database.Name,-28} {size,10}  {database.Provider,-9} {database.Container.Name,-24} "
+                                     + (database.Orphan ? "⚠ sin servicio: stratum database drop " + database.Name + " --yes" : "→ " + database.Service));
+                }
+
+                foreach (var note in inventory.Notes)
+                {
+                    output.WriteLine($"  ⚠ {note}");
+                }
+
+                return 0;
+            }
+
+            case "drop" when positional.Count == 2:
+            {
+                var name = positional[1];
+                if (!yes)
+                {
+                    output.WriteLine($"Se borraría la base de datos {name} (y todos sus datos) del contenedor del sistema, si ningún servicio la usa. Repite con --yes.");
+                    return 0;
+                }
+
+                var (ok, message) = ContainerDatabase.DropUnused(appHost, services, name);
+                output.WriteLine(ok ? $"✔ {message}" : $"✖ {message}");
+                return ok ? 0 : 1;
+            }
+
+            default:
+                throw new StratumException(usage);
+        }
     }
 
     private static string IdentityText(string name, IReadOnlyList<AspireService> services, string? gateway)

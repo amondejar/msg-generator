@@ -306,6 +306,13 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["provider"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("keycloak", "none"), ["description"] = "keycloak, o none para quitarlo." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("databases", "Bases de datos del sistema",
+            "Lista las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con su tamaño y el servicio que la usa; las que no usa ningún servicio (de uno eliminado) se pueden borrar con drop (y apply). Las de servicios vivos no se borran aquí. " + PlanNote,
+            new JsonObject
+            {
+                ["drop"] = new JsonObject { ["type"] = "string", ["description"] = "Nombre de la base de datos a borrar (solo si no la usa ningún servicio)." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
         new("remove_service", "Eliminar un servicio",
             "Elimina un servicio y lo que cuelga de él: suscripciones de otros servicios, AppHost, stratum.workspace.json y su carpeta (salvo keepFiles). Con dropDatabase borra también su base de datos del contenedor del servidor (Docker o Podman; el servidor y las demás bases de datos se quedan). Irreversible fuera de git. " + PlanNote,
             new JsonObject
@@ -399,6 +406,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
             "set_identity" => SetIdentity(args, apply),
+            "databases" => Databases(args, apply),
             "remove_service" => RemoveService(args, apply),
             _ => throw new StratumException($"Herramienta desconocida '{name}'."),
         };
@@ -748,6 +756,17 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return Run(["identity", provider, "--path", root]);
+    }
+
+    private ToolOutcome Databases(JsonObject args, bool apply)
+    {
+        var drop = args["drop"]?.GetValue<string>();
+        if (drop is null)
+        {
+            return Run(["database", "list", "--path", root]);
+        }
+
+        return apply ? Run(["database", "drop", drop, "--yes", "--path", root]) : Run(["database", "drop", drop, "--path", root]);
     }
 
     private ToolOutcome RemoveService(JsonObject args, bool apply)

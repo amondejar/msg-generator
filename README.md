@@ -243,6 +243,21 @@ stratum identity none           # lo quita (el realm se queda)
 - En el Studio: **Ejecutar → Gateway (BFF) → Proveedor de identidad local**, y el realm en **Código del sistema**.
   Asistentes de IA: `set_identity`.
 
+### Bases de datos del sistema (`stratum database`)
+
+Las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con su tamaño y el
+servicio que usa cada una. Las que no usa ningún servicio (la de un servicio eliminado sin `--drop-database`, una
+creada a mano) se pueden borrar; las de los servicios vivos no (se borran al eliminar el servicio).
+
+```bash
+stratum database                          # lista, con las que no usa ningún servicio marcadas
+stratum database drop old-orders-db --yes # borra una que no usa ningún servicio
+```
+
+Se hace con `docker exec` (psql o sqlcmd dentro del contenedor, con su propia contraseña): no hace falta nada
+instalado. Un contenedor parado se arranca para la operación y se vuelve a parar. En el Studio: **Sistema → Bases de
+datos** (borrar pide escribir el nombre). Asistentes de IA: `databases`.
+
 ## `stratum add entity`
 
 Por cada entidad genera la entidad (Id UUID v7, `CreatedAt`, `UpdatedAt`), su `IEntityTypeConfiguration`, los DTOs con validación
@@ -1099,4 +1114,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 34. ✅ Proveedor de identidad local (Keycloak) para el BFF y los servicios con Autenticación; Código del sistema en el Studio.
 35. ✅ Prueba de punta a punta: un sistema arrancado de verdad y llamado por su gateway, en el smoke test y en CI.
 36. ✅ Migración Initial automática al aplicar las primeras entidades (Studio), y aviso de servicios sin migraciones.
+37. ✅ Bases de datos del sistema (`stratum database`, Studio): ver cuáles usa cada servicio y borrar las que ya no usa ninguno.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

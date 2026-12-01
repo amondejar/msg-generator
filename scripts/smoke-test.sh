@@ -769,6 +769,9 @@ SECRET="$(grep -o '"secret": "[^"]*"' "$REALM")"
 grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REALM")" == "$SECRET" ]] \
   && "${MSG[@]}" identity --path "$SYS" | grep -q 'demo / demo' \
   && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
+DB_LIST="$("${MSG[@]}" database --path "$SYS" 2>&1)"; DB_DROP="$("${MSG[@]}" database drop orders-db --path "$SYS" 2>&1)"
+[[ "$DB_LIST" != *Exception* && "$DB_DROP" == *"Repite con --yes"* ]] \
+  && pass "stratum database: lists the system's databases; drop asks for --yes" || fail "stratum database: $DB_LIST / $DB_DROP"
 sed -i 's/\(Include="StratumKit.ServiceDefaults" Version="\)[^"]*"/\10.1.0"/' "$GW/Shop.Gateway.csproj"
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
 grep -Eq 'Include="StratumKit.ServiceDefaults" Version="[0-9][^" ]*" />' "$GW/Shop.Gateway.csproj" && ! grep -q 'Version="0.1.0"' "$GW/Shop.Gateway.csproj" \
@@ -838,7 +841,7 @@ for s in Orders Billing Notifications; do
   echo "$HOME_HTML" | grep -q ">$s<" || fail "studio: $s missing on the system page"
 done
 pass "studio lists the services of the system"
-for p in services events spec run system/files templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
+for p in services events spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"

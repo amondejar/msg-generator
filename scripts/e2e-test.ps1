@@ -69,6 +69,25 @@ function Call([string]$Method, [string]$Url, [string]$Json = $null) {
     return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $body; Json = $parsed; Location = $location }
 }
 
+# The AppHost's databases and broker are persistent containers with data volumes (they outlive the run): the ones of
+# this test (their volumes carry "E2e.AppHost") are removed before and after, so every run starts empty.
+function Remove-E2eContainers([string]$runtime) {
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($id in @(& $runtime ps -aq 2>$null)) {
+            if (-not $id) { continue }
+            $mounts = (& $runtime inspect --format '{{range .Mounts}}{{.Name}} {{.Source}} {{end}}' $id 2>$null | Out-String)
+            if ($mounts -match '(?i)e2e\.apphost') { & $runtime rm -f $id *> $null }
+        }
+        foreach ($volume in @(& $runtime volume ls -q 2>$null)) {
+            if ($volume -match '(?i)e2e\.apphost') { & $runtime volume rm -f $volume *> $null }
+        }
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+}
+
 function Short([string]$text) { if ($text -and $text.Length -gt 400) { $text.Substring(0, 400) + '...' } else { $text } }
 
 try {
@@ -134,6 +153,7 @@ try {
     foreach ($p in $hostProfile.environmentVariables.PSObject.Properties) { $variables[$p.Name] = [string]$p.Value }
     $saved = @{}
     foreach ($name in $variables.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $variables[$name]) }
+    Remove-E2eContainers $runtime   # leftovers of an earlier run (its data would be here)
     try {
         $AppHost = Start-Process -FilePath 'dotnet' -ArgumentList (Join-Path $appHostDir 'bin\Debug\net10.0\E2e.AppHost.dll') `
             -WorkingDirectory $appHostDir -RedirectStandardOutput $AppLog -RedirectStandardError "$AppLog.err" -PassThru -NoNewWindow
@@ -171,7 +191,7 @@ try {
 
     $order = Call POST "$gateway/api/v1/orders" ('{"productId":"' + $product + '","quantity":2}')
     $list = Call GET "$gateway/api/v1/orders"
-    if ($order.Status -eq 201 -and $list.Status -eq 200 -and $list.Json.total -eq 1) { Pass 'the clean-ddd service through the same gateway' } else {
+    if ($order.Status -eq 201 -and $list.Status -eq 200 -and @($list.Json.items | Where-Object { $_.id -eq $order.Json.id }).Count -eq 1) { Pass 'the clean-ddd service through the same gateway' } else {
         Fail "orders: $($order.Status) $(Short $order.Body) / $($list.Status) $(Short $list.Body)"
     }
 
@@ -205,10 +225,11 @@ try {
 }
 finally {
     if ($AppHost -and -not $AppHost.HasExited) {
-        # Aspire's orchestrator (dcp) watches the AppHost: when it ends, it removes the containers it started.
+        # Aspire's orchestrator (dcp) watches the AppHost: when it ends, it stops what it started.
         Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 10
     }
+    if ($AppHost) { Remove-E2eContainers $runtime }
     $Http.Dispose()
     Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
 }

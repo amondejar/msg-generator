@@ -1,0 +1,137 @@
+@page "/system/databases"
+@inject StudioState State
+
+<PageTitle>@L("Bases de datos", "Databases") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Bases de datos", "Databases")</h1>
+        <p class="lead">@L("Las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con el servicio que usa cada una. Las que no usa ningún servicio (por ejemplo, la de un servicio eliminado sin borrar su base de datos) se pueden eliminar aquí.",
+                             "The databases of the system's Postgres and SQL Server containers (Docker or Podman), with the service that uses each one. Those no service uses (say, the one of a service removed without deleting its database) can be deleted here.")</p>
+    </div>
+
+    <div class="row" style="gap: 10px; align-items: center">
+        <button type="button" class="btn" disabled="@loading" @onclick="() => LoadAsync(false)">@(loading ? L("Consultando…", "Looking…") : L("Volver a consultar", "Look again"))</button>
+        <span class="hint">@L("Lee los contenedores con docker exec (psql o sqlcmd, dentro del contenedor): no hace falta nada instalado ni ninguna contraseña.", "Reads the containers with docker exec (psql or sqlcmd, inside the container): nothing to install and no password needed.")</span>
+    </div>
+
+    @if (message is not null)
+    {
+        <div class="msg @(messageOk ? "ok" : "err")" role="status">@message</div>
+    }
+
+    @if (inventory is { } found)
+    {
+        @foreach (var note in found.Notes)
+        {
+            <div class="msg warn" role="status">⚠ @note</div>
+        }
+
+        @foreach (var container in found.Stopped)
+        {
+            <div class="card row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                <span>@L(@<text>El contenedor <span class="mono">@container.Name</span> está parado.</text>, @<text>The container <span class="mono">@container.Name</span> is stopped.</text>)</span>
+                <button type="button" class="btn" disabled="@loading" @onclick="() => LoadAsync(true)">@L("Arrancarlo un momento y ver sus bases de datos", "Start it for a moment and see its databases")</button>
+            </div>
+        }
+
+        @if (found.Databases.Count == 0 && found.Stopped.Count == 0 && found.Notes.Count == 0)
+        {
+            <div class="card"><span class="hint">@L("No hay bases de datos en los contenedores del sistema: se crean al ejecutarlo.", "There are no databases in the system's containers: they're created when it runs.")</span></div>
+        }
+        else if (found.Databases.Count > 0)
+        {
+            <div class="table">
+                <div class="tr head" style="grid-template-columns: 1.4fr .6fr 1fr 1.6fr"><span>@L("Base de datos", "Database")</span><span>@L("Tamaño", "Size")</span><span>@L("Contenedor", "Container")</span><span>@L("Servicio", "Service")</span></div>
+                @foreach (var database in found.Databases)
+                {
+                    <div class="tr" style="grid-template-columns: 1.4fr .6fr 1fr 1.6fr; align-items: center">
+                        <span class="mono">@database.Name</span>
+                        <span>@Size(database.SizeBytes)</span>
+                        <span class="mono hint">@database.Provider · @database.Container.Name</span>
+                        @if (database.Orphan)
+                        {
+                            <span class="row" style="gap: 8px; align-items: center; flex-wrap: wrap">
+                                <span style="color: var(--warn)">⚠ @L("Ningún servicio la usa", "No service uses it")</span>
+                                @if (confirming != database.Name)
+                                {
+                                    <button type="button" class="btn" style="color: var(--err)" disabled="@loading" @onclick="() => { confirming = database.Name; typed = string.Empty; }">@L("Eliminar…", "Delete…")</button>
+                                }
+                            </span>
+                        }
+                        else
+                        {
+                            <span>@database.Service</span>
+                        }
+                    </div>
+                    @if (confirming == database.Name)
+                    {
+                        <div class="card stack" style="gap: 8px; border-color: var(--err)">
+                            <span>@L(@<text>Se borra <b>@database.Name</b> con todos sus datos del contenedor <span class="mono">@database.Container.Name</span>. No se puede deshacer. Escribe su nombre para confirmar:</text>,
+                                     @<text><b>@database.Name</b> is deleted with all its data from the container <span class="mono">@database.Container.Name</span>. It can't be undone. Type its name to confirm:</text>)</span>
+                            <input type="text" class="mono" @bind="typed" @bind:event="oninput" aria-label="@L("Nombre de la base de datos", "Database name")" />
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" style="color: var(--err)" disabled="@(typed != database.Name || loading)" @onclick="() => DropAsync(database.Name)">@L("Eliminar definitivamente", "Delete for good")</button>
+                                <button type="button" class="btn" @onclick="() => confirming = null">@L("Cancelar", "Cancel")</button>
+                            </div>
+                        </div>
+                    }
+                }
+            </div>
+            <span class="hint">@L(@<text>Las de los servicios del sistema no se eliminan aquí: al eliminar el servicio (<a href="services">Servicios</a>) puedes borrar también su base de datos. Por consola: <span class="mono">stratum database</span>.</text>,
+                                  @<text>The system's services' databases aren't deleted here: when you remove the service (<a href="services">Services</a>) you can delete its database too. From the console: <span class="mono">stratum database</span>.</text>)</span>
+        }
+    }
+    else if (loading)
+    {
+        <div class="card"><span class="hint">@L("Consultando los contenedores…", "Looking at the containers…")</span></div>
+    }
+</main>
+
+@code {
+    private DatabaseInventory? inventory;
+    private bool loading;
+    private string? confirming;
+    private string typed = string.Empty;
+    private string? message;
+    private bool messageOk;
+
+    protected override void OnInitialized() => State.Initialize();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            await LoadAsync(false);
+        }
+    }
+
+    private IReadOnlyList<AspireService> Services => [.. State.Services.Select(s => new AspireService(s.Directory, s.Definition))];
+
+    private async Task LoadAsync(bool startStopped)
+    {
+        loading = true;
+        StateHasChanged();
+        var appHost = State.ExistingAppHost;
+        var services = Services;
+        inventory = await Task.Run(() => ContainerDatabase.Inventory(appHost, services, startStopped));
+        loading = false;
+        StateHasChanged();
+    }
+
+    private async Task DropAsync(string name)
+    {
+        loading = true;
+        StateHasChanged();
+        var appHost = State.ExistingAppHost;
+        var services = Services;
+        var (ok, text) = await Task.Run(() => ContainerDatabase.DropUnused(appHost, services, name));
+        (messageOk, message) = (ok, (ok ? "✓ " : "✖ ") + text);
+        confirming = null;
+        inventory = await Task.Run(() => ContainerDatabase.Inventory(appHost, services, startStopped: false));
+        loading = false;
+        StateHasChanged();
+    }
+
+    private static string Size(long? bytes) => bytes is { } b ? $"{b / 1024d / 1024d:0.0} MB" : "—";
+}

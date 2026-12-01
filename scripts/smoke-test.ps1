@@ -778,6 +778,9 @@ namespace Catalog.Infrastructure.Migrations
     if ($realmText.Contains('"username": "mine"') -and ([regex]'"secret": "[^"]*"').Match($realmText).Value -eq $secret -and "$idStatus".Contains('demo / demo')) {
         Pass 'identity: the realm is yours (users kept, same secret)'
     } else { Fail 'identity realm kept' }
+    $dbList = Get-DotnetOutput $StratumDll database --path $sys
+    $dbDrop = Get-DotnetOutput $StratumDll database drop orders-db --path $sys
+    if (-not $dbList.Contains('Exception') -and $dbDrop.Contains('Repite con --yes')) { Pass "stratum database: lists the system's databases; drop asks for --yes" } else { Fail "stratum database: $dbList / $dbDrop" }
     $gwProj = Join-Path $gw 'Shop.Gateway.csproj'
     Set-Content -Path $gwProj -Value ((Get-Content $gwProj -Raw) -replace '(Include="StratumKit\.ServiceDefaults" Version=")[^"]*"', '${1}0.1.0"') -NoNewline
     Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
@@ -865,7 +868,7 @@ namespace Catalog.Infrastructure.Migrations
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js') {
+    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }

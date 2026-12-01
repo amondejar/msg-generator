@@ -15,6 +15,16 @@ public sealed record DatabaseLocation(string Provider, string Database, Database
     public string ManualSql => ContainerDatabase.DropSql(Provider, Database);
 }
 
+/// <summary>A database in a server container of the system: whose it is (null: no service of the system uses it).</summary>
+public sealed record ServerDatabase(string Provider, string Name, long? SizeBytes, DatabaseContainer Container, string? Service)
+{
+    /// <summary>No service of the system uses it (a removed service's, or created by hand): it can be deleted.</summary>
+    public bool Orphan => Service is null;
+}
+
+/// <summary>The databases of the system's server containers, and what couldn't be read (a stopped container...).</summary>
+public sealed record DatabaseInventory(IReadOnlyList<ServerDatabase> Databases, IReadOnlyList<string> Notes, IReadOnlyList<DatabaseContainer> Stopped);
+
 /// <summary>
 /// Deletes a service's database from the container of its server (Docker or Podman), the one Aspire runs for the
 /// system: "DROP DATABASE" through the client inside the container (psql or sqlcmd), so no password is needed here.
@@ -130,6 +140,149 @@ public static class ContainerDatabase
             }
         }
     }
+
+    /// <summary>
+    /// The databases of every server container of the system (PostgreSQL and SQL Server), with the service each one
+    /// belongs to. A stopped container is only read with <paramref name="startStopped"/> (started and stopped again).
+    /// Never throws.
+    /// </summary>
+    public static DatabaseInventory Inventory(string? appHost, IReadOnlyList<AspireService> services, bool startStopped = false)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        var databases = new List<ServerDatabase>();
+        var notes = new List<string>();
+        var stopped = new List<DatabaseContainer>();
+        foreach (var provider in PersistenceSettings.Providers)
+        {
+            var location = Locate(provider, "-", appHost);
+            if (location.Container is not { } container)
+            {
+                if (location.Problem is { } problem && (services.Any(s => s.Definition.Persistence?.Provider == provider) || !problem.StartsWith("No hay ningún contenedor", StringComparison.Ordinal)))
+                {
+                    notes.Add(problem);
+                }
+
+                continue;
+            }
+
+            if (!container.Running && !startStopped)
+            {
+                stopped.Add(container);
+                continue;
+            }
+
+            var (ok, rows, message) = List(provider, container);
+            if (!ok)
+            {
+                notes.Add(message);
+                continue;
+            }
+
+            databases.AddRange(rows.Select(row => new ServerDatabase(provider, row.Name, row.Size, container,
+                services.FirstOrDefault(s => s.Definition.Persistence?.Provider == provider && $"{s.ResourceName}-db" == row.Name)?.Name)));
+        }
+
+        return new DatabaseInventory([.. databases.OrderBy(d => d.Service is null ? 0 : 1).ThenBy(d => d.Name, StringComparer.Ordinal)], [.. notes.Distinct()], stopped);
+    }
+
+    /// <summary>
+    /// Deletes a database that no service of the system uses (one of a removed service). The databases of the
+    /// system's services are refused: removing the service (with its database) is the way. Never throws.
+    /// </summary>
+    public static (bool Ok, string Message) DropUnused(string? appHost, IReadOnlyList<AspireService> services, string name)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        var inventory = Inventory(appHost, services, startStopped: true);
+        var found = inventory.Databases.Where(d => d.Name == name).ToList();
+        if (found.Count == 0)
+        {
+            return (false, $"No hay ninguna base de datos {name} en los contenedores del sistema"
+                           + (inventory.Notes.Count > 0 ? $" ({string.Join(" ", inventory.Notes)})" : string.Empty) + ".");
+        }
+
+        if (found.FirstOrDefault(d => !d.Orphan) is { } used)
+        {
+            var folder = services.FirstOrDefault(s => s.Name == used.Service)?.RelativeDirectory ?? used.Service;
+            return (false, $"{name} es la base de datos de {used.Service}: no se borra aquí. Para quitarla con su servicio: stratum service remove {folder} --drop-database.");
+        }
+
+        var database = found[0];
+        return Drop(new DatabaseLocation(database.Provider, database.Name, database.Container with { Running = IsRunning(database.Container) }, null));
+    }
+
+    private static bool IsRunning(DatabaseContainer container) =>
+        Run(container.Runtime, ["inspect", "--format", "{{.State.Running}}", container.Id]) is { ExitCode: 0 } result
+        && result.Output.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The user databases of one server (not postgres, master, model...), with their size in bytes.</summary>
+    private static (bool Ok, IReadOnlyList<(string Name, long? Size)> Rows, string Message) List(string provider, DatabaseContainer container)
+    {
+        var started = false;
+        if (!container.Running)
+        {
+            var start = Run(container.Runtime, ["start", container.Id]);
+            if (start.ExitCode != 0)
+            {
+                return (false, [], $"No se pudo arrancar {container.Name} ({FirstLine(start.Output)}).");
+            }
+
+            started = true;
+        }
+
+        try
+        {
+            var deadline = DateTime.UtcNow + (started ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(5));
+            (int ExitCode, string Output) result;
+            do
+            {
+                result = Run(container.Runtime, ["exec", container.Id, .. ListCommand(provider)]);
+                if (result.ExitCode == 0 || DateTime.UtcNow > deadline)
+                {
+                    break;
+                }
+
+                Thread.Sleep(TimeSpan.FromSeconds(2));
+            }
+            while (true);
+
+            if (result.ExitCode != 0)
+            {
+                return (false, [], $"No se pudieron leer las bases de datos de {container.Name}: {FirstLine(result.Output)}");
+            }
+
+            return (true, ParseList(result.Output), string.Empty);
+        }
+        finally
+        {
+            if (started)
+            {
+                Run(container.Runtime, ["stop", container.Id]);   // as it was
+            }
+        }
+    }
+
+    /// <summary>"name\tsize" lines (psql -At, sqlcmd -h -1 -W): blank lines, rule lines and notices are skipped.</summary>
+    internal static IReadOnlyList<(string Name, long? Size)> ParseList(string output) =>
+        [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split('\t'))
+            .Where(parts => parts.Length >= 1 && Regex.IsMatch(parts[0].Trim(), "^[A-Za-z0-9_-]+$"))
+            .Select(parts => (parts[0].Trim(), parts.Length > 1 && long.TryParse(parts[1].Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var size) ? size : (long?)null))];
+
+    /// <summary>The client inside the container, listing the user databases as "name\tbytes".</summary>
+    internal static IReadOnlyList<string> ListCommand(string provider) => provider == PersistenceSettings.SqlServer
+        ?
+        [
+            "sh", "-c",
+            "t=/opt/mssql-tools18/bin/sqlcmd; [ -x \"$t\" ] || t=/opt/mssql-tools/bin/sqlcmd; SQLCMDPASSWORD=\"$MSSQL_SA_PASSWORD\" exec \"$t\" \"$@\"",
+            "sh", "-C", "-S", "localhost", "-U", "sa", "-b", "-h", "-1", "-W", "-s", "\t", "-Q",
+            "SET NOCOUNT ON; SELECT d.name, SUM(CAST(f.size AS bigint)) * 8192 FROM sys.databases d JOIN sys.master_files f ON f.database_id = d.database_id WHERE d.database_id > 4 GROUP BY d.name",
+        ]
+        :
+        [
+            "sh", "-c",
+            "PGPASSWORD=\"$POSTGRES_PASSWORD\" exec psql -U \"${POSTGRES_USER:-postgres}\" -d postgres -v ON_ERROR_STOP=1 -At -F \"$(printf '\\t')\" \"$@\"",
+            "sh", "-c", "SELECT datname, pg_database_size(datname) FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'",
+        ];
 
     public static string DropSql(string provider, string database) => provider == PersistenceSettings.SqlServer
         ? $"ALTER DATABASE [{database}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{database}];"

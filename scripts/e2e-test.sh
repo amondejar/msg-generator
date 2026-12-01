@@ -21,12 +21,27 @@ done
 
 WORK="$(mktemp -d)"
 APPHOST_PID=""
+RUNTIME="${DOTNET_ASPIRE_CONTAINER_RUNTIME:-docker}"
+
+# The AppHost's databases and broker are persistent containers with data volumes (they outlive "aspire run"): the
+# ones of this test (their volumes carry "E2e.AppHost") are removed before and after, so every run starts empty.
+remove_e2e_containers() {
+  local id
+  for id in $("$RUNTIME" ps -aq 2>/dev/null); do
+    if "$RUNTIME" inspect --format '{{range .Mounts}}{{.Name}} {{.Source}} {{end}}' "$id" 2>/dev/null | grep -qi 'e2e\.apphost'; then
+      "$RUNTIME" rm -f "$id" >/dev/null 2>&1 || true
+    fi
+  done
+  "$RUNTIME" volume ls -q 2>/dev/null | grep -i 'e2e\.apphost' | while read -r volume; do "$RUNTIME" volume rm -f "$volume" >/dev/null 2>&1 || true; done
+}
+
 cleanup() {
   if [[ -n "$APPHOST_PID" ]] && kill -0 "$APPHOST_PID" 2>/dev/null; then
-    kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops its containers
+    kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops its resources
     for _ in $(seq 1 60); do kill -0 "$APPHOST_PID" 2>/dev/null || break; sleep 1; done
     kill -9 "$APPHOST_PID" 2>/dev/null || true
   fi
+  [[ -n "$APPHOST_PID" ]] && remove_e2e_containers
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -39,7 +54,6 @@ fail() {
 }
 
 echo "▶ End to end (a system running for real)"
-RUNTIME="${DOTNET_ASPIRE_CONTAINER_RUNTIME:-docker}"
 if ! "$RUNTIME" info >/dev/null 2>&1; then
   echo "  – $RUNTIME isn't running: skipped (start Docker Desktop or Podman and run scripts/e2e-test.sh)"
   exit 0
@@ -91,6 +105,7 @@ print(profile["applicationUrl"], " ".join(f"{k}={shlex.quote(v)}" for k, v in en
 PY
 )
 GATEWAY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/E2e.Gateway/Properties/launchSettings.json")"
+remove_e2e_containers   # leftovers of an earlier run (its data would be here)
 cd "$SYS/E2e.AppHost"
 eval "exec env ASPNETCORE_URLS=$APP_URLS $APP_ENV dotnet bin/Debug/net10.0/E2e.AppHost.dll" >"$WORK/apphost.log" 2>&1 &
 APPHOST_PID=$!
@@ -123,7 +138,7 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2-)"
 [[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"x","price":1}')" == 400 ]] \
   && pass "validation: 400 through the gateway" || fail "validation: $(cat "$WORK/body")"
 [[ "$(code -X POST "$GATEWAY/api/v1/orders" -H 'Content-Type: application/json' -d "{\"productId\":\"$PRODUCT\",\"quantity\":2}")" == 201 ]] \
-  && [[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json 'd["total"]')" == 1 ]] \
+  && ORDER="$(json 'd["id"]')" && [[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json "[o['id'] for o in d['items']]")" == *"$ORDER"* ]] \
   && pass "the clean-ddd service through the same gateway" || fail "orders: $(cat "$WORK/body")"
 
 # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.

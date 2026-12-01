@@ -165,7 +165,8 @@ public static class ServiceRemoval
             }
             else
             {
-                done.Add($"La base de datos {database} sigue en el servidor de {plan.DatabaseProvider}. Para borrarla: {ContainerDatabase.DropSql(plan.DatabaseProvider!, database)}");
+                done.Add($"La base de datos {database} sigue en el servidor de {plan.DatabaseProvider}. Bórrala cuando quieras en el Studio (Sistema → Bases de datos) " +
+                         $"o con: stratum database drop {database} --yes (SQL: {ContainerDatabase.DropSql(plan.DatabaseProvider!, database)})");
             }
         }
 
