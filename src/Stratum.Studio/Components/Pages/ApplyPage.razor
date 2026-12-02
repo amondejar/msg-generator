@@ -100,6 +100,37 @@ else
                 </section>
             }
 
+            @if (plan.Consumers.Count > 0)
+            {
+                <section class="card stack" style="gap: 8px">
+                    <h2 class="section">@L("Servicios que escuchan estos eventos", "Services that listen to these events")</h2>
+                    <label class="row" style="gap: 8px; align-items: center">
+                        <input type="checkbox" @bind="followConsumers" />
+                        <span>@L($"Actualizar también {string.Join(", ", plan.Consumers.Select(c => c.Service))} al aplicar", $"Also update {string.Join(", ", plan.Consumers.Select(c => c.Service))} when applying")</span>
+                    </label>
+                    @foreach (var consumer in plan.Consumers)
+                    {
+                        <div>
+                            <b>@consumer.Service</b> <span class="hint">· @L($"{consumer.Plan.Changes.Count} archivo(s)", $"{consumer.Plan.Changes.Count} file(s)")</span>
+                            <ul style="margin: 4px 0">
+                                @foreach (var line in consumer.Summary)
+                                {
+                                    <li>@line</li>
+                                }
+                                @if (consumer.NeedsMigration)
+                                {
+                                    <li class="hint">@L("La tabla de su réplica cambia: después, crea su migración. Al arrancar, la réplica se recarga sola.", "Its replica's table changes: afterwards, create its migration. On startup, the replica reloads itself.")</li>
+                                }
+                            </ul>
+                        </div>
+                    }
+                    @if (!followConsumers)
+                    {
+                        <span class="hint">@L("Sin actualizarlos, su copia del contrato se queda como estaba: hazlo después con «Actualizar contrato» en su Mensajería (los renombrados no pasarán a sus réplicas).", "Without updating them, their copy of the contract stays as it was: do it later with \"Update contract\" in their Messaging (renames won't reach their replicas).")</span>
+                    }
+                </section>
+            }
+
             @foreach (var warning in plan.Warnings)
             {
                 <div class="msg warn" role="note" style="white-space: pre-line">⚠ @warning</div>
@@ -153,6 +184,7 @@ else
         Migrations.Changed -= OnChanged;
     }
 
+    private bool followConsumers = true;
     private string? initial;
     private string? initialNote;
     private bool initialOk;
@@ -161,7 +193,8 @@ else
     {
         selectedPath = null;
         initial = initialNote = null;
-        State.ApplyPlan();
+        State.ApplyPlan(followConsumers);
+        followConsumers = true;
         if (State.InitialMigrationFor is { } directory)
         {
             initial = directory;

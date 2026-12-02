@@ -541,7 +541,7 @@ await app.RunAsync().ConfigureAwait(false);
     } else { Fail 'subscribe' }
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     if ($out -match 'shop\.product-created .*-> Catalog' -or $out -match 'shop\.product-created .*Catalog') { Pass 'events map shows who publishes and who listens' } else { $out | Out-Host; Fail 'events map' }
-    Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?'
+    Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     $sync = Get-DotnetOutput $StratumDll subscribe --sync --path $clean
     if ($out -like '*ha cambiado los datos de ProductCreated*' -and $sync -like '*IntegrationEvents/Shop/ProductCreated.g.cs*' -and (Get-Content (Join-Path $clean 'src\Catalog.Application\IntegrationEvents\Shop\ProductCreated.g.cs') -Raw) -like '*string? Sku*') {
@@ -584,6 +584,10 @@ await app.RunAsync().ConfigureAwait(false);
     if ($contract -like '*Shop*ProductCreated.Price*decimal*string*' -and $contractOff -like '*ProductUpdated*Shop*' -and $contractOff -like '*subscribe --sync --prune*Shop*' -and $compatible -like '*Shop*') {
         Pass 'contract changes: the publisher is warned about what breaks in the services that listen'
     } else { Fail 'contract changes' }
+    $followed = (Get-DotnetOutput $StratumDll entity update Product --props 'Title:string, Price:string, Stock:int, Size:Dimensions?' --path $clean --dry-run) -join "`n"
+    if ($followed -like '*Shop (escucha estos eventos)*' -and $followed -like '*se actualiza tambi?n al aplicar*' -and $followed -like '*Price cambia de tipo*') {
+        Pass 'contract changes: the services that listen are updated with it (shown in the plan)'
+    } else { $followed | Out-Host; Fail 'contract changes followed' }
 
     Step 'Guided migrations (stratum migration review)'
     $mig = Join-Path $Work 'migration'
@@ -771,6 +775,31 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and (Get-Content (Join-Path $notifications 'stratum.json') -Raw) -like '*"route": "orders"*') {
         Pass "AppHost: a service with replicas gets the publisher's address (initial load)"
     } else { Fail 'AppHost replica reference' }
+
+    # A change of an entity others copy (0.55): its consumers follow it (contract, replica, rename) and the replica reloads.
+    $fw = Join-Path $Work 'follow'
+    New-Item -ItemType Directory -Force -Path $fw | Out-Null
+    $fwInventory = Join-Path $fw 'inventory'
+    $fwStore = Join-Path $fw 'store'
+    Invoke-Dotnet $StratumDll new Inventory -o $fwInventory --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Product --path $fwInventory --props 'Name:string, Price:decimal'
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path $fwInventory
+    Invoke-Dotnet $StratumDll events on Product --path $fwInventory
+    Invoke-Dotnet $StratumDll new Store -o $fwStore --package-source $Pkgs
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path $fwStore
+    Invoke-Dotnet $StratumDll add entity Cart --path $fwStore --props 'Total:decimal'
+    Invoke-Dotnet $StratumDll replica add $fwInventory Product --fields 'Name, Price' --path $fwStore
+    $rl = Join-Path $fwStore 'src\Store.Api\Replicas\Inventory'
+    $printBefore = [regex]::Match((Get-Content (Join-Path $rl 'ProductReplicaLoader.g.cs') -Raw), 'Fingerprint => "[0-9a-f]*"').Value
+    $follow = Get-DotnetOutput $StratumDll entity update Product --props 'Title:string, Price:decimal' --rename Name=Title --path $fwInventory
+    $storeModel = Get-Content (Join-Path $fwStore 'stratum.json') -Raw
+    $printAfter = [regex]::Match((Get-Content (Join-Path $rl 'ProductReplicaLoader.g.cs') -Raw), 'Fingerprint => "[0-9a-f]*"').Value
+    if ($follow.Contains('Store') -and $follow.Contains('pasa a llamarse Title') -and $storeModel.Contains('"entity": "ProductReplica"') -and $storeModel.Contains('"to": "Title"') `
+        -and (Get-Content (Join-Path $rl 'ProductReplicaHandler.g.cs') -Raw).Contains('replica.Title = integrationEvent.Title;') `
+        -and (Get-Content (Join-Path $rl 'ProductReplica.g.cs') -Raw).Contains('public string Title') `
+        -and $printAfter -ne $printBefore -and (Get-Content (Join-Path $fwStore 'src\Store.Api\Replicas\ReplicaLoading.g.cs') -Raw).Contains('__StratumReplicas')) {
+        Pass 'a renamed field reaches the services that copy it (contract, replica, pending rename; the replica reloads)'
+    } else { $follow | Out-Host; Fail 'consumers follow the publisher' }
     # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
     $mailer = Join-Path $sys 'mailer'
     $wk = Join-Path $mailer 'src\Mailer.Api'

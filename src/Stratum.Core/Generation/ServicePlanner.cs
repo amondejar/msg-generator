@@ -1036,16 +1036,20 @@ public static class ServicePlanner
 
         warnings.AddRange(CheckReferences(directory, current, updated));
         warnings.AddRange(Relations.Warnings(current, updated));
+        IReadOnlyList<ConsumerUpdate> consumers = [];
         if (ContractChanges.Changed(current, updated))
         {
-            warnings.AddRange(ContractChanges.Warnings(ContractChanges.Impacts(current, updated, system ?? SystemAround(directory))));
+            // The services that listen follow the change (contracts, replicas, renames): applied with this plan.
+            consumers = ConsumerFollowing.Plan(directory, current, updated);
+            warnings.AddRange(ContractChanges.Warnings(ContractChanges.Impacts(current, updated, system ?? SystemAround(directory)),
+                [.. consumers.Select(c => c.Service)]));
         }
         if (!updated.IsWorker)
         {
             warnings.AddRange(CheckWiring(directory, service, current.Features));   // a worker has no API to map
         }
 
-        return new ChangePlan(directory, changes, warnings);
+        return new ChangePlan(directory, changes, warnings) { Consumers = consumers };
 
         string? Read(string relative)
         {

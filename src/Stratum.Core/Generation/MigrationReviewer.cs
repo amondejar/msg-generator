@@ -259,7 +259,9 @@ public static partial class MigrationReviewer
     private static string? TableOf(ServiceDefinition definition, string entityName) =>
         definition.Entities.FirstOrDefault(e => e.Name == entityName) is { } entity
             ? EntityCodeGen.Tokens(entity, definition.Features)["entities_snake"]
-            : null;
+            : (definition.Replicas ?? []).FirstOrDefault(r => r.Name == entityName) is { } replica   // a rename that came from the publisher
+                ? ReplicaCodeGen.Table(replica)
+                : null;
 
     private static bool SameDefinition(Operation a, Operation b)
     {

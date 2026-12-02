@@ -407,21 +407,29 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         Changed?.Invoke();
     }
 
-    public void ApplyPlan()
+    /// <param name="consumers">Also the services that listen to its events (their contracts and replicas follow).</param>
+    public void ApplyPlan(bool consumers = true)
     {
         if (Plan is null || Current is null)
         {
             return;
         }
 
-        var count = Plan.Changes.Count;
+        var plan = consumers ? Plan : Plan with { Consumers = [] };
+        var count = plan.Changes.Count;
         lastOwnWrite = DateTimeOffset.UtcNow;
         var full = FullPath(Current.Directory);
         var before = HasEntitiesInDatabase(full);
-        Plan.Apply();
+        plan.Apply();
         WorkspaceFile.Add(Workspace, full);   // no-op inside the workspace
         Reload();
-        LastMessage = L($"✔ {count} archivo(s) escritos en {full}", $"✔ {count} file(s) written in {full}");
+        LastMessage = L($"✔ {count} archivo(s) escritos en {full}", $"✔ {count} file(s) written in {full}")
+            + (plan.Consumers.Count == 0 ? string.Empty
+                : L($" · también {string.Join(", ", plan.Consumers.Select(c => c.Service))}", $" · also {string.Join(", ", plan.Consumers.Select(c => c.Service))}")
+                  + (plan.Consumers.Any(c => c.NeedsMigration)
+                      ? L($" (crea la migración de {string.Join(", ", plan.Consumers.Where(c => c.NeedsMigration).Select(c => c.Service))}: su réplica cambia)",
+                          $" (create the migration of {string.Join(", ", plan.Consumers.Where(c => c.NeedsMigration).Select(c => c.Service))}: its replica changes)")
+                      : string.Empty));
 
         // Its first entities: the Initial migration goes now, before the first run (ApplyPage creates it). Without it
         // the first run creates the tables with EnsureCreated, and later changes never reach the database.

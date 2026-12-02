@@ -332,21 +332,24 @@ public static class ContainerDatabase
         return null;
     }
 
-    /// <summary>The client inside the container: how many user tables the database has, and whether EF's history table is one.</summary>
+    /// <summary>
+    /// The client inside the container: how many user tables the database has (not the replicas' bookkeeping table,
+    /// which the service creates on its own), and whether EF's history table is one.
+    /// </summary>
     internal static IReadOnlyList<string> SchemaCommand(string provider, string database) => provider == PersistenceSettings.SqlServer
         ?
         [
             "sh", "-c",
             "t=/opt/mssql-tools18/bin/sqlcmd; [ -x \"$t\" ] || t=/opt/mssql-tools/bin/sqlcmd; SQLCMDPASSWORD=\"$MSSQL_SA_PASSWORD\" exec \"$t\" \"$@\"",
             "sh", "-C", "-S", "localhost", "-U", "sa", "-b", "-h", "-1", "-W", "-d", database, "-Q",
-            "SET NOCOUNT ON; SELECT CAST((SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0) AS varchar(10)) + ' ' + CASE WHEN OBJECT_ID(N'__EFMigrationsHistory') IS NULL THEN 'false' ELSE 'true' END",
+            "SET NOCOUNT ON; SELECT CAST((SELECT COUNT(*) FROM sys.tables WHERE is_ms_shipped = 0 AND name <> N'__StratumReplicas') AS varchar(10)) + ' ' + CASE WHEN OBJECT_ID(N'__EFMigrationsHistory') IS NULL THEN 'false' ELSE 'true' END",
         ]
         :
         [
             "sh", "-c",
             "PGPASSWORD=\"$POSTGRES_PASSWORD\" exec psql -U \"${POSTGRES_USER:-postgres}\" -v ON_ERROR_STOP=1 -At \"$@\"",
             "sh", "-d", database, "-c",
-            "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema'))::text || ' ' || (EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '__EFMigrationsHistory'))::text",
+            "SELECT (SELECT count(*) FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') AND table_name <> '__StratumReplicas')::text || ' ' || (EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '__EFMigrationsHistory'))::text",
         ];
 
     /// <summary>Deletes one database of the inventory (its container as it is now: started for it if stopped). Never throws.</summary>

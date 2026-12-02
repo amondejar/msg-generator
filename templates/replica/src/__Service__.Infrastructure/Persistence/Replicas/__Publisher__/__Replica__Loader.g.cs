@@ -28,6 +28,12 @@ internal sealed class {{Replica}}Loader(IServiceScopeFactory scopes, IHttpClient
 
     protected override Guid IdOf(Row row) => row.Id;
 
+    protected override string Fingerprint => "{{ReplicaFingerprint}}";
+
+    protected override string Key => "{{Service}}/{{Publisher}}.{{Entity}}";
+
+    protected override DbContext Database(IServiceProvider services) => services.GetRequiredService<{{Service}}DbContext>();
+
     protected override Task<bool> HasRowsAsync(IServiceProvider services, CancellationToken cancellationToken) =>
         services.GetRequiredService<{{Service}}DbContext>().{{ReplicaPlural}}.AnyAsync(cancellationToken);
 
@@ -45,9 +51,9 @@ internal sealed class {{Replica}}Loader(IServiceScopeFactory scopes, IHttpClient
                 db.{{ReplicaPlural}}.Add(replica);
                 copies[row.Id] = replica;
             }
-            else if (replica.LastEventAt >= row.UpdatedAt)
+            else if (replica.LastEventAt > row.UpdatedAt)
             {
-                continue;   // an event brought this change (or a newer one) already
+                continue;   // an event brought a newer change already (the same change is written again: its fields may be new)
             }
 
 {{ReplicaLoadCopy}}

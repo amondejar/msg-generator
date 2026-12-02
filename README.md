@@ -886,6 +886,29 @@ Rompe el contrato quitar o renombrar un dato que el otro servicio usa, cambiar s
 espera siempre o dejar de publicar el evento. Añadir datos o hacer obligatorio uno opcional es compatible. Los servicios
 del sistema son los de la carpeta que contiene al servicio (como en `stratum aspire`).
 
+#### Los servicios que escuchan siguen el cambio
+
+Al aplicar el cambio en el publicador, los servicios que escuchan sus eventos **se actualizan con él** (CLI, Studio y MCP),
+y el plan lo enseña antes:
+
+```text
+✔ También en Orders (escucha estos eventos):
+  · réplica de Product: Name → Title (su migración renombra la columna: los datos se conservan)
+  · contrato de ProductCreated copiado de nuevo
+  ~ orders/src/Orders.Api/Replicas/Catalog/ProductReplica.g.cs
+  ~ orders/stratum.json
+  → La tabla de su réplica cambia: crea su migración (...). Al arrancar, la réplica se recarga sola desde el publicador.
+```
+
+- Su copia del contrato se copia de nuevo (como `stratum subscribe --sync`).
+- Su réplica deja de copiar lo que ya no se publica y toma el tipo nuevo. Un **renombrado** (`--rename Name=Title`) pasa a la
+  réplica como renombrado: queda en su `pendingRenames` y su migración hace `RenameColumn` (con `stratum migration review`
+  o el Studio), sin borrar la columna. Los campos nuevos no se añaden solos a la réplica: qué copia lo decide ese servicio
+  (`stratum replica fields`).
+- Tus handlers de esos eventos no se tocan: si usan un campo que cambia, el compilador te lo dirá. Despliega los dos a la vez.
+- En el Studio, **Aplicar** lo enseña en «Servicios que escuchan estos eventos», con una casilla para no hacerlo. En la
+  CLI, `--no-consumers` lo deja como antes (después, `stratum subscribe --sync` en cada uno).
+
 ### Réplicas de entidades de otros servicios (`stratum replica`)
 
 Una réplica es una copia local de una entidad de otro servicio (solo los datos que elijas), al día con sus eventos
@@ -916,10 +939,14 @@ stratum replica remove Customers.Customer --path addresses
   no responde, reintenta unas veces y luego lo deja (la réplica se sigue llenando con los eventos).
   - Dónde está el publicador: el AppHost generado por `stratum aspire` añade `addresses.WithReference(customers)` (por
     eso hay que regenerarlo tras añadir la réplica). Fuera de Aspire: `Replicas:Customers:Url`.
-  - Cuándo: `Replicas:Load` (o `Replicas:Customers:Load`) = `empty` (por defecto: solo con la réplica vacía), `always`
-    (en cada arranque; también quita lo que ya no está) o `never`.
+  - Cuándo: `Replicas:Load` (o `Replicas:Customers:Load`) = `empty` (por defecto: con la réplica vacía, o cuando cambian
+    los datos que copia), `always` (en cada arranque; también quita lo que ya no está) o `never`.
+  - **Se recarga sola si cambian sus datos**: cada réplica recuerda con qué datos se cargó (una huella en la tabla
+    `__StratumReplicas`, fuera del modelo de EF: no necesita migración). Si al arrancar no coinciden (un dato añadido,
+    renombrado o con otro tipo), vuelve a leer el publicador y rellena las filas que ya tenía. Un servicio que se actualiza
+    desde una versión anterior la recarga una vez.
   - Publicador con autenticación: `Replicas:Customers:Authorization` con la cabecera entera (`Bearer …`).
-  - Volver a cargar: en Development, `POST /_stratum/replicas/customers/customer/load`, o el botón **Cargar ahora** del
+  - Volver a cargar a mano: en Development, `POST /_stratum/replicas/customers/customer/load`, o el botón **Cargar ahora** del
     Studio con el servicio arrancado.
 - En el Studio: **Servicio → Mensajería → Réplicas de otros servicios**. Asistentes de IA: `add_replica` y `remove_replica`.
 
@@ -1276,4 +1303,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 42. ✅ Llevar los datos al cambiar entre monolito y microservicios (`--move-data`).
 43. ✅ Extraer un módulo del monolito a su propio microservicio (`stratum monolith extract`; el resto sigue dentro; eventos por el broker).
 44. ⏳ Un usuario de base de datos por módulo, con permisos solo sobre su esquema.
+45. ✅ Los servicios que escuchan siguen los cambios del publicador (contrato, réplica, renombrados) y la réplica se recarga sola si cambian sus datos.
+46. ⏳ Ventana de compatibilidad para cambios que rompen contratos (el evento lleva el dato viejo y el nuevo durante una versión).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

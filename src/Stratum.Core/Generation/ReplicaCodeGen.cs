@@ -16,7 +16,7 @@ public static class ReplicaCodeGen
             ["Entity"] = replica.Entity,
             ["Replica"] = replica.Name,
             ["ReplicaPlural"] = replica.Plural,
-            ["ReplicaTable"] = "replica_" + EntityCodeGen.Kebab(PropertyTypes.Pluralize(replica.Entity)).Replace('-', '_'),
+            ["ReplicaTable"] = Table(replica),
             ["ReplicaProperties"] = string.Join("\n\n", props.Select(p => $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p)}")),
             ["ReplicaConfiguration"] = string.Join("\n", props.Select(Configuration).Where(l => l.Length > 0)),
             ["ReplicaCopy"] = string.Join("\n", props.Select(p => $"            replica.{p.Name} = integrationEvent.{p.Name};")),
@@ -24,8 +24,28 @@ public static class ReplicaCodeGen
             ["publisher-kebab"] = ServiceName.ToKebab(replica.Service),
             ["ReplicaRoute"] = replica.RouteOrDefault,
             ["ReplicaLoadCopy"] = string.Join("\n", props.Select(p => $"            replica.{p.Name} = row.{p.Name};")),
+            ["ReplicaFingerprint"] = Fingerprint(replica),
             ["ReplicaRowParameters"] = string.Join("\n", props.Select(p => $"        {PropertyTypes.EntityCSharp(p)} {p.Name},")),
         };
+    }
+
+    /// <summary>
+    /// The fields a replica copies, as a short hash: the generated loader keeps the one it was loaded with
+    /// (__StratumReplicas) and loads again when they differ (a field added, renamed or retyped).
+    /// </summary>
+    public static string Fingerprint(ReplicaDefinition replica)
+    {
+        ArgumentNullException.ThrowIfNull(replica);
+        var shape = replica.Service + "." + replica.Entity + ":" + string.Join(",", replica.Properties.Select(p =>
+            p.Name + ":" + PropertyTypes.EntityCSharp(p)));
+        return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(shape)))[..16];
+    }
+
+    /// <summary>The replica's table (replica_customers).</summary>
+    public static string Table(ReplicaDefinition replica)
+    {
+        ArgumentNullException.ThrowIfNull(replica);
+        return "replica_" + EntityCodeGen.Kebab(PropertyTypes.Pluralize(replica.Entity)).Replace('-', '_');
     }
 
     /// <summary>The loaders of the replicas (ReplicaLoading.AddReplicaLoading): hosted services, and IReplicaLoader for the endpoint.</summary>

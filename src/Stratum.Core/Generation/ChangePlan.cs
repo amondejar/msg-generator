@@ -41,7 +41,22 @@ public sealed record FileChange(string Path, ChangeKind Kind, string Content, st
 /// <summary>Every change Stratum would make in a service folder. Previewable, then applied as a whole.</summary>
 public sealed record ChangePlan(string Directory, IReadOnlyList<FileChange> Changes, IReadOnlyList<string> Warnings)
 {
+    /// <summary>
+    /// The services that listen to this one's events and change with it (their contracts and replicas): applied
+    /// together with it. Empty when the change doesn't touch the published events.
+    /// </summary>
+    public IReadOnlyList<ConsumerUpdate> Consumers { get; init; } = [];
+
     public void Apply()
+    {
+        ApplyOwn();
+        foreach (var consumer in Consumers)
+        {
+            consumer.Plan.Apply();
+        }
+    }
+
+    private void ApplyOwn()
     {
         foreach (var change in Changes)
         {

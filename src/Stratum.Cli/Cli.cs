@@ -112,6 +112,8 @@ internal static partial class Cli
           -o, --output <carpeta>   Carpeta de salida (por defecto ./<Nombre>)
               --force              Sobrescribe si la carpeta no está vacía
               --dry-run            Muestra los archivos sin escribirlos
+              --no-consumers       Al cambiar los eventos que publica un servicio, no actualiza los que
+                                   los escuchan (por defecto siguen el cambio: contrato, réplica, renombrados)
               --architecture <a>   vertical-slice (por defecto) o clean-ddd
               --worker             Servicio sin API pública: reacciona a eventos, réplicas y tareas
                                    programadas (con base de datos: --db postgres|sqlserver)
@@ -167,6 +169,13 @@ internal static partial class Cli
         {
             output.WriteLine(StratumInfo.Version);
             return 0;
+        }
+
+        // --no-consumers (any command that changes a service): the services that listen to its events don't follow it.
+        if (args.Contains("--no-consumers"))
+        {
+            args = [.. args.Where(a => a != "--no-consumers")];
+            ConsumerFollowing.Enabled = false;
         }
 
         return args[0] switch
@@ -3275,6 +3284,27 @@ internal static partial class Cli
             };
             var note = change.TouchesUserCode ? "   (archivo tuyo)" : string.Empty;
             output.WriteLine($"  {symbol} {change.Path}{note}");
+        }
+
+        foreach (var consumer in plan.Consumers)
+        {
+            output.WriteLine();
+            output.WriteLine(dryRun ? $"También en {consumer.Service} (escucha estos eventos):" : $"✔ También en {consumer.Service} (escucha estos eventos):");
+            foreach (var line in consumer.Summary)
+            {
+                output.WriteLine($"  · {line}");
+            }
+
+            foreach (var change in consumer.Plan.Changes)
+            {
+                output.WriteLine($"  {(change.Kind == ChangeKind.Create ? "+" : change.Kind == ChangeKind.Delete ? "-" : "~")} {Path.GetFileName(consumer.Directory)}/{change.Path}");
+            }
+
+            if (consumer.NeedsMigration)
+            {
+                output.WriteLine($"  → La tabla de su réplica cambia: crea su migración (Studio: {consumer.Service} → Migraciones; o dotnet ef migrations add … y stratum migration review). " +
+                                 "Al arrancar, la réplica se recarga sola desde el publicador.");
+            }
         }
 
         foreach (var warning in plan.Warnings)

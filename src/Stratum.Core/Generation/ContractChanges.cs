@@ -31,6 +31,7 @@ public static class ContractChanges
         }
 
         system = [.. system];
+        var renames = ConsumerFollowing.Renames(before, after);
 
         var impacts = new List<ContractImpact>();
         foreach (var consumer in system.Where(s => s.Service.Name != service))
@@ -64,7 +65,11 @@ public static class ContractChanges
                         continue;
                     }
 
-                    if (after1 is null)
+                    if (after1 is null && renames.TryGetValue((subscription.Entity, expected.Name), out var newName) && fields.Any(p => p.Name == newName))
+                    {
+                        impacts.Add(new(name, eventClass, true, $"{eventClass}.{expected.Name} pasa a llamarse {newName} y {name} lo usa{copied}: le llegará vacío hasta que se actualice."));
+                    }
+                    else if (after1 is null)
                     {
                         impacts.Add(new(name, eventClass, true, $"{eventClass} deja de llevar {expected.Name}, que {name} usa{copied}: le llegará vacío."));
                     }
@@ -80,7 +85,8 @@ public static class ContractChanges
                     }
                 }
 
-                var added = fields.Where(p => !was.Any(x => x.Name == p.Name) && !subscription.Properties.Any(x => x.Name == p.Name)).Select(p => p.Name).ToList();
+                var added = fields.Where(p => !was.Any(x => x.Name == p.Name) && !subscription.Properties.Any(x => x.Name == p.Name)
+                                             && !renames.Any(r => r.Key.Entity == subscription.Entity && r.Value == p.Name)).Select(p => p.Name).ToList();
                 if (added.Count > 0)
                 {
                     impacts.Add(new(name, eventClass, false,
@@ -100,13 +106,22 @@ public static class ContractChanges
         return !Same(Contracts(before), Contracts(after));
     }
 
-    /// <summary>One warning per consumer, with what to do after applying.</summary>
-    public static IEnumerable<string> Warnings(IReadOnlyList<ContractImpact> impacts)
+    /// <summary>One warning per consumer, with what to do after applying (<paramref name="followed"/>: updated with it).</summary>
+    public static IEnumerable<string> Warnings(IReadOnlyList<ContractImpact> impacts, IReadOnlyCollection<string>? followed = null)
     {
         ArgumentNullException.ThrowIfNull(impacts);
         foreach (var consumer in impacts.GroupBy(i => i.Consumer))
         {
             var breaking = consumer.Any(i => i.Breaking);
+            if (followed?.Contains(consumer.Key) == true)
+            {
+                // Updated with this change (contracts, replica): what's left is the user's code and deploying both.
+                yield return $"{consumer.Key} escucha estos eventos: se actualiza también al aplicar (lo que copia de ellos).\n"
+                             + string.Join("\n", consumer.Select(i => (i.Breaking ? "  ✕ " : "  · ") + i.Detail.Split(':')[0] + "."))
+                             + (breaking ? $"\n  Revisa los handlers de {consumer.Key} que usen esos campos, y despliega los dos servicios a la vez." : string.Empty);
+                continue;
+            }
+
             yield return (breaking ? $"Cambio que rompe el contrato con {consumer.Key}:\n" : $"Cambio compatible para {consumer.Key}:\n")
                          + string.Join("\n", consumer.Select(i => (i.Breaking ? "  ✕ " : "  · ") + i.Detail))
                          + (consumer.Any(i => i.Gone)

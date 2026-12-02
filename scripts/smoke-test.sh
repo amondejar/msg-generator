@@ -565,7 +565,7 @@ grep -q 'IntegrationEvent("shop.product-deleted")' "$WORK/clean/src/Catalog.Appl
   && pass "subscribe: contract copied and handler created (both architectures)" || fail "subscribe"
 "${MSG[@]}" events map --path "$WORK" | grep -q "shop.product-created .*→ Catalog" \
   && pass "events map shows who publishes and who listens" || { "${MSG[@]}" events map --path "$WORK"; fail "events map"; }
-"${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" >/dev/null
+"${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" --no-consumers >/dev/null   # without its consumers: --sync later
 "${MSG[@]}" events map --path "$WORK" | grep -q "ha cambiado los datos de ProductCreated" \
   && "${MSG[@]}" subscribe --sync --path "$WORK/clean" | grep -q "IntegrationEvents/Shop/ProductCreated.g.cs" \
   && grep -q "string? Sku" "$WORK/clean/src/Catalog.Application/IntegrationEvents/Shop/ProductCreated.g.cs" \
@@ -597,12 +597,16 @@ grep -q 'protected override string Route => "products";' "$FS/src/Shop.Api/Repli
   && grep -q 'global::Catalog.Infrastructure.Persistence.Replicas.Shop.ProductReplicaLoader' "$WORK/clean/src/Catalog.Infrastructure/Persistence/Replicas/ReplicaLoading.g.cs" \
   && pass "replicas: initial load from the publisher's API (hosted service + Development endpoint)" || fail "replica initial load"
 # Contract changes: the publisher is warned about the services that listen (field retyped, event no longer published).
-"${MSG[@]}" entity update Product --props "Title:string, Price:string, Stock:int, Size:Dimensions?" --path "$WORK/clean" --dry-run > "$WORK/contract.txt" 2>&1
+"${MSG[@]}" entity update Product --props "Title:string, Price:string, Stock:int, Size:Dimensions?" --path "$WORK/clean" --dry-run --no-consumers > "$WORK/contract.txt" 2>&1
+"${MSG[@]}" entity update Product --props "Title:string, Price:string, Stock:int, Size:Dimensions?" --path "$WORK/clean" --dry-run > "$WORK/contract-follow.txt" 2>&1
+grep -q "También en Shop (escucha estos eventos):" "$WORK/contract-follow.txt" && grep -q "Shop escucha estos eventos: se actualiza también al aplicar" "$WORK/contract-follow.txt" \
+  && grep -q "réplica de Product: Price cambia de tipo" "$WORK/contract-follow.txt" \
+  && pass "contract changes: the services that listen are updated with it (shown in the plan)" || { cat "$WORK/contract-follow.txt"; fail "contract changes followed"; }
 "${MSG[@]}" events off Product --path "$WORK/clean" --dry-run > "$WORK/contract-off.txt" 2>&1
 grep -q "Cambio que rompe el contrato con Shop" "$WORK/contract.txt" \
   && grep -q "ProductCreated.Price cambia de decimal a string y Shop lo usa (lo copia su réplica)" "$WORK/contract.txt" \
   && grep -q "deja de publicar ProductUpdated y Shop lo escucha" "$WORK/contract-off.txt" && grep -q "subscribe --sync --prune en Shop" "$WORK/contract-off.txt" \
-  && "${MSG[@]}" entity update Product --props "Title:string, Price:decimal, Stock:int, Size:Dimensions?, Color:string?" --path "$WORK/clean" --dry-run | grep -q "Cambio compatible para Shop" \
+  && "${MSG[@]}" entity update Product --props "Title:string, Price:decimal, Stock:int, Size:Dimensions?, Color:string?" --path "$WORK/clean" --dry-run --no-consumers | grep -q "Cambio compatible para Shop" \
   && pass "contract changes: the publisher is warned about what breaks in the services that listen" || fail "contract changes"
 
 echo "▶ Guided migrations (stratum migration review)"
@@ -756,6 +760,71 @@ grep -q 'AddAzureServiceBus("servicebus")' "$SYS/Shop.AppHost/StratumServices.g.
 grep -q 'notifications.WithReference(orders);   // initial load of its replicas' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q '"route": "orders"' "$SYS/notifications/stratum.json" \
   && pass "AppHost: a service with replicas gets the publisher's address (initial load)" || fail "AppHost replica reference"
+# A change of an entity others copy (0.55): its consumers follow it (contract, replica, rename) and the replica reloads.
+FW="$WORK/follow"; mkdir -p "$FW"
+"${MSG[@]}" new Inventory -o "$FW/inventory" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Product --path "$FW/inventory" --props "Name:string, Price:decimal" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$FW/inventory" >/dev/null
+"${MSG[@]}" events on Product --path "$FW/inventory" >/dev/null
+"${MSG[@]}" new Store -o "$FW/store" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$FW/store" >/dev/null
+"${MSG[@]}" add entity Cart --path "$FW/store" --props "Total:decimal" >/dev/null
+"${MSG[@]}" replica add "$FW/inventory" Product --fields "Name, Price" --path "$FW/store" >/dev/null
+RL="$FW/store/src/Store.Api/Replicas/Inventory"
+PRINT_BEFORE="$(grep -o 'Fingerprint => "[0-9a-f]*"' "$RL/ProductReplicaLoader.g.cs")"
+FOLLOW="$("${MSG[@]}" entity update Product --props "Title:string, Price:decimal" --rename Name=Title --path "$FW/inventory" 2>&1)"
+[[ "$FOLLOW" == *"También en Store"* && "$FOLLOW" == *"Name → Title"* && "$FOLLOW" == *"pasa a llamarse Title"* ]] \
+  && grep -q '"entity": "ProductReplica"' "$FW/store/stratum.json" && grep -q '"to": "Title"' "$FW/store/stratum.json" \
+  && grep -q 'replica.Title = integrationEvent.Title;' "$RL/ProductReplicaHandler.g.cs" && grep -q 'public string Title' "$RL/ProductReplica.g.cs" \
+  && grep -q 'string Title' "$FW/store/src/Store.Api/IntegrationEvents/Inventory/ProductCreated.g.cs" \
+  && [[ "$(grep -o 'Fingerprint => "[0-9a-f]*"' "$RL/ProductReplicaLoader.g.cs")" != "$PRINT_BEFORE" ]] \
+  && grep -q '__StratumReplicas' "$FW/store/src/Store.Api/Replicas/ReplicaLoading.g.cs" \
+  && pass "a renamed field reaches the services that copy it (contract, replica, pending rename; the replica reloads)" || { echo "$FOLLOW"; fail "consumers follow the publisher"; }
+mkdir -p "$FW/store/src/Store.Api/Migrations"
+cat > "$FW/store/src/Store.Api/Migrations/20990101000000_FollowCatalog.cs" <<'CS'
+using Microsoft.EntityFrameworkCore.Migrations;
+
+namespace Store.Api.Migrations
+{
+    public partial class FollowCatalog : Migration
+    {
+        protected override void Up(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.DropColumn(
+                name: "Name",
+                table: "replica_products");
+
+            migrationBuilder.AddColumn<string>(
+                name: "Title",
+                table: "replica_products",
+                type: "character varying(200)",
+                maxLength: 200,
+                nullable: false,
+                defaultValue: "");
+        }
+
+        protected override void Down(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.DropColumn(
+                name: "Title",
+                table: "replica_products");
+
+            migrationBuilder.AddColumn<string>(
+                name: "Name",
+                table: "replica_products",
+                type: "character varying(200)",
+                maxLength: 200,
+                nullable: false,
+                defaultValue: "");
+        }
+    }
+}
+CS
+"${MSG[@]}" migration review --path "$FW/store" >/dev/null
+grep -q 'newName: "Title"' "$FW/store/src/Store.Api/Migrations/20990101000000_FollowCatalog.cs" && ! grep -q 'DropColumn' <<<"$(sed -n '/void Up/,/void Down/p' "$FW/store/src/Store.Api/Migrations/20990101000000_FollowCatalog.cs")" \
+  && ! grep -q pendingRenames "$FW/store/stratum.json" \
+  && pass "the consumer's migration renames the replica's column (no data lost)" || fail "replica rename migration"
+rm -rf "$FW/shop/src/Shop.Api/Migrations"
 # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
 "${MSG[@]}" new Mailer -o "$SYS/mailer" --worker --package-source "$PKGS" >/dev/null
 "${MSG[@]}" messaging on --broker kafka --path "$SYS/mailer" >/dev/null
