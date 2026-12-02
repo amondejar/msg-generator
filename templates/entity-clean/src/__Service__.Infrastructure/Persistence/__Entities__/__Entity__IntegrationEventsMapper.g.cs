@@ -9,6 +9,9 @@ using Integration = {{Service}}.IntegrationEvents;
 
 namespace {{Service}}.Infrastructure.Persistence.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>
 /// Domain events of <see cref="{{Entity}}"/> → integration events for other services, written to the outbox in
 /// the same SaveChanges as the aggregate.

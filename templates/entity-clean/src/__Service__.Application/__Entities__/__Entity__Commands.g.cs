@@ -8,6 +8,9 @@ using Stratum.Ddd;
 
 namespace {{Service}}.Application.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 public sealed record Create{{Entity}}({{CommandParameters}}) : ICommand<Guid>;
 
 /// <summary>Returns false when the {{Entity}} does not exist.</summary>

@@ -6,6 +6,9 @@ using {{Service}}.Domain.{{Entities}};
 
 namespace {{Service}}.Application.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>
 /// Sort and search of the list of {{Entities}}: sort = field (or -field, descending) and search = text (in
 /// {{SearchFieldsText}}, ignoring case). Without sort, the oldest first.

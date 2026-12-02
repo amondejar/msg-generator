@@ -8,6 +8,9 @@ using Stratum.Ddd;
 
 namespace {{Service}}.Application.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>Read model returned by the queries (the API maps it to its own contract).</summary>
 public sealed record {{Entity}}Dto(Guid Id, {{CommandParameters}}, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
 {

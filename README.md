@@ -401,6 +401,22 @@ mapeo EF extra en `Customize(builder)` y endpoints propios en `MapCustomEndpoint
 
 La entidad queda en `stratum.json`, así que `stratum new --from stratum.json` reconstruye el servicio con todas sus entidades.
 
+**Nombres que el compilador confundiría.** Stratum no deja crear un servicio, entidad, enumerado o tipo con un nombre que
+choque con un espacio de nombres o con un tipo de .NET:
+
+- Una entidad (o enumerado, o tipo) que se llame **igual que el servicio**, como la entidad `Product` en el servicio
+  `Product`. `Product` ya es el espacio de nombres de todo el servicio (`Product.Api`, `Product.Domain`…), y fuera de su
+  carpeta el compilador lo toma por él (`'Product' is a namespace but is used like a type`). Nombra el servicio por su
+  dominio o en plural: el servicio `Catalog` o `Products`, con la entidad `Product`.
+- Un tipo de .NET que el código usa por su nombre corto: `Task`, `Guid`, `Type`, `File`, `Index`, `Route`, `Version`,
+  `CancellationToken`, `Results`… La clase lo taparía en su carpeta y lo haría ambiguo en cada archivo que la importe.
+  El mensaje propone un nombre más concreto (`WorkItem`, `Category`, `Document`…).
+
+El código generado usa además el nombre completo de la entidad donde la usa fuera de su carpeta (`DbSet<global::…>` y, en
+clean-ddd, `using Product = global::Catalog.Domain.Products.Product;` en Application, Infrastructure y la API). Para un
+servicio de antes de la 0.54.1 que ya tenga uno de estos nombres, `stratum upgrade` regenera los `.g.cs` y te avisa de qué
+nombres son y qué línea añadir en tus archivos (como `ProductRepository.cs`).
+
 ### Listados: paginar, ordenar y buscar
 
 El listado de cada entidad (`GET /api/v1/customers`) admite, además de `page` y `pageSize` (20 por defecto, 100 como

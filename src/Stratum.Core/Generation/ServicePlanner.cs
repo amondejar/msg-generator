@@ -31,11 +31,45 @@ public static class ServicePlanner
         }
 
         ModelRules.Validate(definition);
+        CheckNewService(definition);
         var changes = ServiceGenerator.Generate(definition, options)
             .Select(f => new FileChange(f.Path, ChangeKind.Create, f.Content, null))
             .ToList();
 
         return new ChangePlan(directory, changes, []);
+    }
+
+    /// <summary>
+    /// The classes new in <paramref name="updated"/> (entities, enums, item types) can't take a name the compiler would
+    /// confuse (the service's namespace, a .NET type). Only the new ones: a service that already has one keeps working.
+    /// </summary>
+    /// <summary>A new service: its name and its classes' names (<see cref="NameClashes"/>).</summary>
+    public static void CheckNewService(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        NameClashes.CheckServiceName(definition.Service.Name);
+        CheckNewNames(null, definition);
+    }
+
+    private static void CheckNewNames(ServiceDefinition? current, ServiceDefinition updated)
+    {
+        var before = current is null ? new HashSet<string>(StringComparer.Ordinal)
+            : current.Entities.Select(e => e.Name).Concat(current.EnumNames).Concat(current.TypeNames).ToHashSet(StringComparer.Ordinal);
+        var service = updated.Service.Name;
+        foreach (var name in updated.Entities.Select(e => e.Name).Where(n => !before.Contains(n)))
+        {
+            NameClashes.CheckModelName(name, "la entidad", service);
+        }
+
+        foreach (var name in updated.EnumNames.Where(n => !before.Contains(n)))
+        {
+            NameClashes.CheckModelName(name, "el enumerado", service);
+        }
+
+        foreach (var name in updated.TypeNames.Where(n => !before.Contains(n)))
+        {
+            NameClashes.CheckModelName(name, "el tipo", service);
+        }
     }
 
     /// <summary>Normalizes and validates a new entity against the service it is added to.</summary>
@@ -48,6 +82,11 @@ public static class ServicePlanner
         if (ReservedEntityNames.Contains(name))
         {
             throw new StratumException($"'{name}' es un nombre reservado para entidades. Elige otro.");
+        }
+
+        if (!definition.Entities.Any(e => e.Name == name))
+        {
+            NameClashes.CheckModelName(name, "la entidad", definition.Service.Name);
         }
 
         var plural = string.IsNullOrWhiteSpace(entity.Plural) ? PropertyTypes.Pluralize(name) : ServiceName.Normalize(entity.Plural);
@@ -772,6 +811,7 @@ public static class ServicePlanner
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(updated);
         ModelRules.Validate(updated);
+        CheckNewNames(current, updated);
 
         var files = ServiceGenerator.Generate(updated, options);
         var newPaths = files.Select(f => f.Path).ToHashSet(StringComparer.Ordinal);

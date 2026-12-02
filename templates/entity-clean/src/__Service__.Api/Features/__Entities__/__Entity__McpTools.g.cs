@@ -11,6 +11,9 @@ using Stratum.Ddd;
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>
 /// {{Entities}} as MCP tools (/mcp). Each tool runs the same use cases as its HTTP endpoint: same validation,
 /// business rules (a DomainException becomes the tool's error), events and authorization.

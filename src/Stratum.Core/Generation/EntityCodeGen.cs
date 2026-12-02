@@ -398,7 +398,8 @@ public static partial class EntityCodeGen
                 $"public enum {e.Name}\n{{\n{string.Join(",\n", e.Values.Select(v => "    " + v))},\n}}")),
             ["FeatureUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Api.Features.{e.Plural};")),
             ["FeatureMaps"] = string.Join("\n", entities.Select(e => $"        api.Map{e.Name}Endpoints();")),
-            ["DbSets"] = string.Join("\n\n", entities.Select(e => $"    public DbSet<{e.Name}> {e.Plural} => Set<{e.Name}>();").Concat(ReplicaCodeGen.DbSets(definition))),
+            // Fully qualified: an entity can be called like a namespace (the service itself) or a framework type (Task, Index...).
+            ["DbSets"] = string.Join("\n\n", entities.Select(e => $"    public DbSet<global::{EntityNamespace(definition, e)}.{e.Name}> {e.Plural} => Set<global::{EntityNamespace(definition, e)}.{e.Name}>();").Concat(ReplicaCodeGen.DbSets(definition))),
             ["DomainUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Domain.{e.Plural};")),
             ["InfrastructureUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Infrastructure.Persistence.{e.Plural};")),
             ["RepositoryRegistrations"] = string.Join("\n", entities.Select(e => $"        services.AddScoped<I{e.Name}Repository, {e.Name}Repository>();")
@@ -415,6 +416,12 @@ public static partial class EntityCodeGen
             ["McpExpectedTools"] = string.Join(", ", entities.Where(e => e.IsEditable).Select(e => $"\"list_{WordBoundary().Replace(e.Plural, "_$1").ToLowerInvariant()}\"")),
         };
     }
+
+    /// <summary>The namespace of an entity's class: its feature (vertical slice) or its aggregate in the domain (clean-ddd).</summary>
+    public static string EntityNamespace(ServiceDefinition definition, EntityDefinition entity) =>
+        definition.Architecture == Architectures.CleanDdd
+            ? $"{definition.Service.Name}.Domain.{entity.Plural}"
+            : $"{definition.Service.Name}.Api.Features.{entity.Plural}";
 
     private static bool IsString(PropertyDefinition p) => p.Type.Equals("string", StringComparison.OrdinalIgnoreCase) && !p.IsList;
 

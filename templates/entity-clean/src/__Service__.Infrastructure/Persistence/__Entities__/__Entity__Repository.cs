@@ -3,6 +3,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace {{Service}}.Infrastructure.Persistence.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 public sealed class {{Entity}}Repository({{Service}}DbContext db) : I{{Entity}}Repository
 {
     public Task<{{Entity}}?> GetAsync(Guid id, CancellationToken cancellationToken) =>

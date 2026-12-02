@@ -137,6 +137,15 @@ grep -q "AggregateRoot<Guid>" "$WORK/clean/src/Catalog.Domain/Products/Product.g
   && pass "Domain / Application / Infrastructure / Api with aggregates, use cases and repositories" || fail "clean-ddd structure"
 if grep -rn "@stratum:\|{{Service}}\|{{Entity}}\|__Entity__" "$WORK/clean"; then fail "unrendered markers in clean-ddd"; fi
 pass "no template markers left in clean-ddd"
+# Names the compiler would confuse (0.54): a class called like the service (its root namespace) or like a .NET type.
+CLASH_OUT="$("${MSG[@]}" add entity Catalog --path "$WORK/clean" --props "Name:string" 2>&1 || true)"
+[[ "$CLASH_OUT" == *"igual que el servicio"* ]] && ! "${MSG[@]}" add entity Task --path "$WORK/clean" --props "Name:string" >/dev/null 2>&1 \
+  && ! "${MSG[@]}" enum add Type --values "A, B" --path "$WORK/clean" >/dev/null 2>&1 \
+  && ! "${MSG[@]}" new Guid -o "$WORK/guid" >/dev/null 2>&1 && [[ ! -d "$WORK/guid" ]] \
+  && grep -q 'using Product = global::Catalog.Domain.Products.Product;' "$WORK/clean/src/Catalog.Application/Products/ProductQueries.g.cs" \
+  && grep -q 'DbSet<global::Catalog.Domain.Products.Product> Products' "$WORK/clean/src/Catalog.Infrastructure/Persistence/CatalogDbContext.g.cs" \
+  && pass "class names the compiler would confuse are refused (the service's namespace, Task, Type, Guid); the entity by its full name outside its folder" \
+  || fail "name clashes: $CLASH_OUT"
 
 echo "▶ Editable entities (stratum entity)"
 CP="$WORK/clean/src/Catalog.Domain/Products/Product.cs"

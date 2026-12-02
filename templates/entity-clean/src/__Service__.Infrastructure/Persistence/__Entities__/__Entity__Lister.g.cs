@@ -8,6 +8,9 @@ using Microsoft.EntityFrameworkCore;
 
 namespace {{Service}}.Infrastructure.Persistence.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>Pages of {{Entities}}: of one parent (?customerId=…), searched and sorted (<see cref="{{Entity}}ListOptions"/>).</summary>
 internal sealed class {{Entity}}Lister({{Service}}DbContext db) : I{{Entity}}Lister
 {

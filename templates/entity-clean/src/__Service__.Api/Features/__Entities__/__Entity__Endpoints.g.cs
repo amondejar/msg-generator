@@ -10,6 +10,9 @@ using Stratum.Ddd;
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>
 /// Thin endpoints for /api/v1/{{entities-kebab}}: translate HTTP to use cases (Application) and back.
 /// No business logic here. Your own endpoints go in {{Entity}}Endpoints.cs.

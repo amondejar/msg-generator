@@ -9,6 +9,9 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace {{Service}}.Infrastructure.Persistence.{{Entities}};
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>
 /// Database mapping for the <see cref="{{Entity}}"/> aggregate. Applied automatically by the DbContext.
 /// To add indexes or other mapping, implement <c>partial void Customize(EntityTypeBuilder&lt;{{Entity}}&gt; builder)</c>

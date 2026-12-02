@@ -307,6 +307,7 @@ internal static partial class Cli
         }
 
         ModelRules.Validate(definition);
+        ServicePlanner.CheckNewService(definition);
         var serviceName = definition.Service.Name;
         outputDir ??= serviceName;
         var team = TeamTemplates.Find(Path.GetDirectoryName(Path.GetFullPath(outputDir))!);
@@ -1411,6 +1412,14 @@ internal static partial class Cli
         foreach (var service in services)
         {
             UpgradeService(service, target, migrated: legacy.Contains(service), output);
+            if (File.Exists(Path.Combine(service, ServiceGenerator.DefinitionFileName)) && NameClashes.Existing(ServicePlanner.Load(service)) is { Count: > 0 } clashes)
+            {
+                output.WriteLine($"  ⚠ Nombres que el compilador puede confundir en {Path.GetFileName(service)} (el código generado ya lo tiene en cuenta; el tuyo, revísalo):");
+                foreach (var clash in clashes)
+                {
+                    output.WriteLine($"    · {clash}");
+                }
+            }
         }
 
         if (isSystem && legacy.Count > 0 && Directory.EnumerateDirectories(full, "*.AppHost").Any())

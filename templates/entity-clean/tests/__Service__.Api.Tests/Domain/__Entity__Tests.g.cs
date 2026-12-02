@@ -10,6 +10,9 @@ using Stratum.Ddd;
 
 namespace {{Service}}.Api.Tests.Domain;
 
+// The entity by its full name: it may be called like the service's namespace or a .NET type (Task, Index...).
+using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
+
 /// <summary>Domain tests: no database, no HTTP, milliseconds. Add one per business rule in your own partial file.</summary>
 public sealed partial class {{Entity}}Tests
 {

@@ -249,6 +249,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     public void StartNewService(string name, string? location = null)
     {
         var normalized = ServiceName.Normalize(name);
+        NameClashes.CheckServiceName(normalized);
         var parent = string.IsNullOrWhiteSpace(location) ? Workspace : Path.GetFullPath(Path.Combine(Workspace, location.Trim()));
         if (Directory.Exists(parent) && Directory.EnumerateFiles(parent, "*.csproj").Any())
         {

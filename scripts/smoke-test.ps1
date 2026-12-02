@@ -231,6 +231,21 @@ try {
     $cleanLeft = Get-ChildItem $clean -Recurse -File | Select-String -Pattern '@stratum:|\{\{Service\}\}|\{\{Entity\}\}|__Entity__'
     if ($cleanLeft) { $cleanLeft | Out-Host; Fail 'unrendered markers in clean-ddd' }
     Pass 'no template markers left in clean-ddd'
+    # Names the compiler would confuse (0.54): a class called like the service (its root namespace) or like a .NET type.
+    $clashOut = Get-DotnetOutput $StratumDll add entity Catalog --path $clean --props 'Name:string'
+    $clashService = ($LASTEXITCODE -ne 0) -and $clashOut.Contains('igual que el servicio')
+    $null = Get-DotnetOutput $StratumDll add entity Task --path $clean --props 'Name:string'
+    $clashTask = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll enum add Type --values 'A, B' --path $clean
+    $clashType = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll new Guid -o (Join-Path $Work 'guid')
+    $clashGuid = ($LASTEXITCODE -ne 0) -and -not (Test-Path (Join-Path $Work 'guid'))
+    $queries = Get-Content (Join-Path $clean 'src\Catalog.Application\Products\ProductQueries.g.cs') -Raw
+    $dbSets = Get-Content (Join-Path $clean 'src\Catalog.Infrastructure\Persistence\CatalogDbContext.g.cs') -Raw
+    if ($clashService -and $clashTask -and $clashType -and $clashGuid -and $queries.Contains('using Product = global::Catalog.Domain.Products.Product;') `
+        -and $dbSets.Contains('DbSet<global::Catalog.Domain.Products.Product> Products')) {
+        Pass "class names the compiler would confuse are refused (the service's namespace, Task, Type, Guid); the entity by its full name outside its folder"
+    } else { Fail "name clashes: $clashOut" }
 
     Step 'Editable entities (stratum entity)'
     $cp = Join-Path $clean 'src\Catalog.Domain\Products\Product.cs'
