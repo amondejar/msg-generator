@@ -319,6 +319,13 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["mode"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("proxy", "bff", "none"), ["description"] = "proxy, bff, o none para quitarlo." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("set_monolith", "Monolito modular",
+            "Ejecuta el sistema como un monolito modular (on) o como microservicios (off). En monolito, el gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio Program (el código del usuario, sus migraciones) y su base de datos en el mismo servidor; los eventos van de un módulo a otro dentro del proceso (sin Kafka, con el outbox y el inbox de cada uno). Los servicios no cambian: se puede volver a microservicios cuando se quiera. Activa el gateway (proxy) si no lo había. Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: monolito modular; false: microservicios." },
+                ["apply"] = Apply(),
+            }, ["on"], ReadOnly: false),
         new("set_identity", "Proveedor de identidad local",
             "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -427,6 +434,9 @@ internal sealed class McpTools(string root, string? packageSource)
             "generate_apphost" => AppHost(args, apply),
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
+            "set_monolith" => apply
+                ? Run(["monolith", args["on"]?.GetValue<bool>() == true ? "on" : "off", "--path", root])
+                : Run(["monolith", "status", "--path", root]) with { Text = Run(["monolith", "status", "--path", root]).Text + "\n\n(Plan: no se ha escrito nada. Repite con \"apply\": true para aplicarlo.)" },
             "set_identity" => SetIdentity(args, apply),
             "databases" => Databases(args, apply),
             "remove_service" => RemoveService(args, apply),

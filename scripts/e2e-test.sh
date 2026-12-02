@@ -116,10 +116,18 @@ PY
 GATEWAY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/E2e.Gateway/Properties/launchSettings.json")"
 WORKER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/mailer/src/Mailer.Api/Properties/launchSettings.json")"   # not behind the gateway
 remove_e2e_containers   # leftovers of an earlier run (its data would be here)
-cd "$SYS/E2e.AppHost"
-eval "exec env ASPNETCORE_URLS=$APP_URLS $APP_ENV dotnet bin/Debug/net10.0/E2e.AppHost.dll" >"$WORK/apphost.log" 2>&1 &
-APPHOST_PID=$!
-cd "$ROOT"
+start_apphost() {
+  cd "$SYS/E2e.AppHost"
+  eval "exec env ASPNETCORE_URLS=$APP_URLS $APP_ENV dotnet bin/Debug/net10.0/E2e.AppHost.dll" >"$WORK/apphost.log" 2>&1 &
+  APPHOST_PID=$!
+  cd "$ROOT"
+}
+stop_apphost() {
+  kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops the projects (the containers are persistent: they stay)
+  for _ in $(seq 1 60); do kill -0 "$APPHOST_PID" 2>/dev/null || break; sleep 1; done
+  kill -9 "$APPHOST_PID" 2>/dev/null || true
+}
+start_apphost
 
 code() { curl -s -o "$WORK/body" -w '%{http_code}' "$@" || echo 000; }
 TIMEOUT="${E2E_TIMEOUT:-600}"
@@ -182,5 +190,39 @@ done
 [[ "$(code "$GATEWAY/services/catalog/openapi/v1.json")" == 200 ]] && [[ "$(json 'd["servers"][0]["url"]')" == "$GATEWAY/services/catalog" ]] \
   && [[ "$(code -L "$GATEWAY/services/catalog/scalar")" == 200 ]] \
   && pass "Scalar through the gateway: its OpenAPI points to $GATEWAY/services/catalog" || fail "openapi through the gateway: $(head -c 400 "$WORK/body")"
+
+# The same system as a modular monolith ("stratum monolith on"): every service runs inside the gateway's process as a
+# module, their events go between them in the process (no Kafka) and their data stays in the same databases.
+stop_apphost
+"${MSG[@]}" monolith on --path "$SYS" >"$WORK/monolith.log" 2>&1 || { cat "$WORK/monolith.log"; fail "stratum monolith on"; }
+dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the monolith builds (the gateway with every service inside)"; }
+pass "monolith: generated and built (the gateway runs Catalog, Orders and Mailer as modules)"
+start_apphost
+for ((i = 0; i < TIMEOUT; i += 5)); do
+  kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped (monolith)"
+  [[ "$(code "$GATEWAY/health/ready")" == 200 ]] && break   # the gateway is ready when every module is
+  sleep 5
+done
+[[ "$(code "$GATEWAY/health/ready")" == 200 ]] || fail "the monolith isn't ready after ${TIMEOUT}s: $(cat "$WORK/body" | head -c 400)"
+pass "monolith running: one process, ready when its modules are"
+
+[[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json "[o['id'] for o in d['items']]")" == *"$ORDER"* ]] \
+  && pass "monolith: the order created by the microservices is still there (same databases)" || fail "monolith orders: $(cat "$WORK/body")"
+[[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"Desk","price":120}')" == 201 ]] \
+  || fail "monolith: POST /api/v1/products: $(cat "$WORK/body")"
+DESK="$(json 'd["id"]')"
+RECEIVED=""
+for _ in $(seq 1 30); do
+  if [[ "$(code "$GATEWAY/services/orders/_stratum/messaging?minutes=15")" == 200 ]]; then
+    RECEIVED="$(json '[m["status"] for m in d["received"] if m.get("messageId") and "product" in (m.get("topic") or "").lower()]' || true)"
+    BROKER="$(json 'd.get("broker")' || true)"
+    [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]] && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 2 ]] && break
+  fi
+  sleep 2
+done
+[[ "$BROKER" == in-process ]] && [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]] \
+  && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 2 ]] \
+  && pass "monolith: ProductCreated ($DESK) reaches the other modules inside the process (broker: in-process)" \
+  || fail "monolith events: broker '$BROKER' $(cat "$WORK/body" | head -c 600)"
 
 echo "✅ End to end OK"

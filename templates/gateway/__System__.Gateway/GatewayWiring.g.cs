@@ -62,6 +62,9 @@ internal static class GatewayWiring
         builder.AddStratumServiceDefaults();                     // health checks, ProblemDetails
         builder.AddStratumOpenTelemetry("{{gateway-resource}}");   // frontend → gateway → service: one trace in Aspire
         builder.Services.AddServiceDiscovery();                  // https+http://orders → services:orders:... (AppHost)
+        // @stratum:if monolith
+        builder.AddModules();                                    // modular monolith: every service runs in this process (GatewayModules.g.cs)
+        // @stratum:end
 
         var frontend = builder.Configuration["Gateway:Frontend:Url"];
         builder.Services.AddReverseProxy()

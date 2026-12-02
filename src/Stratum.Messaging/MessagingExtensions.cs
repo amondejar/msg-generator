@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -69,6 +70,36 @@ public sealed class MessagingBuilder(IServiceCollection services, HandlerRegistr
         return this;
     }
 
+    /// <summary>
+    /// The modular monolith's broker: events go between the modules of this process (<see cref="InProcessTransport.Shared"/>).
+    /// </summary>
+    public MessagingBuilder UseInProcess()
+    {
+        Services.Replace(ServiceDescriptor.Singleton<IMessageTransport>(InProcessTransport.Shared));
+        return this;
+    }
+
+    /// <summary>
+    /// The service's broker (<paramref name="broker"/>: UseKafka, UseAzureServiceBus, UseInMemory), unless it runs as a
+    /// module of a modular monolith (<c>Messaging:Transport = in-process</c>, set by the monolith's host): then the
+    /// events go between the modules of the process and the broker isn't configured at all.
+    /// </summary>
+    public MessagingBuilder UseBroker(IConfiguration configuration, Action<MessagingBuilder> broker)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        ArgumentNullException.ThrowIfNull(broker);
+        if (string.Equals(configuration[$"{MessagingOptions.SectionName}:Transport"], InProcessTransportName, StringComparison.OrdinalIgnoreCase))
+        {
+            return UseInProcess();
+        }
+
+        broker(this);
+        return this;
+    }
+
+    /// <summary>The value of Messaging:Transport for the modules of a modular monolith.</summary>
+    public const string InProcessTransportName = "in-process";
+
     public MessagingBuilder AddHandler<TEvent, THandler>()
         where TEvent : class, IIntegrationEvent
         where THandler : class, IIntegrationEventHandler<TEvent>
@@ -120,6 +151,7 @@ internal static class MessagingServices
         var n when n.Contains("Kafka", StringComparison.Ordinal) => "kafka",
         var n when n.Contains("ServiceBus", StringComparison.Ordinal) => "servicebus",
         var n when n.Contains("InMemory", StringComparison.Ordinal) => "inMemory",
+        var n when n.Contains("InProcess", StringComparison.Ordinal) => "in-process",
         var n => n,
     };
 

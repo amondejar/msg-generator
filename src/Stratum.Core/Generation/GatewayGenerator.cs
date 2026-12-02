@@ -54,6 +54,17 @@ public static partial class GatewayGenerator
     public static string ProjectName(string appHostName) => $"{appHostName}.Gateway";
 
     /// <summary>Its name in Aspire: "gateway", or "&lt;system&gt;-gateway" when a service is called Gateway.</summary>
+    [GeneratedRegex("<StratumMonolith>(?<m>[^<]*)</StratumMonolith>")]
+    private static partial Regex MonolithProperty();
+
+    /// <summary>The system runs as a modular monolith (the AppHost's &lt;StratumMonolith&gt;true&lt;/StratumMonolith&gt;).</summary>
+    public static bool Monolith(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && MonolithProperty().Match(File.ReadAllText(csproj)) is { Success: true } match
+               && match.Groups["m"].Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>The services the gateway reaches: all but the workers (no public API: nothing to route to them).</summary>
     public static IEnumerable<AspireService> Behind(IEnumerable<AspireService> services) => services.Where(s => !s.Definition.IsWorker);
 
@@ -85,7 +96,7 @@ public static partial class GatewayGenerator
 
     /// <summary>Creates or updates the gateway project; returns the notes for the user (routes left out).</summary>
     internal static IReadOnlyList<string> Generate(
-        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated)
+        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, bool monolith = false)
     {
         if (!Modes.Contains(mode))
         {
@@ -111,12 +122,16 @@ public static partial class GatewayGenerator
             ["GatewayServices"] = string.Join("\n", Behind(services).OrderBy(s => s.ResourceName, StringComparer.Ordinal)
                 .Select(s => $"        [\"{s.ResourceName}\"] = \"https+http://{s.ResourceName}\",")),
             ["GatewayEntityRoutes"] = string.Join("\n", routes.Select(r => $"        (\"{r.Route}\", \"{r.Service.ResourceName}\"),")),
+            ["GatewayModules"] = string.Join("\n", services.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s =>
+                $"        new(\"{s.ResourceName}\", () => typeof(global::{s.Name}.Api.ServiceOptions).Assembly, " +
+                $"{ServiceName.DevPort(s.Name).ToString(CultureInfo.InvariantCulture)}, {(s.Definition.Persistence is null ? "null" : $"\"{s.ResourceName}-db\"")}),")),
         };
 
         string Render(TemplateFile file, string forMode) =>
             TemplateEngine.Render(file.Content, tokens, feature => feature switch
             {
                 "bff" => forMode == Bff,
+                "monolith" => monolith,
                 _ => throw new StratumException($"Condición desconocida '{feature}' en la plantilla gateway/{file.Path}."),
             }, $"gateway/{file.Path}");
 
@@ -125,7 +140,16 @@ public static partial class GatewayGenerator
             var relative = file.Path.Replace("__System__", appHostName, StringComparison.Ordinal);
             var path = Path.Combine(root, relative);
             var content = Render(file, mode);
-            if (relative.EndsWith(".g.cs", StringComparison.Ordinal))
+            if (relative.EndsWith(".g.cs", StringComparison.Ordinal) && string.IsNullOrWhiteSpace(content))
+            {
+                // Only for a mode that's off (GatewayModules.g.cs without "stratum monolith"): it goes.
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                    updated.Add(relative + " (eliminado)");
+                }
+            }
+            else if (relative.EndsWith(".g.cs", StringComparison.Ordinal))
             {
                 Write(path, relative, content, created, updated, overwrite: true);
             }
@@ -148,7 +172,95 @@ public static partial class GatewayGenerator
             }
         }
 
-        return conflicts;
+        Modules(root, appHostName, services, monolith, created, updated);
+        if (!monolith)
+        {
+            return conflicts;
+        }
+
+        // A service generated before 0.51 picks its broker without asking: as a module it would look for Kafka.
+        var outdated = services
+            .Where(s => s.Definition.Messaging is not null)
+            .Where(s => File.Exists(Path.Combine(root, s.RelativeDirectory, "src", $"{s.Name}.Api", "StratumWiring.g.cs"))
+                        && !File.ReadAllText(Path.Combine(root, s.RelativeDirectory, "src", $"{s.Name}.Api", "StratumWiring.g.cs")).Contains("UseBroker(", StringComparison.Ordinal))
+            .Select(s => s.Name)
+            .ToList();
+        return outdated.Count == 0 ? conflicts
+            : [.. conflicts, $"Actualiza {string.Join(", ", outdated)} (stratum upgrade, o Servicios → Actualizar paquetes en el Studio): su StratumWiring.g.cs es anterior a la 0.51 y, como módulo, buscaría su broker (Kafka / Service Bus) en lugar de usar los eventos del proceso."];
+    }
+
+    /// <summary>The import of StratumModules.g.targets in the gateway's project (yours: added once, kept).</summary>
+    public const string ModulesImport = "<Import Project=\"StratumModules.g.targets\" Condition=\"Exists('StratumModules.g.targets')\" />";
+
+    /// <summary>
+    /// Modular monolith: StratumModules.g.targets references every service's Api project (they run inside the gateway)
+    /// and copies their appsettings*.json to modules/&lt;name&gt;/ (each one's content root). Without it, the file goes.
+    /// </summary>
+    private static void Modules(string root, string appHostName, IReadOnlyList<AspireService> services, bool monolith, List<string> created, List<string> updated)
+    {
+        var project = ProjectName(appHostName);
+        var directory = Path.Combine(root, project);
+        var targets = Path.Combine(directory, "StratumModules.g.targets");
+        var relativeTargets = $"{project}/StratumModules.g.targets";
+        if (!monolith)
+        {
+            if (File.Exists(targets))
+            {
+                File.Delete(targets);
+                updated.Add(relativeTargets + " (eliminado)");
+            }
+
+            return;
+        }
+
+        var items = new StringBuilder();
+        foreach (var service in services.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
+        {
+            var api = Path.GetFullPath(Path.Combine(root, service.ApiProject));
+            var relativeApi = Path.GetRelativePath(Path.GetFullPath(directory), api);
+            var relative = relativeApi.Replace('/', '\\');
+            var folder = Path.GetDirectoryName(relativeApi)!.Replace('/', '\\');
+            items.Append(CultureInfo.InvariantCulture, $"    <ProjectReference Include=\"{relative}\" />\n")
+                 .Append(CultureInfo.InvariantCulture, $"    <Content Include=\"{folder}\\appsettings*.json\" Link=\"modules\\{service.ResourceName}\\%(Filename)%(Extension)\" CopyToOutputDirectory=\"PreserveNewest\" CopyToPublishDirectory=\"PreserveNewest\" />\n");
+        }
+
+        var content = $$"""
+            <Project>
+
+              <!--
+                Generated by "stratum monolith" / "stratum aspire". Do not edit: it is regenerated.
+                Modular monolith: every service of the system runs inside the gateway as a module (GatewayModules.g.cs).
+              -->
+
+              <ItemGroup>
+            {{items}}  </ItemGroup>
+
+              <!-- Each module keeps its own appsettings*.json in modules/<name>/; theirs don't land next to the gateway's. -->
+              <Target Name="StratumModuleContent" AfterTargets="GetCopyToPublishDirectoryItems">
+                <ItemGroup>
+                  <_SourceItemsToCopyToPublishDirectory Remove="@(_SourceItemsToCopyToPublishDirectory)"
+                    Condition="!$([System.String]::Copy('%(_SourceItemsToCopyToPublishDirectory.FullPath)').StartsWith('$(MSBuildProjectDirectory)')) and !$([System.String]::Copy('%(_SourceItemsToCopyToPublishDirectory.TargetPath)').Replace('\','/').StartsWith('modules/'))" />
+                  <_SourceItemsToCopyToPublishDirectoryAlways Remove="@(_SourceItemsToCopyToPublishDirectoryAlways)"
+                    Condition="!$([System.String]::Copy('%(_SourceItemsToCopyToPublishDirectoryAlways.FullPath)').StartsWith('$(MSBuildProjectDirectory)')) and !$([System.String]::Copy('%(_SourceItemsToCopyToPublishDirectoryAlways.TargetPath)').Replace('\','/').StartsWith('modules/'))" />
+                </ItemGroup>
+              </Target>
+
+            </Project>
+
+            """;
+        Write(targets, relativeTargets, content, created, updated, overwrite: true);
+
+        var csproj = Path.Combine(directory, $"{project}.csproj");
+        if (File.Exists(csproj) && File.ReadAllText(csproj) is var text && !text.Contains("StratumModules.g.targets", StringComparison.Ordinal))
+        {
+            var end = text.LastIndexOf("</Project>", StringComparison.Ordinal);
+            if (end >= 0)
+            {
+                var nl = text.Contains("\r\n", StringComparison.Ordinal) ? "\r\n" : "\n";
+                File.WriteAllText(csproj, text.Insert(end, $"  <!-- \"stratum monolith\": the services as modules of this process. -->{nl}  {ModulesImport}{nl}{nl}"));
+                updated.Add($"{project}/{project}.csproj");
+            }
+        }
     }
 
     /// <summary>StratumKit.* packages of an older version → this one (never down).</summary>
@@ -180,9 +292,26 @@ public static partial class GatewayGenerator
     }
 
     /// <summary>The gateway's lines in StratumServices.g.cs: it reaches every service, and it's the system's public address.</summary>
-    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string variable, Func<AspireService, string> serviceVariable)
+    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string variable, Func<AspireService, string> serviceVariable, bool monolith = false)
     {
         var sb = new StringBuilder();
+        if (monolith)
+        {
+            sb.Append("        // Modular monolith (\"stratum monolith\"): the gateway runs every service inside its process, as modules.\n")
+              .Append("        // Each module gets its database (ConnectionStrings:<name>-db) and its events go between them in the process.\n")
+              .Append($"        var {variable} = builder.AddProject<Projects.{ProjectName(appHostName).Replace('.', '_')}>(\"{ResourceName(appHostName, services)}\")\n");
+            foreach (var service in services.Where(s => s.Definition.Persistence is not null))
+            {
+                sb.Append($"            .WithReference({serviceVariable(service)}Db)\n")
+                  .Append($"            .WaitFor({serviceVariable(service)}Db)\n");
+            }
+
+            sb.Append("            .WithEnvironment(\"Database__MigrateOnStartup\", \"true\")\n")
+              .Append("            .WithExternalHttpEndpoints()\n")
+              .Append("            .WithHttpHealthCheck(\"/health/ready\");\n\n");
+            return sb.ToString();
+        }
+
         sb.Append("        // The gateway (\"stratum gateway\"): the only door for the frontend. /api/v1/<entities> reaches the service\n")
           .Append("        // that has them, /services/<name>/... any service; deployed, it's the only public address.\n")
           .Append($"        var {variable} = builder.AddProject<Projects.{ProjectName(appHostName).Replace('.', '_')}>(\"{ResourceName(appHostName, services)}\")\n");

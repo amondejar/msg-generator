@@ -88,6 +88,8 @@ internal static partial class Cli
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
+          stratum monolith [status] | on | off  [--path <sistema>]
+                                                 Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
           stratum database [list] | drop <base> [--yes]  [--path <sistema>]
                                                  Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
           stratum identity [status] | keycloak | none  [--path <sistema>]
@@ -183,6 +185,7 @@ internal static partial class Cli
             "aspire" => Aspire(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
+            "monolith" => Monolith(args[1..], output),
             "identity" => Identity(args[1..], output),
             "database" => Database(args[1..], output),
             "templates" => Templates(args[1..], output),
@@ -901,6 +904,83 @@ internal static partial class Cli
 
         return 0;
     }
+
+    private static int Monolith(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum monolith [status] | on | off  [--path <carpeta del sistema>]";
+        var root = ".";
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": root = Value(args, ref i, args[i]); break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i].ToLowerInvariant());
+                    break;
+            }
+        }
+
+        if (ServiceGenerator.FindDefinition(root) is not null)
+        {
+            throw new StratumException("Esta carpeta es un servicio. El monolito es del sistema: ejecútalo en la carpeta que contiene tus servicios (o usa --path).");
+        }
+
+        var action = positional.Count == 0 ? "status" : positional[0];
+        if (positional.Count > 1 || action is not ("status" or "on" or "off"))
+        {
+            throw new StratumException(usage);
+        }
+
+        var name = AspireGenerator.DefaultSystemName(root);
+        var services = AspireGenerator.Discover(root);
+        if (action == "status")
+        {
+            output.WriteLine(GatewayGenerator.Monolith(root, name)
+                ? MonolithText(name, services)
+                : "El sistema se ejecuta como microservicios (un proceso por servicio). Para ejecutarlo como un solo proceso: stratum monolith on");
+            return 0;
+        }
+
+        var result = AspireGenerator.Generate(root, name, services, monolith: action == "on");
+        output.WriteLine(result.Monolith
+            ? $"✔ {result.AppHostName}: monolito modular (los servicios corren dentro de {GatewayGenerator.ProjectName(name)})"
+            : $"✔ {result.AppHostName}: microservicios (un proceso por servicio; el gateway {(result.Gateway is null ? "no está" : "sigue delante")})");
+        foreach (var file in result.Created)
+        {
+            output.WriteLine($"  + {file}");
+        }
+
+        foreach (var file in result.Updated)
+        {
+            output.WriteLine($"  ~ {file}");
+        }
+
+        foreach (var note in result.Notes)
+        {
+            output.WriteLine($"⚠ {note}");
+        }
+
+        output.WriteLine();
+        output.WriteLine(result.Monolith
+            ? MonolithText(name, services)
+            : "Cada servicio vuelve a ser un proyecto en el AppHost, con su broker (Kafka / Service Bus) si lo usa.");
+        return 0;
+    }
+
+    private static string MonolithText(string name, IReadOnlyList<AspireService> services) =>
+        $"Monolito modular: {GatewayGenerator.ProjectName(name)} ejecuta {services.Count} servicio(s) como módulos de un solo proceso " +
+        $"({string.Join(", ", services.Select(s => s.ResourceName))}).\n" +
+        "  · Cada módulo ejecuta su propio Program (tu código, sus migraciones) con su configuración, escuchando solo en 127.0.0.1.\n" +
+        "  · Los eventos van de un módulo a otro dentro del proceso (outbox e inbox de cada uno: no se pierden). Sin Kafka.\n" +
+        "  · Cada módulo con su base de datos en el mismo servidor; el gateway es la única dirección pública.\n" +
+        "  · Ajustes de un módulo: Modules:<nombre>:<clave> (p. ej. Modules__orders__Auth__Audience).\n" +
+        "  · aspire run arranca el gateway con todo dentro. Para volver a microservicios: stratum monolith off";
 
     private static int Identity(string[] args, TextWriter output)
     {

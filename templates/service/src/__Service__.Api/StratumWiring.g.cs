@@ -68,15 +68,17 @@ internal static class StratumWiring
 
         // Integration events (before AddFeatures: the outbox interceptor must run before the domain events one).
         builder.AddStratumMessaging("{{service-kebab}}")
-            // @stratum:if kafka
-            .UseKafka(builder.Configuration)                     // ConnectionStrings:kafka (Aspire) or Messaging:Kafka
-            // @stratum:end
-            // @stratum:if azureServiceBus
-            .UseAzureServiceBus(builder.Configuration)           // ConnectionStrings:servicebus (Aspire, emulator included)
-            // @stratum:end
-            // @stratum:if !brokerConnection
-            .UseInMemory()                                       // only inside this process: switch to Kafka or Service Bus to reach other services
-            // @stratum:end
+            // As a module of the modular monolith ("stratum monolith", Messaging:Transport = in-process), the process's broker instead.
+            .UseBroker(builder.Configuration, broker => broker
+                // @stratum:if kafka
+                .UseKafka(builder.Configuration))                // ConnectionStrings:kafka (Aspire) or Messaging:Kafka
+                // @stratum:end
+                // @stratum:if azureServiceBus
+                .UseAzureServiceBus(builder.Configuration))      // ConnectionStrings:servicebus (Aspire, emulator included)
+                // @stratum:end
+                // @stratum:if !brokerConnection
+                .UseInMemory())                                  // only inside this process: switch to Kafka or Service Bus to reach other services
+                // @stratum:end
             // @stratum:if persistence
             .UseEntityFramework<{{Service}}DbContext>()          // outbox and inbox in this service's database
             // @stratum:end

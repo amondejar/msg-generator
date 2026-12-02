@@ -673,6 +673,20 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The system runs as a modular monolith (the AppHost's StratumMonolith): the services inside the gateway.</summary>
+    public bool IsMonolith =>
+        ExistingAppHost is { } appHost && GatewayGenerator.Monolith(Workspace, appHost[..^".AppHost".Length]);
+
+    /// <summary>Modular monolith on (every service inside the gateway's process; proxy gateway if there was none) or off.</summary>
+    public AspireResult SetMonolith(string systemName, bool on)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], monolith: on);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     /// <summary>The identity provider for development (the AppHost's StratumIdentity): keycloak, or null.</summary>
     public string? IdentityMode =>
         ExistingAppHost is { } appHost ? IdentityGenerator.Mode(Workspace, appHost[..^".AppHost".Length]) : null;

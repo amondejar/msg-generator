@@ -207,6 +207,23 @@
             </span>
         }
 
+        @{ var monolith = State.IsMonolith; }
+        <div class="card stack" style="gap: 8px">
+            <label class="row" style="gap: 8px; align-items: center">
+                <input type="checkbox" checked="@monolith" disabled="@(gatewayServices.Count == 0)" @onchange="ToggleMonolith" />
+                <b>@L("Monolito modular: todos los servicios en un solo proceso", "Modular monolith: every service in one process")</b>
+            </label>
+            <span class="hint">
+                @L(@<text>El gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio <span class="mono">Program</span> (tu código, sus migraciones) y su base de datos, y sus eventos van de uno a otro dentro del proceso, sin Kafka (con el outbox y el inbox de cada uno: no se pierden). Un solo despliegue; los servicios no cambian, así que puedes volver a microservicios cuando quieras. Ajustes de un módulo: <span class="mono">Modules:&lt;nombre&gt;:&lt;clave&gt;</span>.</text>,
+                   @<text>The gateway runs each service as a module of its process: each one with its own <span class="mono">Program</span> (your code, its migrations) and its database, and their events go from one to another inside the process, without Kafka (with each one's outbox and inbox: nothing is lost). One deployment; the services don't change, so you can go back to microservices whenever you want. A module's settings: <span class="mono">Modules:&lt;name&gt;:&lt;key&gt;</span>.</text>)
+                @if (monolith)
+                {
+                    @L(@<text> <b>Ahora mismo:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> corren dentro de <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>,
+                       @<text> <b>Right now:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> run inside <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>)
+                }
+            </span>
+        </div>
+
         @{ var identityMode = State.IdentityMode; var realmName = State.ExistingAppHost is { } identityHost ? identityHost[..^".AppHost".Length] : ServiceName.Normalize(systemName); }
         <div class="card stack" style="gap: 8px">
             <label class="row" style="gap: 8px; align-items: center">
@@ -478,6 +495,19 @@
     }
 
     private void ToggleIdentity(ChangeEventArgs e) => SetIdentity(e.Value is true ? IdentityGenerator.Keycloak : "none");
+
+    private void ToggleMonolith(ChangeEventArgs e)
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetMonolith(systemName, e.Value is true);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
 
     private void SetIdentity(string provider)
     {

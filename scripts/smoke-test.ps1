@@ -846,6 +846,42 @@ namespace Catalog.Infrastructure.Migrations
         -and $ordersWiring.Contains('app.UseForwardedHeaders();') -and $ordersWiring.Contains('ForwardedHeaders.XForwardedPrefix')) {
         Pass 'gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)'
     } else { Fail 'gateway forwarded prefix' }
+    # Modular monolith (stratum monolith): every service runs inside the gateway's process; events in the process.
+    Invoke-Dotnet $StratumDll monolith on --path $sys
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    $modules = Get-Content (Join-Path $gw 'GatewayModules.g.cs') -Raw
+    $moduleTargets = Get-Content (Join-Path $gw 'StratumModules.g.targets') -Raw
+    $again = Get-DotnetOutput $StratumDll aspire --path $sys --name Shop
+    $monoChecks = [ordered]@{
+        'AppHost: StratumMonolith'         = (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw).Contains('<StratumMonolith>true</StratumMonolith>')
+        'modules: orders'                  = $modules.Contains('new("orders", () => typeof(global::Orders.Api.ServiceOptions).Assembly, ')
+        'modules: mailer (worker)'         = $modules.Contains('new("mailer", () => typeof(global::Mailer.Api.ServiceOptions).Assembly, ')
+        'modules: payments (elsewhere)'    = $modules.Contains('new("payments", ')
+        'wiring: AddModules'               = (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('builder.AddModules();')
+        'targets: orders project'          = $moduleTargets.Contains('Include="..\orders\src\Orders.Api\Orders.Api.csproj"')
+        'targets: orders settings'         = $moduleTargets.Contains('Link="modules\orders\%(Filename)%(Extension)"')
+        'gateway csproj: import'           = (Get-Content (Join-Path $gw 'Shop.Gateway.csproj') -Raw).Contains('<Import Project="StratumModules.g.targets"')
+        'AppHost: no service projects'     = -not $hostCode.Contains('AddProject<Projects.Orders_Api>')
+        'AppHost: no Kafka'                = -not $hostCode.Contains('AddKafka')
+        'AppHost: no Service Bus'          = -not $hostCode.Contains('AddAzureServiceBus')
+        'AppHost: databases to the gateway' = $hostCode.Contains('.WithReference(ordersDb)')
+        'AppHost: Orders is the gateway'   = $hostCode.Contains('Orders = systemGateway,')
+        'services: UseBroker'              = (Get-Content (Join-Path $sys 'orders\src\Orders.Api\StratumWiring.g.cs') -Raw).Contains('UseBroker(builder.Configuration, broker => broker')
+        'aspire idempotent'                = -not ($again -match '(?m)^  [+~]')
+    }
+    $monoFailed = @($monoChecks.Keys | Where-Object { -not $monoChecks[$_] })
+    if ($monoFailed.Count -eq 0) { Pass 'monolith: the services as modules of the gateway (no projects, no Kafka/Service Bus in the AppHost); idempotent' }
+    else { Fail "monolith on ($($monoFailed -join '; '))" }
+    $null = Get-DotnetOutput $StratumDll gateway off --path $sys
+    $gatewayKept = $LASTEXITCODE -ne 0
+    if ($gatewayKept -and (Get-DotnetOutput $StratumDll monolith --path $sys).Contains('Monolito modular')) { Pass "monolith: the gateway can't go while it holds the services" } else { Fail 'monolith gateway' }
+    Invoke-Dotnet $StratumDll monolith off --path $sys
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if ($hostCode.Contains('AddProject<Projects.Orders_Api>("orders")') -and $hostCode.Contains('AddKafka') -and -not (Test-Path (Join-Path $gw 'GatewayModules.g.cs')) `
+        -and -not (Test-Path (Join-Path $gw 'StratumModules.g.targets')) -and -not (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw).Contains('StratumMonolith') `
+        -and -not (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('AddModules')) {
+        Pass 'monolith off: back to microservices (one project per service, Kafka back)'
+    } else { Fail 'monolith off' }
     # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
     $dsys = Join-Path $Work 'system-docker'
     New-Item -ItemType Directory -Path $dsys -Force | Out-Null
@@ -1166,6 +1202,9 @@ components:
         Invoke-Dotnet test  (Join-Path $Work $s) -c Release --no-build -v q -nologo; Pass "$s tests pass"
     }
     Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (deploys to Azure)'
+    Invoke-Dotnet $StratumDll monolith on --path $sys
+    Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds as a modular monolith (the gateway with every service inside)'
+    Invoke-Dotnet $StratumDll monolith off --path $sys
     Invoke-Dotnet build (Join-Path $dsys 'Store.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (deploys with Docker Compose)'
     if ($SkipE2e) {
         Write-Host '  - end to end skipped (-SkipE2e)' -ForegroundColor Yellow

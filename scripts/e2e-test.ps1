@@ -158,15 +158,18 @@ try {
     $worker = ($workerProfile.applicationUrl -split ';')[0].TrimEnd('/')   # not behind the gateway
     $variables = @{ ASPNETCORE_URLS = $hostProfile.applicationUrl; DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS = 'true'; DOTNET_LAUNCH_PROFILE = 'http' }
     foreach ($p in $hostProfile.environmentVariables.PSObject.Properties) { $variables[$p.Name] = [string]$p.Value }
-    $saved = @{}
-    foreach ($name in $variables.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $variables[$name]) }
-    Remove-E2eContainers $runtime   # leftovers of an earlier run (its data would be here)
-    try {
-        $AppHost = Start-Process -FilePath 'dotnet' -ArgumentList (Join-Path $appHostDir 'bin\Debug\net10.0\E2e.AppHost.dll') `
-            -WorkingDirectory $appHostDir -RedirectStandardOutput $AppLog -RedirectStandardError "$AppLog.err" -PassThru -NoNewWindow
-    } finally {
-        foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+    function Start-AppHost {
+        $saved = @{}
+        foreach ($name in $variables.Keys) { $saved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $variables[$name]) }
+        try {
+            return Start-Process -FilePath 'dotnet' -ArgumentList (Join-Path $appHostDir 'bin\Debug\net10.0\E2e.AppHost.dll') `
+                -WorkingDirectory $appHostDir -RedirectStandardOutput $AppLog -RedirectStandardError "$AppLog.err" -PassThru -NoNewWindow
+        } finally {
+            foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        }
     }
+    Remove-E2eContainers $runtime   # leftovers of an earlier run (its data would be here)
+    $AppHost = Start-AppHost
 
     Write-Host "  ... waiting for the system on $gateway (the first time Docker pulls Postgres and Kafka)"
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -240,6 +243,43 @@ try {
     if ($openApi.Status -eq 200 -and $server -eq "$gateway/services/catalog" -and $scalar.Status -eq 200) {
         Pass "Scalar through the gateway: its OpenAPI points to $server"
     } else { Fail "openapi through the gateway: $($openApi.Status) server '$server', scalar $($scalar.Status)" }
+
+    # The same system as a modular monolith ("stratum monolith on"): every service runs inside the gateway's process as
+    # a module, their events go between them in the process (no Kafka) and their data stays in the same databases.
+    Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue   # Aspire's orchestrator stops the projects
+    Start-Sleep -Seconds 10
+    Invoke-Dotnet $Stratum monolith on --path $sys
+    Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
+    Pass 'monolith: generated and built (the gateway runs Catalog, Orders and Mailer as modules)'
+    $AppHost = Start-AppHost
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ($AppHost.HasExited) { Fail "the AppHost stopped (monolith, exit $($AppHost.ExitCode))" }
+        $health = Call GET "$gateway/health/ready"
+        if ($health.Status -eq 200) { $ready = $true; break }   # the gateway is ready when every module is
+        Start-Sleep -Seconds 5
+    }
+    if (-not $ready) { Fail "the monolith isn't ready after ${TimeoutSeconds}s: $(Short $health.Body)" }
+    Pass 'monolith running: one process, ready when its modules are'
+
+    $kept = Call GET "$gateway/api/v1/orders"
+    if ($kept.Status -eq 200 -and @($kept.Json.items | Where-Object { $_.id -eq $order.Json.id }).Count -eq 1) {
+        Pass 'monolith: the order created by the microservices is still there (same databases)'
+    } else { Fail "monolith orders: $($kept.Status) $(Short $kept.Body)" }
+    $desk = Call POST "$gateway/api/v1/products" '{"name":"Desk","price":120}'
+    if ($desk.Status -ne 201) { Fail "monolith: POST /api/v1/products: $($desk.Status) $(Short $desk.Body)" }
+    $inProcess = $false
+    for ($i = 0; $i -lt 30 -and -not $inProcess; $i++) {
+        $orders = Call GET "$gateway/services/orders/_stratum/messaging?minutes=15"
+        $mail = Call GET "$worker/_stratum/messaging?minutes=15"
+        if ($orders.Status -eq 200 -and $mail.Status -eq 200 -and $orders.Json.broker -eq 'in-process') {
+            $inProcess = @($mail.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -ge 2
+        }
+        if (-not $inProcess) { Start-Sleep -Seconds 2 }
+    }
+    if ($inProcess) { Pass "monolith: ProductCreated ($($desk.Json.id)) reaches the other modules inside the process (broker: in-process)" }
+    else { Fail "monolith events: $($orders.Status) $(Short $orders.Body) / $($mail.Status) $(Short $mail.Body)" }
 
     Write-Host 'End to end OK' -ForegroundColor Green
 }

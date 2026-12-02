@@ -116,7 +116,8 @@ public static partial class IdentityGenerator
 
     /// <summary>The Keycloak lines of StratumServices.g.cs: the container, and its settings for the gateway and the services with Authentication.</summary>
     internal static string AppHostLines(
-        string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable)
+        string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable,
+        bool monolith = false)
     {
         var sb = new StringBuilder();
         sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
@@ -135,6 +136,17 @@ public static partial class IdentityGenerator
 
         foreach (var service in services.Where(s => s.Definition.Features.Auth))
         {
+            if (monolith && gatewayVariable is not null)
+            {
+                // A module of the gateway: its settings under Modules:<name> (each module has its own audience).
+                var prefix = $"Modules__{service.ResourceName}__";
+                sb.Append($"            {gatewayVariable}.WaitFor(localKeycloak)\n")
+                  .Append($"                .WithEnvironment(\"{prefix}Auth__Authority\", keycloakAuthority)\n")
+                  .Append($"                .WithEnvironment(\"{prefix}Auth__Audience\", \"{service.ResourceName}\")\n")
+                  .Append($"                .WithEnvironment(\"{prefix}Auth__RequireHttpsMetadata\", \"false\");\n");
+                continue;
+            }
+
             sb.Append($"            {variable(service)}.WaitFor(localKeycloak)\n")
               .Append("                .WithEnvironment(\"Auth__Authority\", keycloakAuthority)\n")
               .Append($"                .WithEnvironment(\"Auth__Audience\", \"{service.ResourceName}\")\n")

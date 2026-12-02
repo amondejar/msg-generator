@@ -811,6 +811,27 @@ grep -q '\["RequestHeader"\] = "X-Forwarded-Prefix"' "$GW/GatewayWiring.g.cs" \
   && grep -q 'app.UseForwardedHeaders();' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
   && grep -q 'ForwardedHeaders.XForwardedPrefix' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
   && pass "gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)" || fail "gateway forwarded prefix"
+# Modular monolith (stratum monolith): every service runs inside the gateway's process; events in the process.
+"${MSG[@]}" monolith on --path "$SYS" >/dev/null
+HC="$SYS/Shop.AppHost/StratumServices.g.cs"
+grep -q '<StratumMonolith>true</StratumMonolith>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && grep -q 'new("orders", () => typeof(global::Orders.Api.ServiceOptions).Assembly, ' "$GW/GatewayModules.g.cs" \
+  && grep -q 'new("mailer", () => typeof(global::Mailer.Api.ServiceOptions).Assembly, ' "$GW/GatewayModules.g.cs" \
+  && grep -q 'new("payments", ' "$GW/GatewayModules.g.cs" && grep -q 'builder.AddModules();' "$GW/GatewayWiring.g.cs" \
+  && grep -q 'Include="..\\orders\\src\\Orders.Api\\Orders.Api.csproj"' "$GW/StratumModules.g.targets" \
+  && grep -q 'Link="modules\\orders\\%(Filename)%(Extension)"' "$GW/StratumModules.g.targets" \
+  && grep -q '<Import Project="StratumModules.g.targets"' "$GW/Shop.Gateway.csproj" \
+  && ! grep -q 'AddProject<Projects.Orders_Api>' "$HC" && ! grep -q 'AddKafka' "$HC" && ! grep -q 'AddAzureServiceBus' "$HC" \
+  && grep -q '.WithReference(ordersDb)' "$HC" && grep -q 'Orders = systemGateway,' "$HC" \
+  && grep -q 'UseBroker(builder.Configuration, broker => broker' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
+  && [[ -z "$("${MSG[@]}" aspire --path "$SYS" --name Shop | grep '^  [+~]')" ]] \
+  && pass "monolith: the services as modules of the gateway (no projects, no Kafka/Service Bus in the AppHost); idempotent" || fail "monolith on"
+! "${MSG[@]}" gateway off --path "$SYS" >/dev/null 2>&1 && "${MSG[@]}" monolith --path "$SYS" | grep -q 'Monolito modular' \
+  && pass "monolith: the gateway can't go while it holds the services" || fail "monolith gateway"
+"${MSG[@]}" monolith off --path "$SYS" >/dev/null
+grep -q 'AddProject<Projects.Orders_Api>("orders")' "$HC" && grep -q 'AddKafka' "$HC" && [[ ! -f "$GW/GatewayModules.g.cs" && ! -f "$GW/StratumModules.g.targets" ]] \
+  && ! grep -q 'StratumMonolith' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && ! grep -q 'AddModules' "$GW/GatewayWiring.g.cs" \
+  && pass "monolith off: back to microservices (one project per service, Kafka back)" || fail "monolith off"
 # Deployment (stratum deploy): optional targets in the AppHost, for "aspire deploy".
 DSYS="$WORK/system-docker"; mkdir -p "$DSYS"; cp -r "$SYS/orders" "$SYS/billing" "$DSYS/"
 "${MSG[@]}" aspire --path "$DSYS" --name Store >/dev/null
@@ -955,6 +976,9 @@ if [[ $ONLINE == 1 ]]; then
     dotnet test  "$WORK/$s" -c Release --no-build -v q -nologo >/dev/null && pass "$s tests pass"
   done
   dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys to Azure)"
+  "${MSG[@]}" monolith on --path "$SYS" >/dev/null
+  dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds as a modular monolith (the gateway with every service inside)"
+  "${MSG[@]}" monolith off --path "$SYS" >/dev/null
   dotnet build "$DSYS/Store.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys with Docker Compose)"
   if [[ "${STRATUM_SKIP_E2E:-0}" == 1 ]]; then
     echo "  – end to end skipped (STRATUM_SKIP_E2E=1)"

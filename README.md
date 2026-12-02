@@ -261,6 +261,37 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
 - Traza única: frontend → gateway → servicio en el dashboard de Aspire, con el mismo `X-Correlation-ID`.
 - En el Studio: **Ejecutar → Gateway (BFF)**. Asistentes de IA: `set_gateway`.
 
+### Monolito modular (`stratum monolith`)
+
+El mismo sistema, desplegado como **un solo proceso**: el gateway ejecuta cada servicio como un módulo suyo.
+
+```bash
+stratum monolith on      # el gateway (proxy si no lo había) con todos los servicios dentro
+stratum monolith         # estado
+stratum monolith off     # vuelta a microservicios: un proceso por servicio
+```
+
+- **Los servicios no cambian.** Cada módulo ejecuta su propio `Program` (tu código, su `StratumWiring`, sus
+  migraciones) con su propio contenedor de dependencias y su configuración (`modules/<nombre>/appsettings*.json`),
+  escuchando solo en `127.0.0.1`. El gateway es la única dirección pública y sus rutas (`/api/v1/...`, `/services/...`)
+  llegan a los módulos dentro de la máquina. Puedes volver a microservicios cuando quieras.
+- **Eventos dentro del proceso, sin Kafka.** Los servicios eligen el broker con `UseBroker`: como módulos
+  (`Messaging:Transport = in-process`) usan el del proceso. El outbox y el inbox de cada módulo siguen en su base de
+  datos: el envío espera a que los módulos que escuchan lo procesen, y si el proceso se para antes, el outbox lo vuelve a
+  mandar al arrancar (el inbox ignora lo ya procesado). Un módulo que arranca tarde recibe los eventos de los últimos
+  minutos.
+- **Datos:** cada módulo con su base de datos, en el mismo servidor (`orders-db`, `billing-db`…), como en microservicios:
+  pasar de uno a otro no mueve datos.
+- **AppHost:** solo el gateway, con las bases de datos de todos; ni Kafka ni Service Bus. `services.Orders` (en tu
+  `AppHost.cs`) es el gateway: lo que le pongas vale para todos los módulos.
+- **Ajustes de un módulo:** `Modules:<nombre>:<clave>` en el gateway (`Modules__orders__Auth__Audience`); su puerto,
+  `Modules:<nombre>:Port`. Con Keycloak, cada módulo con Autenticación recibe su audiencia así.
+- `/health/ready` del gateway espera a todos los módulos; si un módulo se cae, el proceso entero se para (Aspire lo
+  muestra parado, no a medias). En el dashboard, cada módulo sale con su nombre en trazas y métricas.
+- Generado: `GatewayModules.g.cs` (los módulos y quien los arranca) y `StratumModules.g.targets` (referencias a los
+  proyectos de los servicios y sus `appsettings`), importado desde el `.csproj` del gateway.
+- En el Studio: **Ejecutar → Monolito modular**. Asistentes de IA: `set_monolith`.
+
 ### Proveedor de identidad local (`stratum identity keycloak`)
 
 Para probar el login sin montar nada: Keycloak dentro del AppHost, **solo en `aspire run`** (desplegado no se usa: allí
@@ -1057,7 +1088,8 @@ Al final, si Docker está arrancado (con contenedores Linux), los dos lanzan la 
 clean-ddd guarda una réplica, Mailer es un worker que escucha `ProductCreated`, gateway delante), lo arranca de verdad
 con Aspire (Postgres y Kafka en contenedores) y lo llama por el gateway: crear y leer (con `Location` apuntando al
 gateway), validación, el evento procesado por Orders y por el worker, la carga inicial de la réplica y Scalar a través
-del gateway. Tarda unos minutos (la primera vez, lo que tarda Docker
+del gateway. Después lo pasa a **monolito modular** y lo arranca otra vez: los datos siguen y los eventos van entre
+módulos dentro del proceso, sin Kafka. Tarda unos minutos (la primera vez, lo que tarda Docker
 en bajar las imágenes). En CI corre en Ubuntu (el runner de Windows solo tiene contenedores Windows: se salta). Se
 salta con `-SkipE2e` / `STRATUM_SKIP_E2E=1`, y se puede lanzar sola:
 
@@ -1162,5 +1194,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 37. ✅ Bases de datos del sistema (`stratum database`, Studio): ver cuáles usa cada servicio y borrar las que ya no usa ninguno.
 38. ✅ Ejecutar sistema crea la migración Initial que falte y detecta las bases de datos creadas sin migraciones; migraciones con el sistema arrancado (aviso y errores explicados).
 39. ✅ Workers (servicios sin API que reaccionan) y tareas programadas (`stratum job`).
-40. ⏳ Monolito modular: los servicios del sistema desplegados como un solo proceso.
+40. ✅ Monolito modular (`stratum monolith`): los servicios del sistema como módulos de un solo proceso, eventos dentro del proceso.
+41. ⏳ Monolito modular: un esquema por módulo en una sola base de datos (y un usuario por módulo).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
