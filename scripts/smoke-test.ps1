@@ -716,6 +716,56 @@ namespace Catalog.Infrastructure.Migrations
         -and (Get-Content (Join-Path $notifications 'stratum.json') -Raw) -like '*"route": "orders"*') {
         Pass "AppHost: a service with replicas gets the publisher's address (initial load)"
     } else { Fail 'AppHost replica reference' }
+    # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
+    $mailer = Join-Path $sys 'mailer'
+    $wk = Join-Path $mailer 'src\Mailer.Api'
+    Invoke-Dotnet $StratumDll new Mailer -o $mailer --worker --package-source $Pkgs
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path $mailer
+    Invoke-Dotnet $StratumDll subscribe (Join-Path $sys 'orders') Order.Created --path $mailer
+    Invoke-Dotnet $StratumDll job add SendDigest --every 1h30m --path $mailer
+    $wkJson = Get-Content (Join-Path $mailer 'stratum.json') -Raw
+    $wkWiring = Get-Content (Join-Path $wk 'StratumWiring.g.cs') -Raw
+    $wkChecks = [ordered]@{
+        'stratum.json: kind worker'      = $wkJson.Contains('"kind": "worker"')
+        'stratum.json: postgres'         = $wkJson.Contains('"provider": "postgres"')
+        'no ping endpoint'               = -not (Test-Path (Join-Path $wk 'Endpoints\PingEndpoints.cs'))
+        'no .http'                       = -not (Test-Path (Join-Path $wk 'Mailer.Api.http'))
+        'event handler'                  = Test-Path (Join-Path $wk 'Events\Orders\OrderCreatedHandler.cs')
+        'Program.cs: no API group'       = -not (Get-Content (Join-Path $wk 'Program.cs') -Raw).Contains('MapGroup')
+        'wiring: no Scalar'              = -not $wkWiring.Contains('MapScalarApiReference')
+        'wiring: inbox in its database'  = $wkWiring.Contains('UseEntityFramework<MailerDbContext>')
+        'wiring: scheduled jobs'         = $wkWiring.Contains('builder.Services.AddScheduledJobs();')
+        'job registration'               = (Get-Content (Join-Path $wk 'Jobs\ScheduledJobs.g.cs') -Raw).Contains('services.AddScheduledJob<SendDigestJob>("SendDigest", TimeSpan.FromSeconds(5400));')
+        'job file'                       = (Get-Content (Join-Path $wk 'Jobs\SendDigestJob.cs') -Raw).Contains('public sealed class SendDigestJob')
+    }
+    $wkFailed = @($wkChecks.Keys | Where-Object { -not $wkChecks[$_] })
+    if ($wkFailed.Count -eq 0) { Pass 'worker: no API (no ping, no OpenAPI), its database for the inbox, a handler and a scheduled job' }
+    else { Fail "worker ($($wkFailed -join '; '))" }
+    $null = Get-DotnetOutput $StratumDll add entity Mail --props 'To:string' --path $mailer
+    $entityRefused = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll feature on openApi --path $mailer
+    $openApiRefused = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll new Bad -o (Join-Path $Work 'bad-worker') --worker --architecture clean-ddd
+    $cleanRefused = $LASTEXITCODE -ne 0
+    if ($entityRefused -and $openApiRefused -and $cleanRefused) { Pass 'worker: entities, OpenAPI and clean-ddd refused' } else { Fail 'worker rules' }
+    $jobFile = Join-Path $wk 'Jobs\SendDigestJob.cs'
+    Set-Content -Path $jobFile -Value ((Get-Content $jobFile -Raw).Replace('// TODO: what SendDigest does.', '// mine')) -NoNewline
+    Invoke-Dotnet $StratumDll job remove SendDigest --path $mailer
+    $removedOk = (Test-Path $jobFile) -and -not (Test-Path (Join-Path $wk 'Jobs\ScheduledJobs.g.cs')) -and -not (Get-Content (Join-Path $wk 'StratumWiring.g.cs') -Raw).Contains('AddScheduledJobs')
+    Invoke-Dotnet $StratumDll job add SendDigest --every 1h --path $mailer
+    $jobList = Get-DotnetOutput $StratumDll job list --path $mailer
+    if ($removedOk -and (Get-Content (Join-Path $wk 'Jobs\ScheduledJobs.g.cs') -Raw).Contains('TimeSpan.FromSeconds(3600)') `
+        -and (Get-Content $jobFile -Raw).Contains('// mine') -and $jobList.Contains('SendDigest  cada 1h')) {
+        Pass 'job remove/add: the registration goes and comes back; your job file stays'
+    } else { Fail 'job remove/add' }
+    $null = Get-DotnetOutput $StratumDll job add Bad --every 1s --path $mailer
+    $shortRefused = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll job add Bad --every soon --path $mailer
+    $unreadableRefused = $LASTEXITCODE -ne 0
+    if ($shortRefused -and $unreadableRefused) { Pass 'job: intervals too short or unreadable are refused' } else { Fail 'job intervals' }
+    Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if ($hostCode.Contains('AddProject<Projects.Mailer_Api>("mailer")') -and $hostCode.Contains('mailer-db')) { Pass 'AppHost: the worker with its database and Kafka' } else { Fail 'AppHost worker' }
     # Gateway (stratum gateway): one door for the frontend (YARP), proxy or BFF.
     $gw = Join-Path $sys 'Shop.Gateway'
     Invoke-Dotnet $StratumDll gateway on bff --path $sys
@@ -753,6 +803,9 @@ namespace Catalog.Infrastructure.Migrations
         Pass 'gateway: proxy mode drops OpenID Connect, off takes it out of the AppHost; your Program.cs stays'
     } else { Fail 'gateway proxy/off' }
     Invoke-Dotnet $StratumDll gateway on bff --path $sys   # stays on: the Studio and the AppHost build (online) use it
+    if (-not (Get-Content (Join-Path $gw 'GatewayRoutes.g.cs') -Raw).Contains('mailer') -and -not (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('mailer')) {
+        Pass 'gateway: workers stay out (no public API)'
+    } else { Fail 'gateway worker' }
     # Local identity provider (stratum identity keycloak): Keycloak in aspire run, wired to the BFF gateway.
     Invoke-Dotnet $StratumDll identity keycloak --path $sys
     $realm = Join-Path $sys 'Shop.AppHost\Realms\shop.json'
@@ -891,6 +944,16 @@ namespace Catalog.Infrastructure.Migrations
     $entHttp.Dispose()
     if ($ent -like '*class="modal-backdrop"*' -and $ent -like '*Propiedad Total*' -and $ent -like '*Guardar y cerrar*' -and $enumDialog -like '*Nuevo enumerado*') { Pass 'studio entity dialogs: property and enumeration open in floating windows' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: entity dialogs' }
+    $wkHttp = New-Object System.Net.Http.HttpClient
+    $wkHttp.Timeout = [TimeSpan]::FromSeconds(60)
+    $workerEntities = $wkHttp.GetStringAsync("$studioBase/entities?open=mailer").GetAwaiter().GetResult()
+    $workerGeneral = $wkHttp.GetStringAsync("$studioBase/service?open=mailer").GetAwaiter().GetResult()
+    $servicesHtml = $wkHttp.GetStringAsync("$studioBase/services").GetAwaiter().GetResult()
+    $wkHttp.Dispose()
+    if ($workerEntities.Contains('es un worker') -and $workerGeneral.Contains('Tareas programadas') -and $workerGeneral.Contains('value="SendDigest"') `
+        -and -not $workerGeneral.Contains('OpenAPI + Scalar') -and $servicesHtml.Contains('>Worker<')) {
+        Pass 'studio: the worker (no entities, its scheduled jobs, no API features)'
+    } else { Stop-Process -Id $studio.Id -Force; Fail 'studio: worker' }
 
     # Events designer: its page, its model, and the batch API (preview writes nothing; save is all or nothing).
     $designer = "$studioBase/designer"
@@ -1098,7 +1161,7 @@ components:
     } else { $leftovers | Out-Host; Fail 'legacy names migration' }
 
     Step 'Full services'
-    foreach ($s in 'full', 'auth', 'regen', 'clean', 'features', 'imported', 'oldnames', 'team\services\orders') {
+    foreach ($s in 'full', 'auth', 'regen', 'clean', 'features', 'imported', 'oldnames', 'team\services\orders', 'system\mailer') {
         Invoke-Dotnet build (Join-Path $Work $s) -c Release -v q -nologo;           Pass "$s builds"
         Invoke-Dotnet test  (Join-Path $Work $s) -c Release --no-build -v q -nologo; Pass "$s tests pass"
     }

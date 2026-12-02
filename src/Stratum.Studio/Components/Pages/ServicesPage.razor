@@ -28,11 +28,11 @@
                 <button type="button" class="card" @onclick="() => Open(service)">
                     <span class="row" style="justify-content: space-between; gap: 8px">
                         <b style="font-size: 15px">@d.Service.Name</b>
-                        <span class="layer-tag">@(d.Architecture == Architectures.CleanDdd ? "Clean + DDD" : "Vertical slice")</span>
+                        <span class="layer-tag">@(d.IsWorker ? "Worker" : d.Architecture == Architectures.CleanDdd ? "Clean + DDD" : "Vertical slice")</span>
                     </span>
                     <small class="mono" title="@State.FullPath(service.Directory)">@(State.IsExternal(service) ? State.FullPath(service.Directory) : service.Directory)</small>
                     <small>
-                        @(d.Persistence?.Provider ?? L("sin base de datos", "no database")) · @d.Entities.Count @L("entidad(es)", "entity(ies)")@(d.Messaging is null ? "" : $" · {d.Messaging.Broker}")
+                        @(d.Persistence?.Provider ?? L("sin base de datos", "no database")) · @(d.IsWorker ? L($"{(d.Subscriptions ?? []).Count} evento(s), {(d.Jobs ?? []).Count} tarea(s)", $"{(d.Subscriptions ?? []).Count} event(s), {(d.Jobs ?? []).Count} job(s)") : L($"{d.Entities.Count} entidad(es)", $"{d.Entities.Count} entity(ies)"))@(d.Messaging is null ? "" : $" · {d.Messaging.Broker}")
                     </small>
                     @if (State.IsExternal(service))
                     {

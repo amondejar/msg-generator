@@ -44,6 +44,8 @@ internal sealed class McpTools(string root, string? packageSource)
             {
                 ["name"] = Text("Nombre en PascalCase, p. ej. \"Orders\"."),
                 ["architecture"] = Enum("vertical-slice (por defecto, simple) o clean-ddd (agregados, comandos, capas).", "vertical-slice", "clean-ddd"),
+                ["kind"] = Enum("api (por defecto): servicio con la API de sus entidades. worker: sin API pública ni entidades; reacciona a eventos de otros servicios (subscribe), guarda réplicas (add_replica) y ejecuta tareas programadas (set_job); tiene base de datos para su inbox, outbox y réplicas.", "api", "worker"),
+                ["database"] = Enum("Solo con kind worker: base de datos (postgres por defecto).", "postgres", "sqlserver"),
                 ["folder"] = Text("Carpeta, relativa al sistema o absoluta (por defecto: el nombre en kebab-case). Si queda fuera del sistema se añade a stratum.workspace.json."),
                 ["disable"] = Features("Features que NO quieres (todas activas por defecto salvo auth)."),
                 ["enable"] = Features("Features a activar además de las de por defecto (p. ej. auth)."),
@@ -251,6 +253,24 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["fields"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Datos que se copian (además del Id), p. ej. [\"Name\", \"Email\"]. Por defecto, todos los datos simples del evento." },
                 ["apply"] = Apply(),
             }, ["service", "publisher", "entity"], ReadOnly: false),
+        new("set_job", "Tarea programada",
+            "Crea (o cambia el intervalo de) una tarea programada del servicio: una clase Jobs/<Nombre>Job.cs (tuya, se crea una vez) cuyo RunAsync se ejecuta en segundo plano cada intervalo, en su propio scope de inyección de dependencias; si falla se registra y la siguiente llega a su hora. En ejecución, Jobs:<Nombre>:Every y Jobs:<Nombre>:Enabled en appsettings. Vale para cualquier servicio, y es lo propio de un worker. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["name"] = Text("Nombre en PascalCase, p. ej. SendDigest (la clase es SendDigestJob)."),
+                ["every"] = Text("Intervalo: 30s, 5m, 1h, 1d o combinados (1h30m). Mínimo 5s."),
+                ["apply"] = Apply(),
+            }, ["service", "name", "every"], ReadOnly: false),
+        new("remove_job", "Quitar una tarea programada",
+            "Quita la tarea del registro; su archivo Jobs/<Nombre>Job.cs se queda salvo con delete_own_files. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["name"] = Text("Nombre de la tarea."),
+                ["delete_own_files"] = new JsonObject { ["type"] = "boolean", ["description"] = "Borra también Jobs/<Nombre>Job.cs (tu código)." },
+                ["apply"] = Apply(),
+            }, ["service", "name"], ReadOnly: false, Destructive: true),
         new("remove_replica", "Quitar una réplica",
             "Quita la réplica (clase, tabla en el modelo y handler) y las suscripciones que solo ella usaba; tus handlers de esos eventos se quedan. Necesita una migración que borre la tabla. " + PlanNote,
             new JsonObject
@@ -400,6 +420,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "unsubscribe" => Cli(apply, ["unsubscribe", Str(args, "publisher"), Str(args, "event"), "--path", Folder(args, "service")]),
             "add_replica" => AddReplica(args, apply),
             "remove_replica" => Cli(apply, ["replica", "remove", $"{Str(args, "publisher")}.{Str(args, "entity")}", "--path", Folder(args, "service")]),
+            "set_job" => Cli(apply, ["job", "add", Str(args, "name"), "--every", Str(args, "every"), "--path", Folder(args, "service")]),
+            "remove_job" => Cli(apply, ["job", "remove", Str(args, "name"), "--path", Folder(args, "service"), .. args["delete_own_files"]?.GetValue<bool>() == true ? new[] { "--delete-own-files" } : []]),
             "sync_subscriptions" => Cli(apply, ["subscribe", "--sync", .. Flag(args, "prune", "--prune"), "--path", Folder(args, "service")]),
             "review_migration" => Cli(apply, ["migration", "review", "--path", Folder(args, "service")]),
             "generate_apphost" => AppHost(args, apply),
@@ -491,6 +513,8 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["name"] = d.Service.Name,
                 ["folder"] = Path.GetFullPath(Path.Combine(root, service.RelativeDirectory)),
                 ["architecture"] = d.Architecture,
+                ["kind"] = d.Kind ?? ServiceKinds.Api,
+                ["jobs"] = new JsonArray([.. (d.Jobs ?? []).Select(j => (JsonNode)$"{j.Name} cada {j.Every}")]),
                 ["database"] = d.Persistence?.Provider,
                 ["broker"] = d.Messaging?.Broker,
                 ["features"] = new JsonArray([.. features.Select(f => (JsonNode)f)]),
@@ -500,8 +524,13 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["types"] = new JsonArray([.. (d.Types ?? []).Select(t => (JsonNode)$"{t.Name}: {PropertyTypes.Spec(t.Properties)}")]),
             });
 
-            text.AppendLine($"{d.Service.Name} ({d.Architecture}{(d.Persistence is { } p ? ", " + p.Provider : "")}{(d.Messaging is { } m ? ", " + m.Broker : "")}) en {service.RelativeDirectory}");
+            text.AppendLine($"{d.Service.Name} ({(d.IsWorker ? "worker" : d.Architecture)}{(d.Persistence is { } p ? ", " + p.Provider : "")}{(d.Messaging is { } m ? ", " + m.Broker : "")}) en {service.RelativeDirectory}");
             text.AppendLine($"  features: {string.Join(", ", features)}");
+            foreach (var j in d.Jobs ?? [])
+            {
+                text.AppendLine($"  tarea {j.Name}: cada {j.Every}");
+            }
+
             foreach (var e in d.Enums ?? [])
             {
                 text.AppendLine($"  enum {e.Name}: {string.Join(", ", e.Values)}");
@@ -561,6 +590,11 @@ internal sealed class McpTools(string root, string? packageSource)
         var name = Str(args, "name");
         var folder = args["folder"]?.GetValue<string>() is { Length: > 0 } f ? Path.GetFullPath(Path.Combine(root, f)) : Path.Combine(root, ServiceName.ToKebab(name));
         List<string> cli = ["new", name, "-o", folder, .. Optional(args, "architecture", "--architecture")];
+        if (args["kind"]?.GetValue<string>() == ServiceKinds.Worker)
+        {
+            cli.AddRange(["--worker", .. Optional(args, "database", "--db")]);
+        }
+
         cli.AddRange((args["disable"] as JsonArray ?? []).Select(x => "--no-" + x!.GetValue<string>().ToLowerInvariant()));
         cli.AddRange((args["enable"] as JsonArray ?? []).Select(x => "--" + x!.GetValue<string>().ToLowerInvariant()));
         if (packageSource is not null)

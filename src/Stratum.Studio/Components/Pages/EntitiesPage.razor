@@ -9,6 +9,14 @@
 {
     <main class="content"><p class="lead">@L(@<text>No hay ningún servicio abierto. Elige uno en <a href="services">Servicios</a>.</text>, @<text>No service is open. Pick one in <a href="services">Services</a>.</text>)</p></main>
 }
+else if (draft.IsWorker)
+{
+    <main class="content">
+        <h1>@L("Entidades", "Entities")</h1>
+        <p class="lead">@L(@<text><b>@draft.Name es un worker</b>: no tiene entidades propias, porque una entidad es una API (su CRUD). Lo que hace va en sus <a href="service/messaging">handlers de eventos y réplicas</a> y en sus <a href="service">tareas programadas</a>. Si necesita datos con API, ponlos en un servicio normal.</text>,
+                           @<text><b>@draft.Name is a worker</b>: it has no entities of its own, because an entity is an API (its CRUD). What it does goes in its <a href="service/messaging">event handlers and replicas</a> and its <a href="service">scheduled jobs</a>. If it needs data with an API, put it in a regular service.</text>)</p>
+    </main>
+}
 else
 {
     var entity = Selected;

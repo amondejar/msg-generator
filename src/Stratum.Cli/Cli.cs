@@ -99,6 +99,8 @@ internal static partial class Cli
                          | update <Entidad>.<Propiedad> [--one-to-one|--one-to-many] [--optional|--required] [--on-delete ...]
                          | compose <Entidad>.<Propiedad> <TipoDeElemento> [--list] [--optional] | remove <Entidad>.<Propiedad>  [--path] [--dry-run]
                                                  Relaciones entre entidades del servicio (1–N, 1–1, N–M, composición)
+          stratum job list | add <Nombre> --every 1h | remove <Nombre> [--delete-own-files]  [--path] [--dry-run]
+                                                 Tareas programadas: código tuyo cada intervalo (30s, 5m, 1h, 1d, 1h30m)
           stratum spec [--path <servicio o sistema>] [--dry-run]
                                                  Especificación e historias de usuario en docs/ (para personas y modelos)
           stratum --version
@@ -108,6 +110,8 @@ internal static partial class Cli
               --force              Sobrescribe si la carpeta no está vacía
               --dry-run            Muestra los archivos sin escribirlos
               --architecture <a>   vertical-slice (por defecto) o clean-ddd
+              --worker             Servicio sin API pública: reacciona a eventos, réplicas y tareas
+                                   programadas (con base de datos: --db postgres|sqlserver)
               --package-source <carpeta>
                                    Usa paquetes Stratum.* empaquetados en local (antes de publicarlos
                                    en nuget.org). Genera un nuget.config con source mapping.
@@ -189,14 +193,15 @@ internal static partial class Cli
             "relation" => RelationCommand(args[1..], output),
             "rule" => RuleCommand(args[1..], output),
             "replica" => ReplicaCommand(args[1..], output),
+            "job" => JobCommand(args[1..], output),
             _ => throw new StratumException($"Comando desconocido '{args[0]}'. Usa 'stratum --help'."),
         };
     }
 
     private static int New(string[] args, TextWriter output)
     {
-        string? name = null, outputDir = null, from = null, packageSource = null, architecture = null;
-        bool force = false, dryRun = false;
+        string? name = null, outputDir = null, from = null, packageSource = null, architecture = null, db = null;
+        bool force = false, dryRun = false, worker = false;
         var overrides = new List<(string Feature, bool Enabled)>();
 
         for (var i = 0; i < args.Length; i++)
@@ -223,6 +228,12 @@ internal static partial class Cli
                     break;
                 case "--architecture" or "-a":
                     architecture = Architectures.Validate(Value(args, ref i, arg).ToLowerInvariant());
+                    break;
+                case "--worker":
+                    worker = true;
+                    break;
+                case "--db":
+                    db = Value(args, ref i, arg).ToLowerInvariant();
                     break;
                 case "--dry-run":
                     dryRun = true;
@@ -272,6 +283,27 @@ internal static partial class Cli
             Architecture = architecture ?? definition.Architecture,
         };
 
+        if (worker || definition.IsWorker)
+        {
+            if (architecture is not null && architecture != Architectures.VerticalSlice)
+            {
+                throw new StratumException("Un worker no tiene entidades ni capas: --worker no se combina con --architecture clean-ddd.");
+            }
+
+            var api = overrides.Where(o => o.Enabled && o.Feature is "openApi" or "mcp" or "auth").Select(o => o.Feature).ToList();
+            if (api.Count > 0)
+            {
+                throw new StratumException($"Un worker no tiene API pública: --{string.Join(", --", api)} no aplica.");
+            }
+
+            definition = ServiceKinds.AsWorker(definition, db is null ? null : ServicePlanner.ResolveProvider(db, null));
+        }
+        else if (db is not null)
+        {
+            throw new StratumException("--db en stratum new solo vale con --worker (un servicio normal elige la base de datos con su primera entidad: stratum add entity ... --db).");
+        }
+
+        ModelRules.Validate(definition);
         var serviceName = definition.Service.Name;
         outputDir ??= serviceName;
         var team = TeamTemplates.Find(Path.GetDirectoryName(Path.GetFullPath(outputDir))!);
@@ -2678,6 +2710,81 @@ internal static partial class Cli
         return 0;
     }
 
+    private static int JobCommand(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum job list | add <Nombre> --every 1h | remove <Nombre> [--delete-own-files]  [--path <servicio>] [--dry-run]";
+        if (args.Length == 0 || args[0] is not ("list" or "add" or "remove"))
+        {
+            throw new StratumException(usage);
+        }
+
+        var action = args[0];
+        var positional = new List<string>();
+        var path = ".";
+        var dryRun = false;
+        var deleteOwnFiles = false;
+        string? every = null;
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--dry-run": dryRun = true; break;
+                case "--every": every = Value(args, ref i, args[i]); break;
+                case "--delete-own-files": deleteOwnFiles = true; break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        var current = ServicePlanner.Load(path);
+        if (action == "list")
+        {
+            if (current.Jobs is not { Count: > 0 } jobs)
+            {
+                output.WriteLine($"{current.Service.Name} no tiene tareas programadas. Añade una: stratum job add SendDigest --every 1h");
+                return 0;
+            }
+
+            foreach (var job in jobs)
+            {
+                output.WriteLine($"{job.Name}  cada {job.Every}  (src/{current.Service.Name}.Api/Jobs/{job.Name}Job.cs)");
+            }
+
+            return 0;
+        }
+
+        if (positional.Count != 1)
+        {
+            throw new StratumException(usage);
+        }
+
+        var updated = action == "add"
+            ? Jobs.Set(current, positional[0], every ?? throw new StratumException($"Indica cada cuánto: --every 1h (30s, 5m, 1h, 1d, 1h30m). {usage}"))
+            : Jobs.Remove(current, positional[0]);
+        var plan = ServicePlanner.Plan(path, current, updated, new GenerationOptions { Team = TeamTemplates.Find(path) }, deleteOwnFiles);
+        if (!dryRun && plan.Changes.Count > 0)
+        {
+            plan.Apply();
+        }
+
+        PrintPlan(output, plan, dryRun);
+        if (!dryRun && action == "add" && plan.Changes.Count > 0)
+        {
+            var name = updated.Jobs!.First(j => j.Name.Equals(positional[0].Trim(), StringComparison.OrdinalIgnoreCase) || (j.Name + "Job").Equals(positional[0].Trim(), StringComparison.OrdinalIgnoreCase));
+            output.WriteLine();
+            output.WriteLine($"Escribe lo que hace en src/{current.Service.Name}.Api/Jobs/{name.Name}Job.cs (RunAsync). Corre cada {name.Every}; en ejecución, Jobs:{name.Name}:Every y Jobs:{name.Name}:Enabled.");
+        }
+
+        return 0;
+    }
+
     private static int ReplicaCommand(string[] args, TextWriter output)
     {
         const string usage = "Uso: stratum replica list | add <carpeta del publicador> <Entidad> [--fields \"Name, Email\"] | " +
@@ -2833,7 +2940,9 @@ internal static partial class Cli
         var off = FeatureSet.Names.Where(f => !features.IsEnabled(f)).ToList();
 
         output.WriteLine($"✔ Servicio {name} creado en {Path.GetFullPath(outputDir)} ({fileCount} archivos)");
-        output.WriteLine($"  arquitectura: {definition.Architecture}");
+        output.WriteLine(definition.IsWorker
+            ? $"  tipo: worker (sin API pública; base de datos {definition.Persistence?.Provider} para su inbox, outbox y réplicas)"
+            : $"  arquitectura: {definition.Architecture}");
         output.WriteLine($"  features: {string.Join(", ", on)}");
         if (off.Count > 0)
         {
@@ -2843,8 +2952,18 @@ internal static partial class Cli
         output.WriteLine();
         output.WriteLine("Siguientes pasos:");
         output.WriteLine($"  cd {outputDir}");
-        output.WriteLine($"  dotnet run --project src/{name}.Api");
-        output.WriteLine($"  curl http://localhost:{ServiceName.DevPort(name)}/api/v1/ping");
+        if (definition.IsWorker)
+        {
+            output.WriteLine($"  stratum subscribe ../<Publicador> <Entidad>.Created --path {outputDir}   # reaccionar a eventos de otro servicio");
+            output.WriteLine($"  stratum job add <Tarea> --every 1h --path {outputDir}                    # tarea programada");
+            output.WriteLine($"  dotnet run --project {outputDir}/src/{name}.Api   (o en el AppHost: stratum aspire)");
+        }
+        else
+        {
+            output.WriteLine($"  dotnet run --project src/{name}.Api");
+            output.WriteLine($"  curl http://localhost:{ServiceName.DevPort(name)}/api/v1/ping");
+        }
+
         var system = Path.GetDirectoryName(Path.GetFullPath(outputDir));
         if (system is not null && Directory.Exists(system) && Directory.EnumerateDirectories(system, "*.AppHost").Any())
         {

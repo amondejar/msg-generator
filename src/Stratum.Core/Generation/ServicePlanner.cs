@@ -1000,7 +1000,10 @@ public static class ServicePlanner
         {
             warnings.AddRange(ContractChanges.Warnings(ContractChanges.Impacts(current, updated, system ?? SystemAround(directory))));
         }
-        warnings.AddRange(CheckWiring(directory, service, current.Features));
+        if (!updated.IsWorker)
+        {
+            warnings.AddRange(CheckWiring(directory, service, current.Features));   // a worker has no API to map
+        }
 
         return new ChangePlan(directory, changes, warnings);
 

@@ -463,14 +463,18 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
     /// <summary>Services with entities in a database and no migration: their first run would create the tables without one.</summary>
     public IReadOnlyList<WorkspaceService> WithoutMigrations =>
-        [.. Services.Where(s => s.Definition.Persistence is not null && s.Definition.Entities.Count > 0 && Unmigrated(FullPath(s.Directory)))];
+        [.. Services.Where(s => HasTables(s.Definition) && Unmigrated(FullPath(s.Directory)))];
+
+    /// <summary>A database with tables of its own: the entities', or a worker's (inbox, outbox, replicas).</summary>
+    private static bool HasTables(ServiceDefinition definition) =>
+        definition.Persistence is not null && (definition.Entities.Count > 0 || definition.IsWorker);
 
     private static bool HasEntitiesInDatabase(string serviceDirectory)
     {
         try
         {
             return File.Exists(Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName))
-                   && ServicePlanner.Load(serviceDirectory) is { Persistence: not null, Entities.Count: > 0 };
+                   && HasTables(ServicePlanner.Load(serviceDirectory));
         }
         catch (StratumException)
         {
@@ -720,6 +724,10 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 Messaging = draft.Broker is null ? null : new MessagingSettings { Broker = draft.Broker },
             }
             : ServicePlanner.Load(Path.Combine(Workspace, draft.Directory));
+        if (draft.IsNew && draft.IsWorker)
+        {
+            definition = ServiceKinds.AsWorker(definition, draft.Provider);
+        }
 
         // Enumerations first: entity properties may use them.
         try
@@ -865,6 +873,30 @@ public sealed class StudioState(StudioOptions options) : IDisposable
             Persistence = definition.Persistence
                 ?? (definition.Entities.Count > 0 ? new PersistenceSettings { Provider = draft.Provider } : null),
         };
+
+        // Scheduled jobs, one by one (same rules as "stratum job add").
+        var jobs = definition with { Jobs = null };
+        foreach (var job in draft.Jobs.Where(j => !string.IsNullOrWhiteSpace(j.Name) || !string.IsNullOrWhiteSpace(j.Every)))
+        {
+            try
+            {
+                if (jobs.Jobs?.Any(j => j.Name.Equals(job.Name.Trim(), StringComparison.OrdinalIgnoreCase)) == true)
+                {
+                    throw new StratumException(L("repetida.", "repeated."));
+                }
+
+                jobs = Jobs.Set(jobs, job.Name, job.Every);
+            }
+            catch (StratumException ex)
+            {
+                errors.Add($"{L("Tarea", "Job")} {(string.IsNullOrWhiteSpace(job.Name) ? L("sin nombre", "without a name") : job.Name.Trim())}: {ex.Message}");
+            }
+        }
+
+        if (!(jobs.Jobs ?? []).SequenceEqual(definition.Jobs ?? []))
+        {
+            definition = definition with { Jobs = jobs.Jobs };
+        }
 
         // References and operations involve several entities: checked on the whole model.
         if (errors.Count == 0)

@@ -54,6 +54,9 @@ public static partial class GatewayGenerator
     public static string ProjectName(string appHostName) => $"{appHostName}.Gateway";
 
     /// <summary>Its name in Aspire: "gateway", or "&lt;system&gt;-gateway" when a service is called Gateway.</summary>
+    /// <summary>The services the gateway reaches: all but the workers (no public API: nothing to route to them).</summary>
+    public static IEnumerable<AspireService> Behind(IEnumerable<AspireService> services) => services.Where(s => !s.Definition.IsWorker);
+
     public static string ResourceName(string appHostName, IReadOnlyList<AspireService> services)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -67,7 +70,7 @@ public static partial class GatewayGenerator
     public static (IReadOnlyList<GatewayRoute> Routes, IReadOnlyList<string> Conflicts) Routes(IReadOnlyList<AspireService> services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        var all = services
+        var all = Behind(services)
             .SelectMany(s => s.Definition.Entities.Select(e => new GatewayRoute(EntityCodeGen.Kebab(e.Plural), s)))
             .GroupBy(r => r.Route, StringComparer.Ordinal)
             .OrderBy(g => g.Key, StringComparer.Ordinal)
@@ -105,7 +108,7 @@ public static partial class GatewayGenerator
             ["OpenIdConnectVersion"] = OpenIdConnectVersion,
             ["GatewayPort"] = port.ToString(CultureInfo.InvariantCulture),
             ["GatewayHttpsPort"] = (port + 1000).ToString(CultureInfo.InvariantCulture),
-            ["GatewayServices"] = string.Join("\n", services.OrderBy(s => s.ResourceName, StringComparer.Ordinal)
+            ["GatewayServices"] = string.Join("\n", Behind(services).OrderBy(s => s.ResourceName, StringComparer.Ordinal)
                 .Select(s => $"        [\"{s.ResourceName}\"] = \"https+http://{s.ResourceName}\",")),
             ["GatewayEntityRoutes"] = string.Join("\n", routes.Select(r => $"        (\"{r.Route}\", \"{r.Service.ResourceName}\"),")),
         };
@@ -183,7 +186,7 @@ public static partial class GatewayGenerator
         sb.Append("        // The gateway (\"stratum gateway\"): the only door for the frontend. /api/v1/<entities> reaches the service\n")
           .Append("        // that has them, /services/<name>/... any service; deployed, it's the only public address.\n")
           .Append($"        var {variable} = builder.AddProject<Projects.{ProjectName(appHostName).Replace('.', '_')}>(\"{ResourceName(appHostName, services)}\")\n");
-        foreach (var service in services)
+        foreach (var service in Behind(services))
         {
             sb.Append($"            .WithReference({serviceVariable(service)})\n");
         }

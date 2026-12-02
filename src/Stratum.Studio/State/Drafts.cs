@@ -222,7 +222,15 @@ public sealed class ServiceDraft
 
     public string Architecture { get; set; } = Architectures.VerticalSlice;
 
+    /// <summary>Null (a service with an API) or <see cref="ServiceKinds.Worker"/>. Fixed once the service exists.</summary>
+    public string? Kind { get; set; }
+
+    public bool IsWorker => Kind == ServiceKinds.Worker;
+
     public FeatureSet Features { get; set; } = new();
+
+    /// <summary>Scheduled jobs being edited (name and interval as typed).</summary>
+    public List<JobDraft> Jobs { get; } = [];
 
     /// <summary>Chosen database. Locked once the service has persistence.</summary>
     public string Provider { get; set; } = PersistenceSettings.Postgres;
@@ -310,6 +318,7 @@ public sealed class ServiceDraft
             IsNew = false,
             Name = definition.Service.Name,
             Architecture = definition.Architecture,
+            Kind = definition.Kind,
             Features = definition.Features,
             Provider = definition.Persistence?.Provider ?? PersistenceSettings.Postgres,
             ProviderLocked = definition.Persistence is not null,
@@ -321,9 +330,18 @@ public sealed class ServiceDraft
         draft.Types.AddRange((definition.Types ?? []).Select(TypeDraft.From));
         draft.Subscriptions.AddRange((definition.Subscriptions ?? []).Where(s => s.HasHandler));
         draft.Replicas.AddRange(definition.Replicas ?? []);
+        draft.Jobs.AddRange((definition.Jobs ?? []).Select(j => new JobDraft { Name = j.Name, Every = j.Every }));
         draft.ReplicaSubscriptions.AddRange((definition.Subscriptions ?? [])
             .Where(s => draft.Replicas.Any(r => r.Service == s.Service && r.Entity == s.Entity) && Subscription.Events.Contains(s.Event))
             .Select(s => s.HasHandler ? s with { Handler = false } : s));
         return draft;
     }
+}
+
+/// <summary>A scheduled job as typed in the Studio (validated when the plan is computed).</summary>
+public sealed class JobDraft
+{
+    public string Name { get; set; } = string.Empty;
+
+    public string Every { get; set; } = "1h";
 }

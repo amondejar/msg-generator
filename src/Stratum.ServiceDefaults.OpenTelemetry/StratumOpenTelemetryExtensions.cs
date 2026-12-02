@@ -45,6 +45,7 @@ public static class StratumOpenTelemetryExtensions
             .WithTracing(tracing => tracing
                 .AddSource(serviceName)
                 .AddSource("Stratum.Messaging")   // integration events: publish and process spans, one trace across services
+                .AddSource("Stratum.Jobs")        // scheduled jobs ("stratum job"): one span per run
                 .AddAspNetCoreInstrumentation(options =>
                     // Don't fill the traces with Kubernetes probes.
                     options.Filter = context =>

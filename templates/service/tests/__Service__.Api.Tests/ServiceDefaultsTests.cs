@@ -1,7 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
 // @stratum:if !auth
+// @stratum:if !worker
 using {{Service}}.Api.Endpoints;
+// @stratum:end
 // @stratum:end
 
 namespace {{Service}}.Api.Tests;
@@ -75,6 +77,7 @@ public sealed class ServiceDefaultsTests(ApiFactory factory) : IClassFixture<Api
         Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
     }
     // @stratum:else
+    // @stratum:if !worker
 
     [Fact]
     public async Task PingReturnsServiceInfo()
@@ -85,5 +88,6 @@ public sealed class ServiceDefaultsTests(ApiFactory factory) : IClassFixture<Api
         Assert.NotNull(ping);
         Assert.Equal("{{service-kebab}}", ping.Service);
     }
+    // @stratum:end
     // @stratum:end
 }

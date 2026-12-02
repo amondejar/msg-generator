@@ -1,3 +1,4 @@
+// @stratum:if !worker
 using Microsoft.Extensions.Options;
 
 namespace {{Service}}.Api.Endpoints;
@@ -26,3 +27,4 @@ public static class PingEndpoints
 }
 
 public sealed record PingResponse(string Service, string Version, string Environment);
+// @stratum:end

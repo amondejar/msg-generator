@@ -1,3 +1,4 @@
+// @stratum:if !worker
 using System.Text.Json.Serialization;
 using {{Service}}.Api;
 using {{Service}}.Api.Endpoints;
@@ -31,3 +32,24 @@ v1.MapPingEndpoints();
 v1.MapFeatures();
 
 await app.RunAsync().ConfigureAwait(false);
+// @stratum:else
+using {{Service}}.Api;
+using Stratum.ServiceDefaults;
+
+// A worker: no public API. It reacts to other services' events (Events/), keeps its replicas (Replicas/) and runs its
+// scheduled jobs (Jobs/). It keeps the health endpoints (/health/*) and, in Development, Stratum's diagnostics (/_stratum/*).
+var builder = WebApplication.CreateBuilder(args);
+
+// Generated from stratum.json (StratumWiring.g.cs): defaults, telemetry, resilience, database, messaging and jobs.
+// Turn features on or off in the Studio or with "stratum feature": this file doesn't change.
+builder.AddStratumWiring();
+
+// What is specific to this service.
+builder.Services.AddValidatedOptions<ServiceOptions>(ServiceOptions.SectionName);
+
+var app = builder.Build();
+
+app.UseStratumWiring();
+
+await app.RunAsync().ConfigureAwait(false);
+// @stratum:end

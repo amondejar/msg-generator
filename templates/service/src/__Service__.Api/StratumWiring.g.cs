@@ -29,6 +29,9 @@ using {{Service}}.Infrastructure.Persistence.Replicas;
 using {{Service}}.Api.Replicas;
 // @stratum:end
 // @stratum:end
+// @stratum:if jobs
+using {{Service}}.Api.Jobs;
+// @stratum:end
 using Microsoft.AspNetCore.HttpOverrides;
 // @stratum:if openApi
 using Scalar.AspNetCore;
@@ -89,6 +92,9 @@ internal static class StratumWiring
         builder.AddFeatures();              // entities of stratum.json
         // @stratum:if replicas
         builder.Services.AddReplicaLoading();   // initial load of the replicas (after the database migrator: it reads them)
+        // @stratum:end
+        // @stratum:if jobs
+        builder.Services.AddScheduledJobs();    // tasks every interval (Jobs/<Name>Job.cs)
         // @stratum:end
         // @stratum:if openApi
         builder.Services.AddOpenApi();

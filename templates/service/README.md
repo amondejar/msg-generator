@@ -8,7 +8,12 @@ Servicio generado con [Stratum](https://github.com/) {{StratumVersion}}. La defi
 dotnet run --project src/{{Service}}.Api
 ```
 
+<!-- @stratum:if !worker -->
 - API: http://localhost:{{DevPort}}/api/v1/ping
+<!-- @stratum:else -->
+Es un **worker**: no tiene API pública. Reacciona a eventos de otros servicios (`src/{{Service}}.Api/Events/`),
+mantiene sus réplicas (`Replicas/`) y ejecuta sus tareas programadas (`Jobs/`). Conserva los health checks:
+<!-- @stratum:end -->
 - Liveness: http://localhost:{{DevPort}}/health/live
 - Readiness: http://localhost:{{DevPort}}/health/ready
 <!-- @stratum:if openApi -->
@@ -30,7 +35,11 @@ Clean Architecture + DDD. Las dependencias apuntan hacia el dominio: `Api → Ap
 <!-- @stratum:else -->
 | Carpeta | Qué contiene |
 | --- | --- |
+<!-- @stratum:if worker -->
+| `src/{{Service}}.Api` | Handlers de eventos (`Events/`), réplicas (`Replicas/`), tareas programadas (`Jobs/`) y configuración. **Aquí va tu código.** |
+<!-- @stratum:else -->
 | `src/{{Service}}.Api` | Endpoints y configuración propia de este servicio. **Aquí va tu código.** |
+<!-- @stratum:end -->
 <!-- @stratum:end -->
 <!-- @stratum:if tests -->
 | `tests/{{Service}}.Api.Tests` | Tests de integración del contrato común. |
@@ -61,6 +70,16 @@ En producción, la cadena de conexión se pasa por la variable `ConnectionString
 Los tests no necesitan Docker, porque usan SQLite en memoria (`tests/{{Service}}.Api.Tests/ApiFactory.Database.g.cs`).
 
 <!-- @stratum:end -->
+<!-- @stratum:if worker -->
+## Tareas programadas
+
+```bash
+stratum job add SendDigest --every 1h
+```
+
+Crea `src/{{Service}}.Api/Jobs/SendDigestJob.cs` (tuyo): su `RunAsync` se ejecuta cada intervalo, en su propio scope.
+Si falla, se registra y la siguiente llega a su hora. En ejecución: `Jobs:SendDigest:Every` y `Jobs:SendDigest:Enabled`.
+<!-- @stratum:else -->
 ## Entidades
 
 ```bash
@@ -69,6 +88,7 @@ msg add entity Product --props "Name:string, Price:decimal, Description:string?"
 
 Genera en `src/{{Service}}.Api/Features/<Plural>/` la entidad, su mapeo de EF, los DTOs con validación, los endpoints CRUD paginados
 (`/api/v1/<plural>`) y sus tests. Esos archivos son tuyos: Stratum no los vuelve a tocar. Los `*.g.cs` los regenera Stratum en cada `stratum add`.
+<!-- @stratum:end -->
 
 ## Lo común viene en paquetes
 

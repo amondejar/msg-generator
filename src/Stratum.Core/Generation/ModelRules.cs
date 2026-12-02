@@ -14,6 +14,41 @@ public static partial class ModelRules
     [GeneratedRegex("^[A-Z][A-Za-z0-9]{0,63}$")]
     private static partial Regex Pascal();
 
+    /// <summary>A worker has no public API: no entities (their CRUD is an API), no OpenAPI, MCP or authentication.</summary>
+    private static void ValidateKind(ServiceDefinition definition)
+    {
+        if (definition.Kind is { } kind)
+        {
+            ServiceKinds.Validate(kind);
+        }
+
+        if (!definition.IsWorker)
+        {
+            return;
+        }
+
+        var name = definition.Service.Name;
+        if (definition.Entities.Count > 0)
+        {
+            throw new StratumException(
+                $"{name} es un worker: no tiene entidades propias, porque una entidad es una API (su CRUD). Lo que hace un worker va en " +
+                "sus handlers de eventos (stratum subscribe), sus réplicas (stratum replica add) y sus tareas programadas (stratum job add). " +
+                "Si necesita datos con API, ponlos en un servicio normal.");
+        }
+
+        if (Architectures.Validate(definition.Architecture) != Architectures.VerticalSlice)
+        {
+            throw new StratumException($"{name} es un worker: su estructura es la de vertical slice (sin entidades no hay capas que separar).");
+        }
+
+        var api = new[] { ("openApi", definition.Features.OpenApi), ("mcp", definition.Features.Mcp), ("auth", definition.Features.Auth) }
+            .Where(f => f.Item2).Select(f => f.Item1).ToList();
+        if (api.Count > 0)
+        {
+            throw new StratumException($"{name} es un worker, no tiene API pública: {string.Join(", ", api)} no aplica.");
+        }
+    }
+
     /// <summary>Throws <see cref="StratumException"/> with the first broken rule.</summary>
     public static void Validate(ServiceDefinition definition)
     {
@@ -27,6 +62,13 @@ public static partial class ModelRules
         {
             throw new StratumException(string.Join("\n", replicaProblems));
         }
+
+        if (Jobs.Problems(definition).ToList() is { Count: > 0 } jobProblems)
+        {
+            throw new StratumException(string.Join("\n", jobProblems));
+        }
+
+        ValidateKind(definition);
 
         foreach (var entity in definition.Entities)
         {

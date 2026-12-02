@@ -14,7 +14,19 @@ public sealed record ServiceDefinition
     /// <summary><see cref="Architectures.VerticalSlice"/> (default) or <see cref="Architectures.CleanDdd"/>.</summary>
     public string Architecture { get; init; } = Architectures.VerticalSlice;
 
+    /// <summary>
+    /// What the service is: null (or <see cref="ServiceKinds.Api"/>) a service with its entities' API;
+    /// <see cref="ServiceKinds.Worker"/> a service without a public API that reacts (events, replicas, scheduled jobs).
+    /// </summary>
+    public string? Kind { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsWorker => Kind == ServiceKinds.Worker;
+
     public FeatureSet Features { get; init; } = new();
+
+    /// <summary>Scheduled jobs: tasks run in the background every interval ("stratum job add"). Null when there are none.</summary>
+    public IReadOnlyList<JobDefinition>? Jobs { get; init; }
 
     /// <summary>Null until the first entity is added.</summary>
     public PersistenceSettings? Persistence { get; init; }
@@ -63,6 +75,51 @@ public sealed record PropertyRename
     public required string From { get; init; }
 
     public required string To { get; init; }
+}
+
+/// <summary>A task run in the background every <see cref="Every"/> (its code is yours: Jobs/&lt;Name&gt;Job.cs).</summary>
+public sealed record JobDefinition
+{
+    /// <summary>PascalCase, e.g. <c>SendDigest</c>: the class is <c>SendDigestJob</c>.</summary>
+    public required string Name { get; init; }
+
+    /// <summary>Interval: "30s", "5m", "1h", "1d" or combined ("1h30m"); configurable at run time (Jobs:&lt;Name&gt;:Every).</summary>
+    public required string Every { get; init; }
+}
+
+public static class ServiceKinds
+{
+    /// <summary>A service with the API of its entities (the default).</summary>
+    public const string Api = "api";
+
+    /// <summary>
+    /// A service without a public API: it reacts to other services' events, keeps replicas and runs scheduled jobs.
+    /// It keeps the health endpoints (and Stratum's diagnostics in Development) and its database (inbox, outbox, replicas).
+    /// </summary>
+    public const string Worker = "worker";
+
+    public static IReadOnlyList<string> All { get; } = [Api, Worker];
+
+    public static string Validate(string value) =>
+        All.Contains(value)
+            ? value
+            : throw new StratumException($"Tipo de servicio '{value}' no soportado. Opciones: {string.Join(", ", All)}.");
+
+    /// <summary>
+    /// <paramref name="definition"/> as a worker: vertical slice, no API features (OpenAPI, MCP, auth) and a database
+    /// from the start (durable inbox and outbox, replicas).
+    /// </summary>
+    public static ServiceDefinition AsWorker(ServiceDefinition definition, string? provider = null)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return definition with
+        {
+            Kind = Worker,
+            Architecture = Architectures.VerticalSlice,
+            Features = definition.Features with { OpenApi = false, Mcp = false, Auth = false },
+            Persistence = definition.Persistence ?? new PersistenceSettings { Provider = provider ?? PersistenceSettings.Postgres },
+        };
+    }
 }
 
 public static class Architectures

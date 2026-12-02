@@ -136,9 +136,14 @@ try {
     Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int' --path $orders
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $orders
     Invoke-Dotnet $Stratum replica add $catalog Product --fields 'Name, Price' --path $orders
+    $mailer = Join-Path $sys 'mailer'
+    Invoke-Dotnet $Stratum new Mailer -o $mailer --worker --package-source $Packages --no-tests
+    Invoke-Dotnet $Stratum messaging on --broker kafka --path $mailer
+    Invoke-Dotnet $Stratum subscribe $catalog Product.Created --path $mailer
+    Invoke-Dotnet $Stratum job add Digest --every 1h --path $mailer
     Invoke-Dotnet $Stratum aspire --name E2e --path $sys
     Invoke-Dotnet $Stratum gateway on --path $sys
-    Pass 'generated: Catalog (publishes Product), Orders (replica of Product), gateway and AppHost'
+    Pass 'generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway and AppHost'
 
     $appHostDir = Join-Path $sys 'E2e.AppHost'
     Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
@@ -149,6 +154,8 @@ try {
     $hostProfile = (Get-Content (Join-Path $appHostDir 'Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http
     $gatewayProfile = (Get-Content (Join-Path $sys 'E2e.Gateway\Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http
     $gateway = ($gatewayProfile.applicationUrl -split ';')[0].TrimEnd('/')
+    $workerProfile = (Get-Content (Join-Path $mailer 'src\Mailer.Api\Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http
+    $worker = ($workerProfile.applicationUrl -split ';')[0].TrimEnd('/')   # not behind the gateway
     $variables = @{ ASPNETCORE_URLS = $hostProfile.applicationUrl; DOTNET_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS = 'true'; DOTNET_LAUNCH_PROFILE = 'http' }
     foreach ($p in $hostProfile.environmentVariables.PSObject.Properties) { $variables[$p.Name] = [string]$p.Value }
     $saved = @{}
@@ -169,13 +176,13 @@ try {
     while ((Get-Date) -lt $deadline) {
         if ($AppHost.HasExited) { Fail "the AppHost stopped (exit $($AppHost.ExitCode))" }
         if ((Call GET "$gateway/health/ready").Status -eq 200 -and (Call GET "$gateway/services/catalog/health/ready").Status -eq 200 `
-            -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200) { $ready = $true; break }
+            -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200 -and (Call GET "$worker/health/ready").Status -eq 200) { $ready = $true; break }
         $elapsed = [int]((Get-Date) - $started).TotalSeconds
         if ($elapsed -ge $nextNote) { Write-Host "  ... ${elapsed}s"; $nextNote += 60 }
         Start-Sleep -Seconds 5
     }
     if (-not $ready) { Fail "the system isn't ready after ${TimeoutSeconds}s" }
-    Pass 'running: gateway, Catalog and Orders ready (Postgres and Kafka in containers)'
+    Pass 'running: gateway, Catalog, Orders and the Mailer worker ready (Postgres and Kafka in containers)'
 
     # Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
     $created = Call POST "$gateway/api/v1/products" '{"name":"Lamp","price":19.5}'
@@ -206,6 +213,19 @@ try {
         if (-not $processed) { Start-Sleep -Seconds 2 }
     }
     if ($processed) { Pass 'event: ProductCreated published by Catalog, processed by Orders' } else { Fail "event not processed: $($last.Status) $(Short $last.Body)" }
+
+    # The same event reaches the worker (its own consumer group and inbox); it has no public API.
+    $processed = $false
+    for ($i = 0; $i -lt 30 -and -not $processed; $i++) {
+        $last = Call GET "$worker/_stratum/messaging?minutes=15"
+        if ($last.Status -eq 200 -and $last.Json) {
+            $processed = @($last.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -gt 0
+        }
+        if (-not $processed) { Start-Sleep -Seconds 2 }
+    }
+    if ($processed -and (Call GET "$worker/api/v1/ping").Status -eq 404) {
+        Pass 'worker: ProductCreated processed by Mailer (no API: /api/v1/ping is 404)'
+    } else { Fail "worker: $($last.Status) $(Short $last.Body)" }
 
     # Initial load of the replica: reads Catalog's API (the AppHost gives the address).
     $load = Call POST "$gateway/services/orders/_stratum/replicas/catalog/product/load"

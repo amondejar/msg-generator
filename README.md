@@ -78,6 +78,44 @@ stratum upgrade                    # o --path <servicio> para uno solo
 Los bloques de construcción de DDD están en el paquete `Stratum.Ddd`, que no tiene dependencias, y los puede referenciar el proyecto Domain.
 No usamos MediatR: desde la v13 tiene licencia dual (RPL-1.5 o comercial). Los handlers se registran con `AddStratumApplication()`.
 
+### Workers: servicios sin API (`stratum new --worker`)
+
+Un worker no tiene API pública ni entidades: **reacciona**. Escucha eventos de otros servicios (`stratum subscribe`),
+guarda réplicas de sus entidades (`stratum replica add`) y ejecuta tareas programadas (`stratum job add`). Por ejemplo,
+el servicio que manda los correos cuando se crea un pedido, o el que cada noche concilia pagos.
+
+```bash
+stratum new Mailer --worker                         # PostgreSQL; --db sqlserver para SQL Server
+stratum messaging on --broker kafka --path mailer
+stratum subscribe orders Order.Created --path mailer
+stratum job add SendDigest --every 1h --path mailer
+```
+
+- Sigue siendo un proceso ASP.NET: conserva `/health/live` y `/health/ready` (Aspire espera a que esté listo) y, en
+  Development, los diagnósticos de Stratum (`/_stratum/messaging`, la carga de réplicas), que usa el Studio.
+- Tiene **base de datos desde el principio**: su inbox (cada evento se procesa una vez), su outbox y sus réplicas
+  sobreviven a un reinicio. Sus migraciones, como las de cualquier servicio (**Ejecutar sistema** crea la `Initial`).
+- No tiene OpenAPI, Scalar, MCP ni autenticación (no hay API que proteger), y el gateway no lo publica.
+- La estructura es la de vertical slice: `Events/`, `Replicas/` y `Jobs/` en `src/<Servicio>.Api` (el proyecto
+  conserva el nombre `.Api`, como el resto de servicios).
+- En el Studio: **Servicios → Crear un servicio → Tipo: Worker**.
+
+### Tareas programadas (`stratum job`)
+
+Código tuyo que se ejecuta en segundo plano cada intervalo, en cualquier servicio (es lo propio de un worker):
+
+```bash
+stratum job add SendDigest --every 1h      # 30s, 5m, 1h, 1d o combinados (1h30m); mínimo 5s
+stratum job list
+stratum job remove SendDigest              # tu Jobs/SendDigestJob.cs se queda si lo has cambiado
+```
+
+Stratum crea una vez `src/<Servicio>.Api/Jobs/SendDigestJob.cs` (tuyo) y registra la tarea en `Jobs/ScheduledJobs.g.cs`.
+Cada ejecución tiene su propio scope (inyecta tu `DbContext`, un `HttpClient`, `IEventBus`…); nunca se solapan; si una
+falla se registra (y su traza sale en rojo en Aspire) y la siguiente llega a su hora. En ejecución se cambian con
+`Jobs:SendDigest:Every` (`"00:05:00"`) y se apagan con `Jobs:SendDigest:Enabled = false`. El que las ejecuta
+(`IScheduledJob`, `AddScheduledJob`) está en `StratumKit.ServiceDefaults`. En el Studio: **General → Tareas programadas**.
+
 ## `stratum studio`
 
 ```bash
@@ -1016,9 +1054,10 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
 
 Al final, si Docker está arrancado (con contenedores Linux), los dos lanzan la **prueba de punta a punta**
 (`scripts/e2e-test.ps1` / `scripts/e2e-test.sh`): genera un sistema pequeño (Catalog publica `Product`, Orders en
-clean-ddd guarda una réplica, gateway delante), lo arranca de verdad con Aspire (Postgres y Kafka en contenedores) y lo
-llama por el gateway: crear y leer (con `Location` apuntando al gateway), validación, el evento procesado por Orders,
-la carga inicial de la réplica y Scalar a través del gateway. Tarda unos minutos (la primera vez, lo que tarda Docker
+clean-ddd guarda una réplica, Mailer es un worker que escucha `ProductCreated`, gateway delante), lo arranca de verdad
+con Aspire (Postgres y Kafka en contenedores) y lo llama por el gateway: crear y leer (con `Location` apuntando al
+gateway), validación, el evento procesado por Orders y por el worker, la carga inicial de la réplica y Scalar a través
+del gateway. Tarda unos minutos (la primera vez, lo que tarda Docker
 en bajar las imágenes). En CI corre en Ubuntu (el runner de Windows solo tiene contenedores Windows: se salta). Se
 salta con `-SkipE2e` / `STRATUM_SKIP_E2E=1`, y se puede lanzar sola:
 
@@ -1122,4 +1161,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 36. ✅ Migración Initial automática al aplicar las primeras entidades (Studio), y aviso de servicios sin migraciones.
 37. ✅ Bases de datos del sistema (`stratum database`, Studio): ver cuáles usa cada servicio y borrar las que ya no usa ninguno.
 38. ✅ Ejecutar sistema crea la migración Initial que falte y detecta las bases de datos creadas sin migraciones; migraciones con el sistema arrancado (aviso y errores explicados).
+39. ✅ Workers (servicios sin API que reaccionan) y tareas programadas (`stratum job`).
+40. ⏳ Monolito modular: los servicios del sistema desplegados como un solo proceso.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

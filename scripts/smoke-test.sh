@@ -732,6 +732,35 @@ grep -q 'AddAzureServiceBus("servicebus")' "$SYS/Shop.AppHost/StratumServices.g.
 grep -q 'notifications.WithReference(orders);   // initial load of its replicas' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q '"route": "orders"' "$SYS/notifications/stratum.json" \
   && pass "AppHost: a service with replicas gets the publisher's address (initial load)" || fail "AppHost replica reference"
+# Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
+"${MSG[@]}" new Mailer -o "$SYS/mailer" --worker --package-source "$PKGS" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$SYS/mailer" >/dev/null
+"${MSG[@]}" subscribe "$SYS/orders" Order.Created --path "$SYS/mailer" >/dev/null
+"${MSG[@]}" job add SendDigest --every 1h30m --path "$SYS/mailer" >/dev/null
+WK="$SYS/mailer/src/Mailer.Api"
+grep -q '"kind": "worker"' "$SYS/mailer/stratum.json" && grep -q '"provider": "postgres"' "$SYS/mailer/stratum.json" \
+  && [[ ! -f "$WK/Endpoints/PingEndpoints.cs" && ! -f "$WK/Mailer.Api.http" && -f "$WK/Events/Orders/OrderCreatedHandler.cs" ]] \
+  && ! grep -q 'MapGroup' "$WK/Program.cs" && ! grep -q 'MapScalarApiReference' "$WK/StratumWiring.g.cs" \
+  && grep -q 'UseEntityFramework<MailerDbContext>' "$WK/StratumWiring.g.cs" && grep -q 'builder.Services.AddScheduledJobs();' "$WK/StratumWiring.g.cs" \
+  && grep -q 'services.AddScheduledJob<SendDigestJob>("SendDigest", TimeSpan.FromSeconds(5400));' "$WK/Jobs/ScheduledJobs.g.cs" \
+  && grep -q 'public sealed class SendDigestJob' "$WK/Jobs/SendDigestJob.cs" \
+  && pass "worker: no API (no ping, no OpenAPI), its database for the inbox, a handler and a scheduled job" || fail "worker"
+! "${MSG[@]}" add entity Mail --props "To:string" --path "$SYS/mailer" >/dev/null 2>&1 \
+  && ! "${MSG[@]}" feature on openApi --path "$SYS/mailer" >/dev/null 2>&1 \
+  && ! "${MSG[@]}" new Bad -o "$WORK/bad-worker" --worker --architecture clean-ddd >/dev/null 2>&1 \
+  && pass "worker: entities, OpenAPI and clean-ddd refused" || fail "worker rules"
+sed -i 's|// TODO: what SendDigest does.|// mine|' "$WK/Jobs/SendDigestJob.cs"
+"${MSG[@]}" job remove SendDigest --path "$SYS/mailer" >/dev/null
+[[ -f "$WK/Jobs/SendDigestJob.cs" && ! -f "$WK/Jobs/ScheduledJobs.g.cs" ]] && ! grep -q 'AddScheduledJobs' "$WK/StratumWiring.g.cs" \
+  && "${MSG[@]}" job add SendDigest --every 1h --path "$SYS/mailer" >/dev/null \
+  && grep -q 'TimeSpan.FromSeconds(3600)' "$WK/Jobs/ScheduledJobs.g.cs" && grep -q '// mine' "$WK/Jobs/SendDigestJob.cs" \
+  && "${MSG[@]}" job list --path "$SYS/mailer" | grep -q 'SendDigest  cada 1h' \
+  && pass "job remove/add: the registration goes and comes back; your job file stays" || fail "job remove/add"
+! "${MSG[@]}" job add Bad --every 1s --path "$SYS/mailer" >/dev/null 2>&1 && ! "${MSG[@]}" job add Bad --every soon --path "$SYS/mailer" >/dev/null 2>&1 \
+  && pass "job: intervals too short or unreadable are refused" || fail "job intervals"
+"${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
+grep -q 'AddProject<Projects.Mailer_Api>("mailer")' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 'mailer-db' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && pass "AppHost: the worker with its database and Kafka" || fail "AppHost worker"
 # Gateway (stratum gateway): one door for the frontend (YARP), proxy or BFF.
 GW="$SYS/Shop.Gateway"
 "${MSG[@]}" gateway on bff --path "$SYS" >/dev/null
@@ -754,6 +783,8 @@ echo "// mine" >> "$GW/Program.cs"
   && [[ -f "$GW/Program.cs" ]] \
   && pass "gateway: proxy mode drops OpenID Connect, off takes it out of the AppHost; your Program.cs stays" || fail "gateway proxy/off"
 "${MSG[@]}" gateway on bff --path "$SYS" >/dev/null   # stays on: the Studio and the AppHost build (online) use it
+! grep -q 'mailer' "$GW/GatewayRoutes.g.cs" && ! grep -q 'mailer' "$GW/GatewayWiring.g.cs" \
+  && pass "gateway: workers stay out (no public API)" || fail "gateway worker"
 # Local identity provider (stratum identity keycloak): Keycloak in aspire run, wired to the BFF gateway.
 "${MSG[@]}" identity keycloak --path "$SYS" >/dev/null
 REALM="$SYS/Shop.AppHost/Realms/shop.json"
@@ -854,6 +885,12 @@ ENT="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=proper
 ENUM_DLG="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=enum")"
 [[ "$ENT" == *'class="modal-backdrop"'* && "$ENT" == *'Propiedad Total'* && "$ENT" == *'Guardar y cerrar'* && "$ENUM_DLG" == *'Nuevo enumerado'* ]] \
   && pass "studio entity dialogs: property and enumeration open in floating windows" || fail "studio: entity dialogs"
+WORKER_ENT="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=mailer")"
+WORKER_GEN="$(curl -s "http://127.0.0.1:$STUDIO_PORT/service?open=mailer")"
+SERVICES_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/services")"
+[[ "$WORKER_ENT" == *'es un worker'* && "$WORKER_GEN" == *'Tareas programadas'* && "$WORKER_GEN" == *'value="SendDigest"'* \
+   && "$WORKER_GEN" != *'OpenAPI + Scalar'* && "$SERVICES_HTML" == *'>Worker<'* ]] \
+  && pass "studio: the worker (no entities, its scheduled jobs, no API features)" || fail "studio: worker"
 D="http://127.0.0.1:$STUDIO_PORT/designer"
 curl -s "$D" | grep -q "Diseñador de eventos" && curl -s "$D/api/model" | grep -q '"name":"Billing"' \
   && pass "events designer: page and model" || fail "designer page/model"
@@ -913,7 +950,7 @@ kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
 
 echo "▶ Full services (need nuget.org)"
 if [[ $ONLINE == 1 ]]; then
-  for s in full auth regen clean features imported oldnames team/services/orders; do
+  for s in full auth regen clean features imported oldnames team/services/orders system/mailer; do
     dotnet build "$WORK/$s" -c Release -v q -nologo >/dev/null && pass "$s builds"
     dotnet test  "$WORK/$s" -c Release --no-build -v q -nologo >/dev/null && pass "$s tests pass"
   done

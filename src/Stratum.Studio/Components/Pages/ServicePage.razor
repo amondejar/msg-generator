@@ -34,6 +34,39 @@ else
             </label>
         }
 
+        <section class="stack" aria-labelledby="h-kind">
+            <h2 class="section" id="h-kind">@L("Tipo", "Kind")</h2>
+            @if (!draft.CanEditStructure)
+            {
+                <span class="hint">@L("Fijo: se eligió al crear el servicio.", "Fixed: chosen when the service was created.")</span>
+            }
+            <div class="grid" style="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr))">
+                <button type="button" class="card @(!draft.IsWorker ? "selected" : "")" aria-pressed="@(!draft.IsWorker ? "true" : "false")"
+                        disabled="@(!draft.CanEditStructure)" @onclick="() => SetKind(null)">
+                    <b>@L("Servicio con API", "Service with an API")</b>
+                    <small>@L("Sus entidades con su CRUD (/api/v1/…), eventos que publica y los de otros que escucha.", "Its entities with their CRUD (/api/v1/…), events it publishes and other services' it listens to.")</small>
+                </button>
+                <button type="button" class="card @(draft.IsWorker ? "selected" : "")" aria-pressed="@(draft.IsWorker ? "true" : "false")"
+                        disabled="@(!draft.CanEditStructure)" @onclick="() => SetKind(ServiceKinds.Worker)">
+                    <b>Worker</b>
+                    <small>@L("Sin API pública ni entidades: reacciona a eventos de otros servicios, guarda réplicas y ejecuta tareas programadas. Conserva health y su base de datos (inbox, outbox, réplicas).", "No public API nor entities: it reacts to other services' events, keeps replicas and runs scheduled jobs. It keeps health and its database (inbox, outbox, replicas).")</small>
+                    <small class="mono">Events/ · Replicas/ · Jobs/</small>
+                </button>
+            </div>
+            @if (draft.IsWorker && draft.IsNew)
+            {
+                <label class="field" style="max-width: 360px">
+                    @L("Base de datos", "Database")
+                    <select value="@draft.Provider" @onchange="e => { draft.Provider = e.Value?.ToString() ?? PersistenceSettings.Postgres; State.Recompute(); }">
+                        <option value="@PersistenceSettings.Postgres">PostgreSQL</option>
+                        <option value="@PersistenceSettings.SqlServer">SQL Server</option>
+                    </select>
+                </label>
+            }
+        </section>
+
+        @if (!draft.IsWorker)
+        {
         <section class="stack" aria-labelledby="h-arch">
             <h2 class="section" id="h-arch">@L("Arquitectura", "Architecture")</h2>
             @if (!draft.CanEditStructure)
@@ -57,6 +90,7 @@ else
                 </button>
             </div>
         </section>
+        }
 
         <section class="stack" aria-labelledby="h-features">
             <h2 class="section" id="h-features">Features</h2>
@@ -78,7 +112,7 @@ else
                 <span class="hint">@L("Al desactivar una feature, Stratum quita sus paquetes y borra sus archivos solo si siguen como él los generó; si los cambiaste, te avisa en lugar de borrarlos.", "When a feature is turned off, Stratum removes its packages and deletes its files only if they are still as it generated them; if you changed them, it warns you instead of deleting them.")</span>
             }
             <div class="grid">
-                @foreach (var (key, name, description, package) in FeatureList)
+                @foreach (var (key, name, description, package) in FeatureList.Where(f => !draft.IsWorker || f.Key is not ("openApi" or "auth" or "mcp")))
                 {
                     var on = draft.Features.IsEnabled(key);
                     <div class="card feature">
@@ -94,11 +128,37 @@ else
             </div>
         </section>
 
+        <section class="stack" aria-labelledby="h-jobs">
+            <h2 class="section" id="h-jobs">@L("Tareas programadas", "Scheduled jobs")</h2>
+            <span class="hint">@L(@<text>Código tuyo que se ejecuta en segundo plano cada intervalo (<span class="mono">30s</span>, <span class="mono">5m</span>, <span class="mono">1h</span>, <span class="mono">1d</span>, <span class="mono">1h30m</span>): Stratum crea <span class="mono">Jobs/&lt;Nombre&gt;Job.cs</span> una vez y tú escribes su <span class="mono">RunAsync</span>. Si falla se registra y la siguiente llega a su hora. En ejecución: <span class="mono">Jobs:&lt;Nombre&gt;:Every</span> y <span class="mono">Jobs:&lt;Nombre&gt;:Enabled</span>.</text>,
+                                  @<text>Your code, run in the background every interval (<span class="mono">30s</span>, <span class="mono">5m</span>, <span class="mono">1h</span>, <span class="mono">1d</span>, <span class="mono">1h30m</span>): Stratum creates <span class="mono">Jobs/&lt;Name&gt;Job.cs</span> once and you write its <span class="mono">RunAsync</span>. If it fails it's logged and the next run comes at its time. At run time: <span class="mono">Jobs:&lt;Name&gt;:Every</span> and <span class="mono">Jobs:&lt;Name&gt;:Enabled</span>.</text>)</span>
+            @foreach (var job in draft.Jobs)
+            {
+                <div class="row" style="gap: 8px; align-items: end">
+                    <label class="field" style="flex: 1; max-width: 320px">
+                        @L("Nombre", "Name")
+                        <input type="text" placeholder="SendDigest" value="@job.Name" @onchange="e => { job.Name = e.Value?.ToString() ?? string.Empty; State.Recompute(); }" />
+                    </label>
+                    <label class="field" style="width: 140px">
+                        @L("Cada", "Every")
+                        <input type="text" placeholder="1h" value="@job.Every" @onchange="e => { job.Every = e.Value?.ToString() ?? string.Empty; State.Recompute(); }" />
+                    </label>
+                    <button type="button" class="btn" aria-label="@L($"Quitar la tarea {job.Name}", $"Remove the job {job.Name}")" @onclick="() => RemoveJob(job)">@L("Quitar", "Remove")</button>
+                </div>
+            }
+            <div class="row">
+                <button type="button" class="btn" @onclick="AddJob"><Icon Name="plus" Size="16" /> @L("Añadir tarea", "Add job")</button>
+            </div>
+        </section>
+
         <section class="stack" aria-labelledby="h-next">
             <h2 class="section" id="h-next">@L("Del servicio", "Of the service")</h2>
             <div class="actions">
-                <a class="action" href="entities"><Icon Name="entities" Size="20" /><span><b>@L("Entidades", "Entities") · @draft.Entities.Count</b><small>@L("Propiedades, CRUD, reglas y eventos que publica.", "Properties, CRUD, rules and events it publishes.")</small></span></a>
-                <a class="action" href="service/data"><Icon Name="data" Size="20" /><span><b>@L("Datos y migraciones", "Data and migrations")</b><small>@(draft.Entities.Count == 0 ? L("La base de datos se fija con la primera entidad.", "The database is set with the first entity.") : L($"{draft.Provider} · migraciones guiadas", $"{draft.Provider} · guided migrations"))</small></span></a>
+                @if (!draft.IsWorker)
+                {
+                    <a class="action" href="entities"><Icon Name="entities" Size="20" /><span><b>@L("Entidades", "Entities") · @draft.Entities.Count</b><small>@L("Propiedades, CRUD, reglas y eventos que publica.", "Properties, CRUD, rules and events it publishes.")</small></span></a>
+                }
+                <a class="action" href="service/data"><Icon Name="data" Size="20" /><span><b>@L("Datos y migraciones", "Data and migrations")</b><small>@(draft.IsWorker ? L($"{draft.Provider} · inbox, outbox y réplicas", $"{draft.Provider} · inbox, outbox and replicas") : draft.Entities.Count == 0 ? L("La base de datos se fija con la primera entidad.", "The database is set with the first entity.") : L($"{draft.Provider} · migraciones guiadas", $"{draft.Provider} · guided migrations"))</small></span></a>
                 <a class="action" href="service/messaging"><Icon Name="messaging" Size="20" /><span><b>@L("Mensajería", "Messaging")</b><small>@(draft.Broker is null ? L("Desactivada", "Off") : L($"{draft.Broker} · escucha {draft.Subscriptions.Count} evento(s)", $"{draft.Broker} · listens to {draft.Subscriptions.Count} event(s)"))</small></span></a>
                 <a class="action" href="service/code"><Icon Name="code" Size="20" /><span><b>@L("Código generado", "Generated code")</b><small>@L("Program.cs, árbol de archivos y stratum.json.", "Program.cs, file tree and stratum.json.")</small></span></a>
             </div>
@@ -148,6 +208,35 @@ else
     private void SetArchitecture(string architecture)
     {
         State.Current!.Architecture = architecture;
+        State.Recompute();
+    }
+
+    private void SetKind(string? kind)
+    {
+        var draft = State.Current!;
+        draft.Kind = kind;
+        if (kind == ServiceKinds.Worker)
+        {
+            draft.Architecture = Architectures.VerticalSlice;
+            draft.Features = draft.Features with { OpenApi = false, Auth = false, Mcp = false };
+        }
+        else
+        {
+            draft.Features = draft.Features with { OpenApi = true };
+        }
+
+        State.Recompute();
+    }
+
+    private void AddJob()
+    {
+        State.Current!.Jobs.Add(new JobDraft { Name = State.Current.Jobs.Count == 0 ? "SendDigest" : string.Empty });
+        State.Recompute();
+    }
+
+    private void RemoveJob(JobDraft job)
+    {
+        State.Current!.Jobs.Remove(job);
         State.Recompute();
     }
 

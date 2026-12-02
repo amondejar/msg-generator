@@ -55,7 +55,11 @@ else
         @{
             <section class="stack" aria-labelledby="h-publishes">
                 <h2 class="section" id="h-publishes">@L("Eventos que publica", "Events it publishes")</h2>
-                @if (draft.Entities.Count == 0)
+                @if (draft.IsWorker)
+                {
+                    <span class="hint">@L(@<text>Un worker no tiene entidades que publicar. Desde tus handlers o tus tareas puedes publicar tus propios eventos con <span class="mono">IEventBus</span>.</text>, @<text>A worker has no entities to publish. From your handlers or jobs you can publish your own events with <span class="mono">IEventBus</span>.</text>)</span>
+                }
+                else if (draft.Entities.Count == 0)
                 {
                     <span class="hint">@L("El servicio no tiene entidades. Cada entidad puede publicar sus eventos Created, Updated y Deleted; al marcar Publicar se activa la mensajería si hace falta.", "The service has no entities. Each entity can publish its Created, Updated and Deleted events; ticking Publish turns messaging on if needed.")</span>
                 }

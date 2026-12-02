@@ -92,10 +92,14 @@ mkdir -p "$SYS"
   "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int" --path orders
   "${MSG[@]}" messaging on --broker kafka --path orders
   "${MSG[@]}" replica add catalog Product --fields "Name, Price" --path orders
+  "${MSG[@]}" new Mailer -o mailer --worker --package-source "$PKGS" --no-tests
+  "${MSG[@]}" messaging on --broker kafka --path mailer
+  "${MSG[@]}" subscribe catalog Product.Created --path mailer
+  "${MSG[@]}" job add Digest --every 1h --path mailer
   "${MSG[@]}" aspire --name E2e --path .
   "${MSG[@]}" gateway on --path .
 ) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
-pass "generated: Catalog (publishes Product), Orders (replica of Product), gateway and AppHost"
+pass "generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway and AppHost"
 
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds (services and gateway)"; }
 pass "the AppHost builds (services and gateway)"
@@ -110,6 +114,7 @@ print(profile["applicationUrl"], " ".join(f"{k}={shlex.quote(v)}" for k, v in en
 PY
 )
 GATEWAY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/E2e.Gateway/Properties/launchSettings.json")"
+WORKER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/mailer/src/Mailer.Api/Properties/launchSettings.json")"   # not behind the gateway
 remove_e2e_containers   # leftovers of an earlier run (its data would be here)
 cd "$SYS/E2e.AppHost"
 eval "exec env ASPNETCORE_URLS=$APP_URLS $APP_ENV dotnet bin/Debug/net10.0/E2e.AppHost.dll" >"$WORK/apphost.log" 2>&1 &
@@ -122,14 +127,14 @@ echo "  … waiting for the system on $GATEWAY (the first time Docker pulls Post
 for ((i = 0; i < TIMEOUT; i += 5)); do
   kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped"
   if [[ "$(code "$GATEWAY/health/ready")" == 200 && "$(code "$GATEWAY/services/catalog/health/ready")" == 200 \
-        && "$(code "$GATEWAY/services/orders/health/ready")" == 200 ]]; then
+        && "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$WORKER/health/ready")" == 200 ]]; then
     break
   fi
   (( i > 0 && i % 60 == 0 )) && echo "  … ${i}s"
   sleep 5
 done
-[[ "$(code "$GATEWAY/services/orders/health/ready")" == 200 ]] || fail "the system isn't ready after ${TIMEOUT}s"
-pass "running: gateway, Catalog and Orders ready (Postgres and Kafka in containers)"
+[[ "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$WORKER/health/ready")" == 200 ]] || fail "the system isn't ready after ${TIMEOUT}s"
+pass "running: gateway, Catalog, Orders and the Mailer worker ready (Postgres and Kafka in containers)"
 
 json() { python3 -c "import json,sys; d=json.load(open('$WORK/body')); print($1)"; }
 
@@ -156,6 +161,18 @@ for _ in $(seq 1 30); do
   sleep 2
 done
 [[ "$RECEIVED" == *processed* ]] && pass "event: ProductCreated published by Catalog, processed by Orders" || fail "event not processed: $RECEIVED $(cat "$WORK/body" | head -c 600)"
+
+# The same event reaches the worker (its own consumer group and inbox); it has no public API.
+RECEIVED=""
+for _ in $(seq 1 30); do
+  if [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]]; then
+    RECEIVED="$(json '[m["status"] for m in d["received"] if "product" in (m.get("topic") or "").lower()]' || true)"
+    [[ "$RECEIVED" == *processed* ]] && break
+  fi
+  sleep 2
+done
+[[ "$RECEIVED" == *processed* ]] && [[ "$(code "$WORKER/api/v1/ping")" == 404 ]] \
+  && pass "worker: ProductCreated processed by Mailer (no API: /api/v1/ping is 404)" || fail "worker: $RECEIVED $(cat "$WORK/body" | head -c 600)"
 
 # Initial load of the replica: reads Catalog's API (the AppHost gives the address).
 [[ "$(code -X POST "$GATEWAY/services/orders/_stratum/replicas/catalog/product/load")" == 200 ]] && [[ "$(json 'd["read"]')" -ge 1 ]] \
