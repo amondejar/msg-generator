@@ -744,7 +744,18 @@ stratum migration review                                             # corrige l
   (cambio de tipo, columna que pasa a obligatoria, longitud máxima menor).
 - En el Studio (página del servicio, sección Migraciones) es un solo paso: **Comprobar** dice si las entidades tienen cambios sin
   migración, **Crear y revisar migración** la crea y la corrige, **Ver SQL** enseña el script y **Deshacer esta migración**
-  la quita (y devuelve sus renombrados a `stratum.json`) mientras no se haya aplicado.
+  la quita (y devuelve sus renombrados a `stratum.json`).
+- **Deshacer** pregunta a la base de datos del sistema, dentro de su contenedor, si la migración está aplicada (`dotnet ef
+  migrations remove` lo pregunta con la cadena de `appsettings.Development.json`, `localhost:5432`, que no es la base de datos
+  de Aspire: por eso fallaba con «Failed to connect to 127.0.0.1:5432»). Si no lo está, la quita como EF: sus archivos y el
+  `ModelSnapshot` vuelve al modelo anterior. Si lo está, avisa y ofrece **Revertir en la base de datos y deshacer**: ejecuta
+  allí su SQL de vuelta (`Down`, que borra lo que creó) y después la quita. Desde la terminal:
+
+  ```bash
+  stratum migration undo --path orders            # comprueba y la quita; si está aplicada, te lo dice
+  stratum migration undo --path orders --revert   # con el sistema parado: la revierte en la base de datos y la quita
+  stratum migration undo --path orders --offline  # sin consultar ninguna base de datos (si sabes que no está aplicada)
+  ```
 - Todo eso compila el servicio. Con el sistema arrancado, en Windows sus archivos están bloqueados: el Studio lo avisa con
   un botón para detenerlo, y si la compilación falla explica por qué (archivos bloqueados o los errores del compilador),
   en lugar del «Build failed» de `dotnet ef`.

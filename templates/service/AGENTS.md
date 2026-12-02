@@ -40,6 +40,7 @@ stratum replica add ../customers Customer --fields "Name"   # local copy of anot
 stratum entity operation add Order Cancel --params "Reason:string"
 <!-- @stratum:end -->
 stratum migration review                              # after "dotnet ef migrations add": fixes renames, warns about data loss
+stratum migration undo [--revert]                     # undo the newest migration (asks the system database, not localhost:5432)
 ```
 
 Every command accepts `--dry-run` to see the plan first. After changing the model, create an EF Core migration.

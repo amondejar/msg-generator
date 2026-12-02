@@ -13,7 +13,7 @@
             var migrations = ServiceCommands.Migrations(ServiceDirectory, definition);
             var status = Assistant.Get(ServiceDirectory);
             var creating = Runner.IsRunning(MigrationAssistant.CreateJob(ServiceDirectory));
-            var removing = Runner.IsRunning(MigrationAssistant.RemoveJob(ServiceDirectory));
+            var removing = status.Undoing || Runner.IsRunning(MigrationAssistant.RemoveJob(ServiceDirectory));
             var busy = creating || removing;
             var latest = migrations.Count > 0 ? migrations[^1] : null;
             var review = latest is null ? null
@@ -112,7 +112,38 @@
 
             @if (status.Error is { } error)
             {
-                <div class="msg err" role="alert" style="white-space: pre-wrap">@error</div>
+                <div class="msg err" role="alert" style="white-space: pre-wrap">@error
+                    @if (status.CanUndoOffline)
+                    {
+                        <div style="margin-top: 8px">
+                            <button type="button" class="btn" disabled="@busy" @onclick="RemoveOffline">@L("Deshacer sin comprobar la base de datos", "Undo without checking the database")</button>
+                            <span class="hint">@L("Solo si sabes que no está aplicada.", "Only if you know it isn't applied.")</span>
+                        </div>
+                    }
+                </div>
+            }
+            @if (status.UndoNote is { } undoNote)
+            {
+                <div class="msg ok" role="status">@undoNote</div>
+            }
+            @if (status.AppliedIn is { } applied)
+            {
+                <div class="msg warn" role="alert">
+                    @L(@<text><b class="mono">@applied.Migration</b> ya está aplicada en <span class="mono">@applied.Database</span> (<span class="mono">@applied.Container?.Name</span>).
+                    Para deshacerla hay que revertirla allí primero: se ejecuta su SQL de vuelta (<span class="mono">Down</span>), que quita lo que creó
+                    @(applied.Previous is null ? "(todas las tablas del servicio, con sus datos)" : "(tablas, columnas e índices, con sus datos)").</text>,
+                       @<text><b class="mono">@applied.Migration</b> is already applied in <span class="mono">@applied.Database</span> (<span class="mono">@applied.Container?.Name</span>).
+                    To undo it, it has to be reverted there first: its way-back SQL (<span class="mono">Down</span>) runs, removing what it created
+                    @(applied.Previous is null ? "(every table of the service, with its data)" : "(tables, columns and indexes, with their data)").</text>)
+                    @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                    {
+                        <div><b>@L("Detén el sistema antes: lo aplicaría otra vez al arrancar, y sus conexiones están abiertas.", "Stop the system first: it would apply it again on startup, and its connections are open.")</b></div>
+                    }
+                    <div class="row" style="margin-top: 8px; gap: 8px">
+                        <button type="button" class="btn" style="color: var(--err)" disabled="@(busy || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="RevertAndRemove">@(removing ? L("Revirtiendo…", "Reverting…") : L("Revertir en la base de datos y deshacer", "Revert in the database and undo"))</button>
+                        <button type="button" class="btn" disabled="@busy" @onclick="() => Assistant.CancelUndo(ServiceDirectory)">@L("Cancelar", "Cancel")</button>
+                    </div>
+                </div>
             }
 
             @* 3. Review of the newest migration *@
@@ -150,7 +181,7 @@
                         }
                         else
                         {
-                            <span class="hint">@L("Solo si no se ha aplicado aún a ninguna base de datos.", "Only if it hasn't been applied to any database yet.")</span>
+                            <span class="hint">@L("Se comprueba antes si está aplicada en la base de datos del sistema.", "It first checks whether it's applied in the system's database.")</span>
                             <button type="button" class="btn" style="color: var(--err)" disabled="@busy" @onclick="Remove">@(removing ? L("Deshaciendo…", "Undoing…") : L("Sí, deshacer ", "Yes, undo ") + review.Name)</button>
                             <button type="button" class="btn" @onclick="() => confirmRemove = false">@L("Cancelar", "Cancel")</button>
                         }
@@ -243,8 +274,12 @@
     private void Remove()
     {
         confirmRemove = false;
-        _ = Assistant.RemoveLatestAsync(ServiceDirectory);
+        _ = Assistant.RemoveLatestAsync(ServiceDirectory, State.Workspace, State.ExistingAppHost);
     }
+
+    private void RevertAndRemove() => _ = Assistant.RemoveLatestAsync(ServiceDirectory, State.Workspace, State.ExistingAppHost, revert: true);
+
+    private void RemoveOffline() => _ = Assistant.RemoveLatestAsync(ServiceDirectory, State.Workspace, State.ExistingAppHost, offline: true);
 
     private void InstallEf() =>
         Runner.Start(ServiceCommands.InstallEfJob, L("Instalar dotnet-ef", "Install dotnet-ef"), State.Workspace, "dotnet", ["tool", "install", "--global", "dotnet-ef"]);

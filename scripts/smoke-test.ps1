@@ -651,6 +651,46 @@ namespace Catalog.Infrastructure.Migrations
         Pass 'review turns drop + add into RenameColumn and clears pendingRenames'
     } else { $fixed | Out-Host; Fail 'migration review' }
 
+    # Undo without a database (stratum migration undo --offline): the files out, the snapshot back to the previous model.
+    $md = Split-Path $mf -Parent
+    Set-Content -Path (Join-Path $md '20980101000000_Initial.cs') -Value '// initial' -Encoding UTF8
+    Set-Content -Path (Join-Path $md '20980101000000_Initial.Designer.cs') -Encoding UTF8 -Value @'
+partial class Initial
+{
+    protected override void BuildTargetModel(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity("Old", b => { b.Property<string>("Text").HasDefaultValueSql("'}'"); });
+    }
+}
+'@
+    Set-Content -Path (Join-Path $md '20990101000000_RenameTitle.Designer.cs') -Encoding UTF8 -Value @'
+partial class RenameTitle
+{
+    protected override void BuildTargetModel(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity("New");
+    }
+}
+'@
+    $snapshotFile = Join-Path $md 'CatalogDbContextModelSnapshot.cs'
+    Set-Content -Path $snapshotFile -Encoding UTF8 -Value @'
+partial class CatalogDbContextModelSnapshot : ModelSnapshot
+{
+    protected override void BuildModel(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity("New");
+    }
+}
+'@
+    $undo = Get-DotnetOutput $StratumDll migration undo --offline --path $mig
+    $undoOk = ($LASTEXITCODE -eq 0) -and -not (Test-Path $mf) -and (Test-Path (Join-Path $md '20980101000000_Initial.cs'))
+    $snapshotText = if (Test-Path $snapshotFile) { Get-Content $snapshotFile -Raw } else { '' }
+    $undoOk = $undoOk -and $snapshotText.Contains('Entity("Old"') -and -not $snapshotText.Contains('Entity("New"') -and $snapshotText.Contains('void BuildModel')
+    $null = Get-DotnetOutput $StratumDll migration undo --offline --path $mig
+    if ($undoOk -and ($LASTEXITCODE -eq 0) -and -not (Test-Path $snapshotFile) -and -not (Test-Path (Join-Path $md '20980101000000_Initial.cs'))) {
+        Pass 'migration undo --offline: files out, the snapshot back to the previous model (deleted with the first one)'
+    } else { $undo | Out-Host; Fail 'migration undo' }
+
     Step 'N-M relations'
     Invoke-Dotnet $StratumDll relation add Supplier Product --many --on-delete cascade --path $full
     Invoke-Dotnet $StratumDll relation add Product Category --many --path $clean

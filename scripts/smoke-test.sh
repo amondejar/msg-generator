@@ -665,6 +665,21 @@ grep -q 'migrationBuilder.RenameColumn' "$MF" && ! grep -q 'name: "Title",' <<<"
   && ! grep -q pendingRenames "$MIG/stratum.json" \
   && pass "review turns drop + add into RenameColumn and clears pendingRenames" || { cat "$MF"; fail "migration review"; }
 
+# Undo without a database (stratum migration undo --offline): the files out, the snapshot back to the previous model.
+MD="$MIG/src/Catalog.Infrastructure/Migrations"
+for m in 20980101000000_Initial; do
+  printf '// %s\n' "$m" > "$MD/$m.cs"
+  printf 'partial class Initial\n{\n    protected override void BuildTargetModel(ModelBuilder modelBuilder)\n    {\n        modelBuilder.Entity("Old", b => { b.Property<string>("Text").HasDefaultValueSql("'"'"'}'"'"'"); });\n    }\n}\n' > "$MD/$m.Designer.cs"
+done
+printf 'partial class RenameTitle\n{\n    protected override void BuildTargetModel(ModelBuilder modelBuilder)\n    {\n        modelBuilder.Entity("New");\n    }\n}\n' > "$MD/20990101000000_RenameTitle.Designer.cs"
+printf 'partial class CatalogDbContextModelSnapshot : ModelSnapshot\n{\n    protected override void BuildModel(ModelBuilder modelBuilder)\n    {\n        modelBuilder.Entity("New");\n    }\n}\n' > "$MD/CatalogDbContextModelSnapshot.cs"
+UNDO="$("${MSG[@]}" migration undo --offline --path "$MIG" 2>&1)"
+[[ ! -f "$MF" && ! -f "$MD/20990101000000_RenameTitle.Designer.cs" && -f "$MD/20980101000000_Initial.cs" ]] \
+  && grep -q 'Entity("Old"' "$MD/CatalogDbContextModelSnapshot.cs" && ! grep -q 'Entity("New"' "$MD/CatalogDbContextModelSnapshot.cs" \
+  && grep -q 'void BuildModel' "$MD/CatalogDbContextModelSnapshot.cs" && [[ "$UNDO" == *"deshecha"* ]] \
+  && "${MSG[@]}" migration undo --offline --path "$MIG" >/dev/null && [[ ! -f "$MD/CatalogDbContextModelSnapshot.cs" && ! -f "$MD/20980101000000_Initial.cs" ]] \
+  && pass "migration undo --offline: files out, the snapshot back to the previous model (deleted with the first one)" || { echo "$UNDO"; fail "migration undo"; }
+
 echo "▶ N–M relations"
 "${MSG[@]}" relation add Supplier Product --many --on-delete cascade --path "$WORK/full" >/dev/null
 "${MSG[@]}" relation add Product Category --many --path "$WORK/clean" >/dev/null

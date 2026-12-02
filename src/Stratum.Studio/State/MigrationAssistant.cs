@@ -33,6 +33,17 @@ public sealed class MigrationStatus
     public bool SqlLoading { get; internal set; }
 
     public string? Error { get; internal set; }
+
+    /// <summary>The newest migration is applied in the system's database: undoing it means reverting it there first.</summary>
+    public MigrationDatabaseState? AppliedIn { get; internal set; }
+
+    /// <summary>What the last undo did besides removing the files (reverted in the database, no database to ask...).</summary>
+    public string? UndoNote { get; internal set; }
+
+    /// <summary>The database couldn't be asked: the panel offers to undo without asking it.</summary>
+    public bool CanUndoOffline { get; internal set; }
+
+    public bool Undoing { get; internal set; }
 }
 
 /// <summary>
@@ -248,45 +259,162 @@ public sealed class MigrationAssistant(ProcessRunner runner)
         Notify();
     }
 
-    /// <summary>"dotnet ef migrations remove". The renames the migration performed go back to stratum.json.</summary>
-    public async Task RemoveLatestAsync(string serviceDirectory)
+    /// <summary>
+    /// Undoes the newest migration. EF 10's "migrations remove" asks the database whether it's applied with the
+    /// connection string of appsettings.Development.json (localhost:5432), not the database Aspire runs in a container:
+    /// so the question goes to the system's database inside its container (<see cref="MigrationUndo"/>), and the files
+    /// are removed as EF does. Applied: nothing is removed until <paramref name="revert"/> (its SQL undoes it in the
+    /// database first). <paramref name="offline"/>: without asking any database (when it can't be asked).
+    /// The renames the migration performed go back to stratum.json.
+    /// </summary>
+    public async Task RemoveLatestAsync(string serviceDirectory, string root, string? appHost, bool revert = false, bool offline = false)
     {
         var status = Get(serviceDirectory);
         var definition = ServicePlanner.Load(serviceDirectory);
-        var migrations = MigrationReviewer.List(serviceDirectory, definition);
-        if (migrations.Count == 0)
+        if (MigrationUndo.Latest(serviceDirectory, definition) is not var (removed, previous))
         {
             return;
         }
 
-        var removed = migrations[^1];
+        status.Error = null;
+        status.UndoNote = null;
+        status.CanUndoOffline = false;
+        status.Undoing = true;
+        Notify();
+        try
+        {
+            if (!offline)
+            {
+                var state = await Task.Run(() => MigrationUndo.Check(root, appHost, serviceDirectory)).ConfigureAwait(false);
+                status.AppliedIn = null;
+                switch (state.Applied)
+                {
+                    case true when !revert:
+                        status.AppliedIn = state;   // the panel asks before reverting it in the database
+                        return;
+                    case true:
+                        if (await RevertAsync(serviceDirectory, definition, state, removed, previous).ConfigureAwait(false) is { } revertError)
+                        {
+                            status.Error = revertError;
+                            return;
+                        }
+
+                        status.UndoNote = L($"{removed} revertida en {state.Database}.", $"{removed} reverted in {state.Database}.");
+                        break;
+                    case null when state.Container is null:
+                        // No database of the system (never run, or no Docker): "dotnet ef" with the service's own
+                        // configuration (a database of compose.yaml...); unreachable too → nothing can have it applied.
+                        if (await RemoveWithEfAsync(serviceDirectory, definition, removed).ConfigureAwait(false) is { } efError)
+                        {
+                            if (!MigrationUndo.IsConnectionFailure(efError))
+                            {
+                                status.Error = efError;
+                                return;
+                            }
+
+                            status.UndoNote = L(
+                                "No hay ninguna base de datos del sistema (no se ha ejecutado aún, o se borró): deshecha sin consultarla.",
+                                "There's no database of the system (it hasn't run yet, or it was deleted): undone without asking it.");
+                            break;
+                        }
+
+                        Finish(serviceDirectory, status, removed);
+                        return;
+                    case null:
+                        status.Error = L($"No se pudo comprobar si {removed} está aplicada: ", $"Couldn't check whether {removed} is applied: ") + state.Note;
+                        status.CanUndoOffline = true;
+                        return;
+                    default:
+                        status.UndoNote = state.Note;
+                        break;
+                }
+            }
+
+            MigrationUndo.RemoveFiles(serviceDirectory, definition);
+            Finish(serviceDirectory, status, removed);
+        }
+        catch (StratumException ex)
+        {
+            status.Error = ex.Message;
+        }
+        finally
+        {
+            status.Undoing = false;
+            Notify();
+        }
+    }
+
+    /// <summary>The panel's "Cancel" on an applied migration.</summary>
+    public void CancelUndo(string serviceDirectory)
+    {
+        Get(serviceDirectory).AppliedIn = null;
+        Notify();
+    }
+
+    private void Finish(string serviceDirectory, MigrationStatus status, string removed)
+    {
+        if (status.Review is { } review && review.Name == removed)
+        {
+            MigrationReviewer.RestoreRenames(serviceDirectory, review.Renames);
+        }
+
+        status.AppliedIn = null;
+        status.Review = null;
+        status.Sql = null;
+        status.Check = ModelCheck.Pending;
+    }
+
+    /// <summary>The migration's revert SQL ("dotnet ef migrations script latest previous", no connection), run in the database.</summary>
+    private async Task<string?> RevertAsync(string serviceDirectory, ServiceDefinition definition, MigrationDatabaseState state, string removed, string? previous)
+    {
         if (await RestoreIfNeededAsync(serviceDirectory).ConfigureAwait(false) is { } restoreError)
         {
-            status.Error = restoreError;
-            Notify();
-            return;
+            return restoreError;
+        }
+
+        var file = Path.Combine(Path.GetTempPath(), $"stratum-revert-{Guid.NewGuid():N}.sql");
+        try
+        {
+            var job = runner.Start(RemoveJob(serviceDirectory), L($"SQL para revertir {removed}", $"SQL to revert {removed}"), serviceDirectory, "dotnet",
+                ServiceCommands.Script(definition, removed, previous ?? "0", file));
+            await job.Completion.ConfigureAwait(false);
+            if (job.Status != JobStatus.Succeeded || !File.Exists(file))
+            {
+                var output = string.Join('\n', job.Output);
+                return await ExplainBuildFailureAsync(serviceDirectory, definition, output).ConfigureAwait(false)
+                    ?? L("No se pudo generar el SQL para revertirla:", "The SQL to revert it couldn't be generated:") + "\n" + Tail(output);
+            }
+
+            var (ok, message) = await Task.Run(() => MigrationUndo.RevertInDatabase(state, file)).ConfigureAwait(false);
+            return ok ? null : message;
+        }
+        finally
+        {
+            if (File.Exists(file))
+            {
+                File.Delete(file);
+            }
+        }
+    }
+
+    /// <summary>"dotnet ef migrations remove" as it is: null when it removed the migration, else its output (explained).</summary>
+    private async Task<string?> RemoveWithEfAsync(string serviceDirectory, ServiceDefinition definition, string removed)
+    {
+        if (await RestoreIfNeededAsync(serviceDirectory).ConfigureAwait(false) is { } restoreError)
+        {
+            return restoreError;
         }
 
         var job = runner.Start(RemoveJob(serviceDirectory), L($"Deshacer {removed}", $"Undo {removed}"), serviceDirectory, "dotnet", ServiceCommands.RemoveMigration(definition));
         await job.Completion.ConfigureAwait(false);
-
         if (job.Status == JobStatus.Succeeded && !MigrationReviewer.List(serviceDirectory, definition).Contains(removed))
         {
-            if (status.Review is { } review && review.Name == removed)
-            {
-                MigrationReviewer.RestoreRenames(serviceDirectory, review.Renames);
-            }
-
-            status.Review = null;
-            status.Sql = null;
-            status.Check = ModelCheck.Pending;
-        }
-        else if (job.Status == JobStatus.Failed)
-        {
-            status.Error = await ExplainBuildFailureAsync(serviceDirectory, definition, string.Join('\n', job.Output)).ConfigureAwait(false);
+            return null;
         }
 
-        Notify();
+        var output = string.Join('\n', job.Output);
+        return MigrationUndo.IsConnectionFailure(output) ? output
+            : await ExplainBuildFailureAsync(serviceDirectory, definition, output).ConfigureAwait(false) ?? Tail(output);
     }
 
     private void Notify() => Changed?.Invoke();

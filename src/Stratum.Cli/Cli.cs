@@ -67,6 +67,7 @@ internal static partial class Cli
                                                  Servicios de otras carpetas que forman parte del sistema
                                                  (stratum.workspace.json; los usan stratum aspire y stratum studio)
           stratum migration review [--path <carpeta>] [--dry-run]
+          stratum migration undo [--revert] [--offline] [--path <servicio>] [--system <carpeta del sistema>]
                                                  Revisa la última migración de EF Core: aplica los renombrados
                                                  (RenameColumn) y avisa de lo que borra datos
           stratum aspire [--name <Sistema>] [--path <carpeta>]
@@ -2565,9 +2566,14 @@ internal static partial class Cli
 
     private static int Migration(string[] args, TextWriter output)
     {
+        if (args.Length > 0 && args[0] == "undo")
+        {
+            return MigrationUndoCommand(args[1..], output);
+        }
+
         if (args.Length == 0 || args[0] != "review")
         {
-            throw new StratumException("Uso: stratum migration review [--path <carpeta>] [--dry-run]");
+            throw new StratumException("Uso: stratum migration review [--path <carpeta>] [--dry-run] | undo [--revert] [--offline] [--path <servicio>]");
         }
 
         var path = ".";
@@ -2615,10 +2621,141 @@ internal static partial class Cli
         if (review.DeletesData)
         {
             output.WriteLine();
-            output.WriteLine("Si no quieres perder esos datos, deshaz la migración (dotnet ef migrations remove) antes de aplicarla.");
+            output.WriteLine("Si no quieres perder esos datos, deshaz la migración (stratum migration undo) antes de aplicarla.");
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// "stratum migration undo": the newest migration out, asking the system's database inside its container whether
+    /// it's applied ("dotnet ef migrations remove" asks localhost:5432, not the database Aspire runs). Applied: with
+    /// --revert its SQL undoes it there first.
+    /// </summary>
+    private static int MigrationUndoCommand(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum migration undo [--revert] [--offline] [--path <servicio>] [--system <carpeta del sistema>]";
+        var path = ".";
+        string? system = null;
+        var revert = false;
+        var offline = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path":
+                    path = Value(args, ref i, args[i]);
+                    break;
+                case "--system":
+                    system = Value(args, ref i, args[i]);
+                    break;
+                case "--revert":
+                    revert = true;
+                    break;
+                case "--offline":
+                    offline = true;
+                    break;
+                default:
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        if (revert && offline)
+        {
+            throw new StratumException("--revert necesita la base de datos y --offline no la consulta: usa uno de los dos.");
+        }
+
+        path = Path.GetFullPath(path);
+        var definition = ServicePlanner.Load(path);
+        var (latest, previous) = MigrationUndo.Latest(path, definition) ?? throw new StratumException("El servicio no tiene migraciones.");
+        var root = Path.GetFullPath(system ?? Path.GetDirectoryName(path) ?? path);
+        var appHost = Directory.Exists(root) ? Directory.EnumerateDirectories(root, "*.AppHost").Select(Path.GetFileName).FirstOrDefault() : null;
+        if (!offline)
+        {
+            var state = MigrationUndo.Check(root, appHost, path);
+            if (state.Applied is null && state.Container is not null)
+            {
+                throw new StratumException($"No se pudo comprobar si {latest} está aplicada: {state.Note} Si sabes que no lo está: stratum migration undo --offline");
+            }
+
+            if (state.Applied is null)
+            {
+                output.WriteLine($"  · No hay base de datos del sistema ({state.Note}): se deshace sin consultarla. Si la aplicaste en otra, usa dotnet ef migrations remove.");
+            }
+            else if (state.Applied == true)
+            {
+                if (!revert)
+                {
+                    output.WriteLine($"{latest} ya está aplicada en {state.Database} ({state.Container?.Name}).");
+                    output.WriteLine($"Para deshacerla hay que revertirla allí: se ejecuta su SQL de vuelta (Down), que quita lo que creó " +
+                                     $"{(previous is null ? "(todas las tablas del servicio, con sus datos)" : "(tablas, columnas e índices, con sus datos)")}.");
+                    output.WriteLine("Con el sistema parado: stratum migration undo --revert");
+                    return 1;
+                }
+
+                var file = Path.Combine(Path.GetTempPath(), $"stratum-revert-{Guid.NewGuid():N}.sql");
+                try
+                {
+                    var project = MigrationReviewer.MigrationsProject(definition);
+                    List<string> script = ["ef", "migrations", "script", latest, previous ?? "0", "--output", file, "--project", project];
+                    if (definition.Architecture == Architectures.CleanDdd)
+                    {
+                        script.AddRange(["--startup-project", $"src/{definition.Service.Name}.Api"]);
+                    }
+
+                    output.WriteLine($"  · dotnet {string.Join(' ', script.Take(5))} … (el SQL para revertirla)");
+                    var (code, text) = RunDotnet(path, script);
+                    if (code != 0 || !File.Exists(file))
+                    {
+                        throw new StratumException($"No se pudo generar el SQL para revertirla:\n{string.Join('\n', text.Split('\n').TakeLast(15))}");
+                    }
+
+                    var (ok, message) = MigrationUndo.RevertInDatabase(state, file);
+                    if (!ok)
+                    {
+                        throw new StratumException(message);
+                    }
+
+                    output.WriteLine($"  ✔ {message}");
+                }
+                finally
+                {
+                    if (File.Exists(file))
+                    {
+                        File.Delete(file);
+                    }
+                }
+            }
+            else if (state.Note is { } note)
+            {
+                output.WriteLine($"  · {note}");
+            }
+        }
+
+        MigrationUndo.RemoveFiles(path, definition);
+        output.WriteLine($"✔ {latest} deshecha{(previous is null ? " (era la primera: el servicio se queda sin migraciones)" : $" (el modelo vuelve a {previous})")}.");
+        return 0;
+    }
+
+    private static (int ExitCode, string Output) RunDotnet(string workingDirectory, IReadOnlyList<string> arguments)
+    {
+        var info = new System.Diagnostics.ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = workingDirectory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        using var process = System.Diagnostics.Process.Start(info)!;
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        process.WaitForExit();
+        return (process.ExitCode, stdout.Result + stderr.Result);
     }
 
     private static void ListEntities(TextWriter output, ServiceDefinition definition)
