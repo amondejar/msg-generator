@@ -340,6 +340,7 @@ public static class ServiceGenerator
             ["DevPort"] = ServiceName.DevPort(name).ToString(System.Globalization.CultureInfo.InvariantCulture),
             ["StratumVersion"] = StratumInfo.Version,
             ["JobRegistrations"] = Jobs.Registrations(definition),
+            ["Schema"] = definition.Persistence?.Schema ?? string.Empty,
         };
 
         foreach (var (key, value) in EntityCodeGen.ServiceTokens(definition))
@@ -380,9 +381,10 @@ public static class ServiceGenerator
             "worker" => definition.IsWorker,
             "api" => !definition.IsWorker,
             "jobs" => definition.Jobs is { Count: > 0 },
+            "schema" => definition.Persistence?.Schema is not null,
             _ when !FeatureSet.Names.Contains(feature, StringComparer.OrdinalIgnoreCase) => throw new StratumException(
                 $"condición desconocida '{feature}'. Válidas: {string.Join(", ", FeatureSet.Names)}, " +
-                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, worker, api, jobs " +
+                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, worker, api, jobs, schema " +
                 "(y hasRequiredString, publishEvents, hasReferences, hasRequiredReferences, referenced, relations, unlinks, deleteChecks, hasLinks, hasOperations, hasLists, searchable, integrationEvents, publishCreated/Updated/Deleted en plantillas de entidad)."),
             _ => definition.Features.IsEnabled(feature),
         };

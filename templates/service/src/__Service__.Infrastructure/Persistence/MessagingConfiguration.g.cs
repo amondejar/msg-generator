@@ -14,16 +14,34 @@ namespace {{Service}}.Infrastructure.Persistence;
 
 internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
 {
-    public void Configure(EntityTypeBuilder<OutboxMessage> builder) => MessagingModel.ConfigureOutbox(builder);
+    public void Configure(EntityTypeBuilder<OutboxMessage> builder)
+    {
+        MessagingModel.ConfigureOutbox(builder);
+        // @stratum:if schema
+        builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
+        // @stratum:end
+    }
 }
 
 internal sealed class InboxMessageConfiguration : IEntityTypeConfiguration<InboxMessage>
 {
-    public void Configure(EntityTypeBuilder<InboxMessage> builder) => MessagingModel.ConfigureInbox(builder);
+    public void Configure(EntityTypeBuilder<InboxMessage> builder)
+    {
+        MessagingModel.ConfigureInbox(builder);
+        // @stratum:if schema
+        builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
+        // @stratum:end
+    }
 }
 
 internal sealed class ReceivedMessageConfiguration : IEntityTypeConfiguration<ReceivedMessage>
 {
-    public void Configure(EntityTypeBuilder<ReceivedMessage> builder) => MessagingModel.ConfigureReceived(builder);
+    public void Configure(EntityTypeBuilder<ReceivedMessage> builder)
+    {
+        MessagingModel.ConfigureReceived(builder);
+        // @stratum:if schema
+        builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
+        // @stratum:end
+    }
 }
 // @stratum:end

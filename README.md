@@ -280,9 +280,42 @@ stratum monolith off     # vuelta a microservicios: un proceso por servicio
   datos: el envío espera a que los módulos que escuchan lo procesen, y si el proceso se para antes, el outbox lo vuelve a
   mandar al arrancar (el inbox ignora lo ya procesado). Un módulo que arranca tarde recibe los eventos de los últimos
   minutos.
-- **Datos:** cada módulo con su base de datos, en el mismo servidor (`orders-db`, `billing-db`…), como en microservicios:
-  pasar de uno a otro no mueve datos.
-- **AppHost:** solo el gateway, con las bases de datos de todos; ni Kafka ni Service Bus. `services.Orders` (en tu
+- **Datos: una sola base de datos, un esquema por módulo.** Cada servicio tiene sus tablas en su propio esquema
+  (`orders.*`, `billing.*`; ver abajo), así que los módulos comparten la base de datos del sistema (`shop-db`; con SQL
+  Server, `shop-sqlserver-db`) sin mezclarse: cada uno con su `DbContext` y sus migraciones. Como microservicios, cada
+  servicio vuelve a su propia base de datos (`orders-db`), con sus tablas en el mismo esquema. Al cambiar de modo, los
+  datos se llevan con `--move-data` (abajo). Un servicio anterior a la 0.52 (sin esquema) sigue con su propia base de
+  datos también en el monolito, hasta que lo pasas a su esquema.
+- **Llevar los datos al cambiar de modo:**
+
+  ```bash
+  stratum monolith off --move-data          # enseña qué esquema va de dónde a dónde; no cambia nada
+  stratum monolith off --move-data --yes    # con el sistema parado: mueve los datos y vuelve a microservicios
+  stratum monolith on --move-data --yes     # y al revés: de la base de cada servicio a la compartida
+  ```
+
+  Cada servicio con esquema propio (PostgreSQL) pasa su esquema de una base a otra dentro del contenedor del servidor
+  (`pg_dump` → `psql`): tablas, datos, secuencias e índices, y las filas de sus migraciones en `__EFMigrationsHistory`
+  (así EF sabe qué tiene aplicado). Lo que el destino tuviera en ese esquema se sustituye, y en el origen se borra solo
+  después de copiarlo; si algo falla, el modo no cambia. Con SQL Server, los datos se copian a mano. En el Studio, al
+  marcar o desmarcar **Monolito modular** te pregunta si llevar los datos.
+- **Sacar un solo módulo a microservicio** (el resto sigue dentro): el camino habitual cuando un módulo necesita escalar
+  o desplegarse aparte.
+
+  ```bash
+  stratum monolith extract Orders --move-data        # enseña qué esquema se mueve; no cambia nada
+  stratum monolith extract Orders --move-data --yes  # con el sistema parado: su esquema a orders-db y Orders fuera
+  stratum monolith include Orders --move-data --yes  # de vuelta al monolito, con sus datos
+  ```
+
+  Orders pasa a ser un proyecto propio en el AppHost, con su base de datos (`orders-db`); el gateway le sigue enviando
+  `/api/v1/orders` y `/services/orders/...`, así que el frontend no cambia. Si algún servicio de fuera usa mensajería,
+  los eventos de **todos** los módulos pasan por el broker del sistema (Kafka / Service Bus vuelve al AppHost), para que
+  lleguen a los de fuera y desde ellos; si no, siguen dentro del proceso. Las réplicas de un servicio de fuera hacen la
+  carga inicial a través del gateway. Queda anotado en el `.csproj` del AppHost (`<StratumExtracted>orders</StratumExtracted>`).
+  En el Studio, **Ejecutar → Monolito modular** lista cada servicio con **Sacar a microservicio** / **Volver a meter**.
+- **AppHost:** solo el gateway, con la base de datos compartida (y las propias de los servicios sin esquema); ni Kafka
+  ni Service Bus. `services.Orders` (en tu
   `AppHost.cs`) es el gateway: lo que le pongas vale para todos los módulos.
 - **Ajustes de un módulo:** `Modules:<nombre>:<clave>` en el gateway (`Modules__orders__Auth__Audience`); su puerto,
   `Modules:<nombre>:Port`. Con Keycloak, cada módulo con Autenticación recibe su audiencia así.
@@ -290,7 +323,23 @@ stratum monolith off     # vuelta a microservicios: un proceso por servicio
   muestra parado, no a medias). En el dashboard, cada módulo sale con su nombre en trazas y métricas.
 - Generado: `GatewayModules.g.cs` (los módulos y quien los arranca) y `StratumModules.g.targets` (referencias a los
   proyectos de los servicios y sus `appsettings`), importado desde el `.csproj` del gateway.
-- En el Studio: **Ejecutar → Monolito modular**. Asistentes de IA: `set_monolith`.
+- En el Studio: **Ejecutar → Monolito modular**. Asistentes de IA: `set_monolith` (con `extract` / `include`).
+
+#### Un esquema por servicio
+
+Desde la 0.52, las tablas de cada servicio nuevo van a un esquema con su nombre (`orders`, `order_lines`), en
+`stratum.json` (`persistence.schema`): sus entidades, sus réplicas y su outbox/inbox (lo generado pone el esquema por
+defecto del modelo; tu `DbContext` no cambia). El historial de migraciones (`__EFMigrationsHistory`) queda en el esquema
+por defecto: en la base compartida lo comparten los módulos, cada uno con sus migraciones. Sin migraciones todavía, el
+servicio crea sus tablas al arrancar aunque la base ya tenga las de otros (con `EnsureCreated` no las crearía).
+
+Un servicio anterior a la 0.52 se pasa a su esquema con:
+
+```bash
+stratum database schema Orders            # o en el Studio: Datos y migraciones → Usar el esquema orders
+```
+
+y una migración (`MoveToSchema`): EF mueve cada tabla al esquema (`RenameTable`), sin perder datos.
 
 ### Proveedor de identidad local (`stratum identity keycloak`)
 
@@ -1088,8 +1137,9 @@ Al final, si Docker está arrancado (con contenedores Linux), los dos lanzan la 
 clean-ddd guarda una réplica, Mailer es un worker que escucha `ProductCreated`, gateway delante), lo arranca de verdad
 con Aspire (Postgres y Kafka en contenedores) y lo llama por el gateway: crear y leer (con `Location` apuntando al
 gateway), validación, el evento procesado por Orders y por el worker, la carga inicial de la réplica y Scalar a través
-del gateway. Después lo pasa a **monolito modular** y lo arranca otra vez: los datos siguen y los eventos van entre
-módulos dentro del proceso, sin Kafka. Tarda unos minutos (la primera vez, lo que tarda Docker
+del gateway. Después lo pasa a **monolito modular** y lo arranca otra vez: una sola base de datos con un esquema por
+módulo, y los eventos van entre módulos dentro del proceso, sin Kafka. Por último vuelve a microservicios llevándose los
+datos (`--move-data`) y comprueba que lo creado en el monolito sigue ahí. Tarda unos minutos (la primera vez, lo que tarda Docker
 en bajar las imágenes). En CI corre en Ubuntu (el runner de Windows solo tiene contenedores Windows: se salta). Se
 salta con `-SkipE2e` / `STRATUM_SKIP_E2E=1`, y se puede lanzar sola:
 
@@ -1195,5 +1245,8 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 38. ✅ Ejecutar sistema crea la migración Initial que falte y detecta las bases de datos creadas sin migraciones; migraciones con el sistema arrancado (aviso y errores explicados).
 39. ✅ Workers (servicios sin API que reaccionan) y tareas programadas (`stratum job`).
 40. ✅ Monolito modular (`stratum monolith`): los servicios del sistema como módulos de un solo proceso, eventos dentro del proceso.
-41. ⏳ Monolito modular: un esquema por módulo en una sola base de datos (y un usuario por módulo).
+41. ✅ Un esquema por servicio; en el monolito modular, una sola base de datos con un esquema por módulo.
+42. ✅ Llevar los datos al cambiar entre monolito y microservicios (`--move-data`).
+43. ✅ Extraer un módulo del monolito a su propio microservicio (`stratum monolith extract`; el resto sigue dentro; eventos por el broker).
+44. ⏳ Un usuario de base de datos por módulo, con permisos solo sobre su esquema.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -98,7 +98,7 @@ public static class EntityDesigner
         var updated = definition with
         {
             Entities = [.. definition.Entities, entity],
-            Persistence = definition.Persistence ?? new PersistenceSettings { Provider = PersistenceSettings.Postgres },
+            Persistence = definition.Persistence ?? PersistenceSettings.For(PersistenceSettings.Postgres, definition.Service.Name),
         };
         ModelRules.Validate(updated);
         return updated;

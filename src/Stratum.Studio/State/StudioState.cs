@@ -677,11 +677,77 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     public bool IsMonolith =>
         ExistingAppHost is { } appHost && GatewayGenerator.Monolith(Workspace, appHost[..^".AppHost".Length]);
 
-    /// <summary>Modular monolith on (every service inside the gateway's process; proxy gateway if there was none) or off.</summary>
-    public AspireResult SetMonolith(string systemName, bool on)
+    /// <summary>The services taken out of the monolith (microservices next to it).</summary>
+    public IReadOnlySet<string> MonolithExtracted =>
+        ExistingAppHost is { } appHost ? GatewayGenerator.Extracted(Workspace, appHost[..^".AppHost".Length]) : new HashSet<string>();
+
+    /// <summary>What taking <paramref name="service"/> out of the monolith (or back in) would do with its data.</summary>
+    public SchemaTransferPlan ExtractTransfer(string systemName, string service, bool outside)
     {
         var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
-        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], monolith: on);
+        var target = AspireGenerator.Discover(Workspace).Where(s => s.ResourceName == service).ToList();
+        return SchemaTransfer.Plan(Workspace, name, target, toMonolith: !outside);
+    }
+
+    /// <summary>Takes a service out of the monolith (a microservice next to it, with its own database) or back in.</summary>
+    public AspireResult SetExtracted(string systemName, string service, bool outside, bool moveData)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        if (moveData)
+        {
+            foreach (var move in ExtractTransfer(systemName, service, outside).Moves)
+            {
+                var (ok, message) = SchemaTransfer.Move(ExistingAppHost, move);
+                if (!ok)
+                {
+                    throw new StratumException(message + L(" No se ha cambiado nada más.", " Nothing else has changed."));
+                }
+            }
+        }
+
+        var extracted = GatewayGenerator.Extracted(Workspace, name).ToHashSet(StringComparer.Ordinal);
+        if (outside)
+        {
+            extracted.Add(service);
+        }
+        else
+        {
+            extracted.Remove(service);
+        }
+
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], extracted: extracted);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>What switching to <paramref name="on"/> would do with the data (each service's schema between databases).</summary>
+    public SchemaTransferPlan MonolithTransfer(string systemName, bool on)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var outside = GatewayGenerator.Extracted(Workspace, name);   // already in their own database
+        return SchemaTransfer.Plan(Workspace, name, [.. AspireGenerator.Discover(Workspace).Where(s => !outside.Contains(s.ResourceName))], toMonolith: on);
+    }
+
+    /// <summary>Modular monolith on (every service inside the gateway's process; proxy gateway if there was none) or off.</summary>
+    public AspireResult SetMonolith(string systemName, bool on, bool moveData = false)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var services = AspireGenerator.Discover(Workspace);
+        if (moveData)
+        {
+            // The data first: if a move fails, the mode doesn't change.
+            foreach (var move in MonolithTransfer(systemName, on).Moves)
+            {
+                var (ok, message) = SchemaTransfer.Move(ExistingAppHost, move);
+                if (!ok)
+                {
+                    throw new StratumException(message + L(" El modo del sistema no ha cambiado.", " The system's mode hasn't changed."));
+                }
+            }
+        }
+
+        var result = AspireGenerator.Generate(Workspace, name, [.. services], monolith: on);
         Reload();
         Changed?.Invoke();
         return result;
@@ -885,8 +951,14 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         definition = definition with
         {
             Persistence = definition.Persistence
-                ?? (definition.Entities.Count > 0 ? new PersistenceSettings { Provider = draft.Provider } : null),
+                ?? (definition.Entities.Count > 0 ? PersistenceSettings.For(draft.Provider, definition.Service.Name) : null),
         };
+
+        // Its tables to a schema of their own (services before 0.52): EF moves them in the next migration (RenameTable).
+        if (!draft.IsNew && draft.Schema != draft.OriginalSchema && definition.Persistence is { } persistence)
+        {
+            definition = definition with { Persistence = persistence with { Schema = draft.Schema } };
+        }
 
         // Scheduled jobs, one by one (same rules as "stratum job add").
         var jobs = definition with { Jobs = null };

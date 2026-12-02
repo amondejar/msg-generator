@@ -320,12 +320,15 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
         new("set_monolith", "Monolito modular",
-            "Ejecuta el sistema como un monolito modular (on) o como microservicios (off). En monolito, el gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio Program (el código del usuario, sus migraciones) y su base de datos en el mismo servidor; los eventos van de un módulo a otro dentro del proceso (sin Kafka, con el outbox y el inbox de cada uno). Los servicios no cambian: se puede volver a microservicios cuando se quiera. Activa el gateway (proxy) si no lo había. Sin apply muestra el estado. " + PlanNote,
+            "Ejecuta el sistema como un monolito modular (on) o como microservicios (off). En monolito, el gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio Program (el código del usuario, sus migraciones) y su base de datos en el mismo servidor; los eventos van de un módulo a otro dentro del proceso (sin Kafka, con el outbox y el inbox de cada uno). Los servicios no cambian: se puede volver a microservicios cuando se quiera. Activa el gateway (proxy) si no lo había. Con extract / include (y el monolito ya activo) saca un solo servicio del monolito a su propio microservicio, con su base de datos, o lo vuelve a meter; si un servicio de fuera usa mensajería, los eventos de todos pasan por el broker del sistema. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
             {
-                ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: monolito modular; false: microservicios." },
+                ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: monolito modular; false: microservicios. Con extract / include se ignora (el monolito sigue activo)." },
+                ["extract"] = new JsonObject { ["type"] = "string", ["description"] = "Servicio que sale del monolito y pasa a microservicio junto a él (con move_data: su esquema va de la base compartida a la suya)." },
+                ["include"] = new JsonObject { ["type"] = "string", ["description"] = "Servicio de fuera que vuelve al monolito como módulo (con move_data: su esquema vuelve a la base compartida)." },
+                ["move_data"] = new JsonObject { ["type"] = "boolean", ["description"] = "Lleva los datos: el esquema de cada servicio (PostgreSQL) pasa de su base propia a la compartida del monolito (on) o al revés (off), con su historial de migraciones. Lo que el destino tuviera en ese esquema se sustituye. Con el sistema parado." },
                 ["apply"] = Apply(),
-            }, ["on"], ReadOnly: false),
+            }, [], ReadOnly: false),
         new("set_identity", "Proveedor de identidad local",
             "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -434,9 +437,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "generate_apphost" => AppHost(args, apply),
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
-            "set_monolith" => apply
-                ? Run(["monolith", args["on"]?.GetValue<bool>() == true ? "on" : "off", "--path", root])
-                : Run(["monolith", "status", "--path", root]) with { Text = Run(["monolith", "status", "--path", root]).Text + "\n\n(Plan: no se ha escrito nada. Repite con \"apply\": true para aplicarlo.)" },
+            "set_monolith" => SetMonolith(args, apply),
             "set_identity" => SetIdentity(args, apply),
             "databases" => Databases(args, apply),
             "remove_service" => RemoveService(args, apply),
@@ -593,6 +594,25 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return new(AsyncApiDocument.ToYaml(AsyncApiDocument.Build(AspireGenerator.Discover(root).Select(s => s.Definition), $"{new DirectoryInfo(root).Name} events")));
+    }
+
+    private ToolOutcome SetMonolith(JsonObject args, bool apply)
+    {
+        var extract = args["extract"]?.GetValue<string>() is { Length: > 0 } e ? e : null;
+        var include = args["include"]?.GetValue<string>() is { Length: > 0 } i ? i : null;
+        string[] action = extract is not null ? ["extract", extract]
+            : include is not null ? ["include", include]
+            : args["on"] is null ? throw new StratumException("Falta \"on\" (true / false), o \"extract\" / \"include\" con un servicio.")
+            : [args["on"]!.GetValue<bool>() ? "on" : "off"];
+        var moveData = args["move_data"]?.GetValue<bool>() == true;
+        if (apply)
+        {
+            return Run(["monolith", .. action, .. moveData ? new[] { "--move-data", "--yes" } : [], "--path", root]);
+        }
+
+        var status = Run(["monolith", "status", "--path", root]).Text;
+        var plan = moveData ? "\n\n" + Run(["monolith", .. action, "--move-data", "--path", root]).Text : string.Empty;
+        return new ToolOutcome(status + plan + "\n\n(Plan: no se ha escrito nada. Repite con \"apply\": true para aplicarlo.)");
     }
 
     private ToolOutcome CreateService(JsonObject args, bool apply)

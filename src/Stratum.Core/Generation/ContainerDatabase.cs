@@ -34,6 +34,22 @@ public static class ContainerDatabase
 {
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// The modular monolith's shared database ("shop-db"): used by the services with their own schema ("Catalog, Orders"),
+    /// so it's never offered for deletion. Null for any other database.
+    /// </summary>
+    private static string? SharedBy(string? appHost, IReadOnlyList<AspireService> services, string provider, string database)
+    {
+        if (string.IsNullOrWhiteSpace(appHost))
+        {
+            return null;
+        }
+
+        var system = appHost.EndsWith(".AppHost", StringComparison.Ordinal) ? appHost[..^".AppHost".Length] : appHost;
+        var modules = services.Where(s => s.Definition.Persistence is { Schema: not null } p && p.Provider == provider).Select(s => s.Name).ToList();
+        return modules.Count > 0 && GatewayGenerator.SharedDatabase(system, provider) == database ? string.Join(", ", modules) : null;
+    }
+
     /// <summary>The database Aspire creates for a service ("customers-db").</summary>
     public static string DatabaseName(string service) => ServiceName.ToKebab(service) + "-db";
 
@@ -179,7 +195,8 @@ public static class ContainerDatabase
             }
 
             databases.AddRange(rows.Select(row => new ServerDatabase(provider, row.Name, row.Size, container,
-                services.FirstOrDefault(s => s.Definition.Persistence?.Provider == provider && $"{s.ResourceName}-db" == row.Name)?.Name)));
+                services.FirstOrDefault(s => s.Definition.Persistence?.Provider == provider && $"{s.ResourceName}-db" == row.Name)?.Name
+                ?? SharedBy(appHost, services, provider, row.Name))));
         }
 
         return new DatabaseInventory([.. databases.OrderBy(d => d.Service is null ? 0 : 1).ThenBy(d => d.Name, StringComparer.Ordinal)], [.. notes.Distinct()], stopped);
@@ -257,7 +274,7 @@ public static class ContainerDatabase
     }
 
     /// <summary>Runs <paramref name="body"/> with the container running (started for it and stopped again if it was stopped).</summary>
-    private static T WithContainer<T>(DatabaseContainer container, Func<bool, T> body, T whenNotStarted)
+    internal static T WithContainer<T>(DatabaseContainer container, Func<bool, T> body, T whenNotStarted)
     {
         var started = false;
         if (!IsRunning(container))
@@ -284,7 +301,7 @@ public static class ContainerDatabase
     }
 
     /// <summary>Right after starting, the server needs a few seconds before it accepts connections: retried until then.</summary>
-    private static (int ExitCode, string Output) ExecWithRetry(DatabaseContainer container, IReadOnlyList<string> command, bool justStarted)
+    internal static (int ExitCode, string Output) ExecWithRetry(DatabaseContainer container, IReadOnlyList<string> command, bool justStarted)
     {
         var deadline = DateTime.UtcNow + (justStarted ? TimeSpan.FromSeconds(60) : TimeSpan.FromSeconds(5));
         while (true)
@@ -451,7 +468,7 @@ public static class ContainerDatabase
         return null;
     }
 
-    private static (int ExitCode, string Output) Run(string file, IReadOnlyList<string> arguments)
+    internal static (int ExitCode, string Output) Run(string file, IReadOnlyList<string> arguments, TimeSpan? timeout = null)
     {
         try
         {
@@ -470,7 +487,7 @@ public static class ContainerDatabase
             using var process = Process.Start(info)!;
             var stdout = process.StandardOutput.ReadToEndAsync();
             var stderr = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(CommandTimeout))
+            if (!process.WaitForExit(timeout ?? CommandTimeout))
             {
                 process.Kill(entireProcessTree: true);
                 return (-1, "tiempo agotado");

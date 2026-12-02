@@ -18,6 +18,9 @@ internal sealed class {{Replica}}Configuration : IEntityTypeConfiguration<{{Repl
     {
         ArgumentNullException.ThrowIfNull(builder);
         builder.ToTable("{{ReplicaTable}}");
+        // @stratum:if schema
+        builder.Metadata.Model.SetDefaultSchema("{{Schema}}");   // the service's tables in its schema (a shared database in the modular monolith)
+        // @stratum:end
         builder.HasKey(e => e.Id);
         builder.Property(e => e.Id).ValueGeneratedNever();
 {{ReplicaConfiguration}}

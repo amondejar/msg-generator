@@ -210,14 +210,81 @@
         @{ var monolith = State.IsMonolith; }
         <div class="card stack" style="gap: 8px">
             <label class="row" style="gap: 8px; align-items: center">
-                <input type="checkbox" checked="@monolith" disabled="@(gatewayServices.Count == 0)" @onchange="ToggleMonolith" />
+                <input type="checkbox" checked="@monolith" disabled="@(gatewayServices.Count == 0 || pendingMonolith is not null)" @onchange="ToggleMonolith" />
                 <b>@L("Monolito modular: todos los servicios en un solo proceso", "Modular monolith: every service in one process")</b>
             </label>
             <span class="hint">
                 @L(@<text>El gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio <span class="mono">Program</span> (tu código, sus migraciones) y su base de datos, y sus eventos van de uno a otro dentro del proceso, sin Kafka (con el outbox y el inbox de cada uno: no se pierden). Un solo despliegue; los servicios no cambian, así que puedes volver a microservicios cuando quieras. Ajustes de un módulo: <span class="mono">Modules:&lt;nombre&gt;:&lt;clave&gt;</span>.</text>,
                    @<text>The gateway runs each service as a module of its process: each one with its own <span class="mono">Program</span> (your code, its migrations) and its database, and their events go from one to another inside the process, without Kafka (with each one's outbox and inbox: nothing is lost). One deployment; the services don't change, so you can go back to microservices whenever you want. A module's settings: <span class="mono">Modules:&lt;name&gt;:&lt;key&gt;</span>.</text>)
+                @if (pendingMonolith is { } monolithTarget && pendingTransfer is { } transfer)
+                {
+                    <div class="msg warn" role="alert" style="margin-top: 8px">
+                        <b>@(monolithTarget ? L("Pasar a monolito modular: ¿llevar los datos?", "Switch to the modular monolith: take the data?") : L("Volver a microservicios: ¿llevar los datos?", "Back to microservices: take the data?"))</b>
+                        <ul style="margin: 6px 0">
+                            @foreach (var move in transfer.Moves)
+                            {
+                                <li><b>@move.Service</b>: @L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span>@(move.Migrations.Count > 0 ? L($" (y el historial de sus {move.Migrations.Count} migración(es))", $" (and the history of its {move.Migrations.Count} migration(s))") : "")</li>
+                            }
+                            @foreach (var skipped in transfer.Skipped)
+                            {
+                                <li class="hint">@skipped</li>
+                            }
+                        </ul>
+                        <span class="hint">@L("Lo que el destino tuviera en ese esquema se sustituye; en el origen se borra después de copiarlo. Sin llevarlos, cada módulo arranca con lo que haya en su destino (vacío la primera vez) y los datos se quedan donde están.", "Whatever the destination had in that schema is replaced; the origin's is deleted after copying it. Without taking them, each module starts with what its destination has (empty the first time) and the data stays where it is.")</span>
+                        @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                        {
+                            <div style="margin-top: 6px"><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
+                        }
+                        <div class="row" style="margin-top: 8px; gap: 8px">
+                            <button type="button" class="btn btn-primary" disabled="@(moving || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyMonolith(monolithTarget, moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
+                            <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyMonolith(monolithTarget, moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
+                            <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingMonolith = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
+                            @if (moving)
+                            {
+                                <span class="hint">@L("Moviendo datos…", "Moving data…")</span>
+                            }
+                        </div>
+                    </div>
+                }
                 @if (monolith)
                 {
+                    var outsideNow = State.MonolithExtracted;
+                    <div class="table" style="margin-top: 8px">
+                        @foreach (var service in gatewayServices.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
+                        {
+                            var isOutside = outsideNow.Contains(service.ResourceName);
+                            <div class="tr" style="grid-template-columns: 1fr 1.4fr auto; align-items: center">
+                                <b>@service.Name</b>
+                                <span class="hint">@(isOutside ? L($"Fuera: microservicio, con {service.ResourceName}-db", $"Outside: a microservice, with {service.ResourceName}-db") : L("Dentro: módulo del gateway", "Inside: a module of the gateway"))</span>
+                                <button type="button" class="btn" disabled="@(pendingMonolith is not null || pendingExtract is not null)" @onclick="() => AskExtract(service.ResourceName, !isOutside)">@(isOutside ? L("Volver a meter", "Bring back in") : L("Sacar a microservicio", "Take out"))</button>
+                            </div>
+                        }
+                    </div>
+                    @if (pendingExtract is { } extractTarget && pendingTransfer is { } extractTransfer)
+                    {
+                        <div class="msg warn" role="alert" style="margin-top: 8px">
+                            <b>@(extractTarget.Outside ? L($"Sacar {extractTarget.Service} del monolito: ¿llevar sus datos?", $"Take {extractTarget.Service} out of the monolith: take its data?") : L($"Meter {extractTarget.Service} en el monolito: ¿llevar sus datos?", $"Bring {extractTarget.Service} into the monolith: take its data?"))</b>
+                            <ul style="margin: 6px 0">
+                                @foreach (var move in extractTransfer.Moves)
+                                {
+                                    <li>@L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span></li>
+                                }
+                                @foreach (var skipped in extractTransfer.Skipped)
+                                {
+                                    <li class="hint">@skipped</li>
+                                }
+                            </ul>
+                            @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                            {
+                                <div><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
+                            }
+                            <div class="row" style="margin-top: 8px; gap: 8px">
+                                <button type="button" class="btn btn-primary" disabled="@(moving || extractTransfer.Moves.Count == 0 || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyExtract(moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
+                                <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyExtract(moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
+                                <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingExtract = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
+                            </div>
+                        </div>
+                    }
                     @L(@<text> <b>Ahora mismo:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> corren dentro de <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>,
                        @<text> <b>Right now:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> run inside <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>)
                 }
@@ -496,16 +563,91 @@
 
     private void ToggleIdentity(ChangeEventArgs e) => SetIdentity(e.Value is true ? IdentityGenerator.Keycloak : "none");
 
-    private void ToggleMonolith(ChangeEventArgs e)
+    private (string Service, bool Outside)? pendingExtract;
+
+    private void AskExtract(string service, bool outside)
     {
         try
         {
             error = null;
-            aspire = State.SetMonolith(systemName, e.Value is true);
+            pendingTransfer = State.ExtractTransfer(systemName, service, outside);
+            pendingExtract = (service, outside);
         }
         catch (StratumException ex)
         {
             error = ex.Message;
+        }
+    }
+
+    private async Task ApplyExtract(bool moveData)
+    {
+        if (pendingExtract is not { } target)
+        {
+            return;
+        }
+
+        moving = moveData;
+        error = null;
+        try
+        {
+            aspire = await Task.Run(() => State.SetExtracted(systemName, target.Service, target.Outside, moveData));
+            pendingExtract = null;
+            pendingTransfer = null;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            moving = false;
+        }
+    }
+
+    private bool? pendingMonolith;
+    private SchemaTransferPlan? pendingTransfer;
+    private bool moving;
+
+    /// <summary>With data to carry (services with their own schema), asks first; otherwise it switches.</summary>
+    private void ToggleMonolith(ChangeEventArgs e)
+    {
+        var on = e.Value is true;
+        try
+        {
+            error = null;
+            var transfer = State.ExistingAppHost is null ? null : State.MonolithTransfer(systemName, on);
+            if (transfer is { Moves.Count: > 0 })
+            {
+                pendingMonolith = on;
+                pendingTransfer = transfer;
+                return;
+            }
+
+            aspire = State.SetMonolith(systemName, on);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task ApplyMonolith(bool on, bool moveData)
+    {
+        moving = moveData;
+        error = null;
+        try
+        {
+            aspire = await Task.Run(() => State.SetMonolith(systemName, on, moveData));
+            pendingMonolith = null;
+            pendingTransfer = null;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            moving = false;
         }
     }
 

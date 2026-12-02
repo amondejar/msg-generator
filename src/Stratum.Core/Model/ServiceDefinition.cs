@@ -117,7 +117,7 @@ public static class ServiceKinds
             Kind = Worker,
             Architecture = Architectures.VerticalSlice,
             Features = definition.Features with { OpenApi = false, Mcp = false, Auth = false },
-            Persistence = definition.Persistence ?? new PersistenceSettings { Provider = provider ?? PersistenceSettings.Postgres },
+            Persistence = definition.Persistence ?? PersistenceSettings.For(provider ?? PersistenceSettings.Postgres, definition.Service.Name),
         };
     }
 }

@@ -276,6 +276,7 @@ public abstract class ReplicaLoader<TRow>(IServiceScopeFactory scopes, IHttpClie
     private async Task<ReplicaPage<TRow>> PageAsync(HttpClient http, Uri address, int page, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(address, $"/api/v1/{Route}?page={page}&pageSize={ReplicaLoading.PageSize}"));
+        request.Headers.TryAddWithoutValidation("X-CSRF", "1");   // through a BFF gateway (the publisher in the modular monolith): not a browser
         if (configuration[$"Replicas:{Publisher}:Authorization"] is { Length: > 0 } authorization)
         {
             request.Headers.TryAddWithoutValidation("Authorization", authorization);

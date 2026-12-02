@@ -51,6 +51,18 @@ function Invoke-Dotnet {
     }
 }
 
+# Runs dotnet and returns its output as text (exit code in $LASTEXITCODE).
+function Get-DotnetOutput {
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        $out = & dotnet @args 2>&1 | ForEach-Object { "$_" }
+    } finally {
+        $ErrorActionPreference = $eap
+    }
+    return ($out -join "`n")
+}
+
 # An HTTP call that never throws for a status code: Status (0 when nothing answers), Body (text), Json, Location.
 function Call([string]$Method, [string]$Url, [string]$Json = $null) {
     $request = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($Method)), $Url)
@@ -245,7 +257,8 @@ try {
     } else { Fail "openapi through the gateway: $($openApi.Status) server '$server', scalar $($scalar.Status)" }
 
     # The same system as a modular monolith ("stratum monolith on"): every service runs inside the gateway's process as
-    # a module, their events go between them in the process (no Kafka) and their data stays in the same databases.
+    # a module, their events go between them in the process (no Kafka) and their tables live in one database (e2e-db),
+    # each module in its schema (catalog, orders, mailer).
     Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue   # Aspire's orchestrator stops the projects
     Start-Sleep -Seconds 10
     Invoke-Dotnet $Stratum monolith on --path $sys
@@ -263,23 +276,93 @@ try {
     if (-not $ready) { Fail "the monolith isn't ready after ${TimeoutSeconds}s: $(Short $health.Body)" }
     Pass 'monolith running: one process, ready when its modules are'
 
-    $kept = Call GET "$gateway/api/v1/orders"
-    if ($kept.Status -eq 200 -and @($kept.Json.items | Where-Object { $_.id -eq $order.Json.id }).Count -eq 1) {
-        Pass 'monolith: the order created by the microservices is still there (same databases)'
-    } else { Fail "monolith orders: $($kept.Status) $(Short $kept.Body)" }
     $desk = Call POST "$gateway/api/v1/products" '{"name":"Desk","price":120}'
     if ($desk.Status -ne 201) { Fail "monolith: POST /api/v1/products: $($desk.Status) $(Short $desk.Body)" }
+    $monolithOrder = Call POST "$gateway/api/v1/orders" ('{"productId":"' + $desk.Json.id + '","quantity":1}')
+    $monolithOrders = Call GET "$gateway/api/v1/orders"
+    if ($monolithOrder.Status -eq 201 -and $monolithOrders.Status -eq 200 -and $monolithOrders.Json.total -ge 1) { Pass 'monolith: products and orders through the same gateway' }
+    else { Fail "monolith orders: $($monolithOrder.Status) $(Short $monolithOrder.Body)" }
+    $schemas = ''
+    $schemaLog = @()
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        foreach ($id in @(& $runtime ps -q 2>$null)) {
+            $info = (& $runtime inspect --format '{{.Config.Image}} {{range .Mounts}}{{.Name}} {{end}}' $id 2>$null | Out-String)
+            if ($info -match '(?i)postgres.*e2e\.apphost') {
+                # psql inside the container with the container's own password (Aspire turns off local trust). The SQL goes
+                # through stdin and the sh -c script has no double quotes: PowerShell 5.1 drops them from native arguments.
+                $rows = @('select schema_name from information_schema.schemata order by 1;' |
+                    & $runtime exec -i $id sh -c 'PGPASSWORD=$POSTGRES_PASSWORD psql -U ${POSTGRES_USER:-postgres} -d e2e-db -At' 2>&1 | ForEach-Object { "$_".Trim() })
+                $found = (@($rows | Where-Object { $_ -in 'catalog', 'mailer', 'orders' }) -join ',')
+                $schemaLog += "$id ($($info.Trim())): $($rows -join ' | ')"
+                if ($found.Length -gt $schemas.Length) { $schemas = $found }
+            }
+        }
+    } finally { $ErrorActionPreference = $eap }
+    if ($schemas -eq 'catalog,mailer,orders') { Pass 'monolith: one database (e2e-db), a schema per module (catalog, mailer, orders)' }
+    else { Fail "monolith schemas: '$schemas' / $(if ($schemaLog.Count -eq 0) { 'no PostgreSQL container of e2e.apphost running' } else { $schemaLog -join ' ;; ' })" }
     $inProcess = $false
     for ($i = 0; $i -lt 30 -and -not $inProcess; $i++) {
         $orders = Call GET "$gateway/services/orders/_stratum/messaging?minutes=15"
         $mail = Call GET "$worker/_stratum/messaging?minutes=15"
         if ($orders.Status -eq 200 -and $mail.Status -eq 200 -and $orders.Json.broker -eq 'in-process') {
-            $inProcess = @($mail.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -ge 2
+            $inProcess = @($mail.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -ge 1
         }
         if (-not $inProcess) { Start-Sleep -Seconds 2 }
     }
     if ($inProcess) { Pass "monolith: ProductCreated ($($desk.Json.id)) reaches the other modules inside the process (broker: in-process)" }
     else { Fail "monolith events: $($orders.Status) $(Short $orders.Body) / $($mail.Status) $(Short $mail.Body)" }
+
+    # One module out ("stratum monolith extract Orders --move-data"): Orders becomes a microservice next to the monolith,
+    # with its schema in its own database (orders-db); its events, and the other modules', go through Kafka again.
+    Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 10
+    $extracted = Get-DotnetOutput $Stratum monolith extract Orders --move-data --yes --path $sys
+    if ($LASTEXITCODE -ne 0 -or -not $extracted.Contains('Orders: esquema orders movido de e2e-db a orders-db')) { $extracted | Out-Host; Fail 'stratum monolith extract Orders --move-data' }
+    Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
+    $AppHost = Start-AppHost
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($AppHost.HasExited) { Fail "the AppHost stopped (Orders out of the monolith, exit $($AppHost.ExitCode))" }
+        if ((Call GET "$gateway/health/ready").Status -eq 200 -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200) { break }
+        Start-Sleep -Seconds 5
+    }
+    $outOrder = Call GET "$gateway/api/v1/orders/$($monolithOrder.Json.id)"
+    if ($outOrder.Status -eq 200) { Pass 'monolith extract: Orders is a microservice next to the monolith, with the order created inside it (its data moved to orders-db)' }
+    else { Fail "extracted Orders: $($outOrder.Status) $(Short $outOrder.Body)" }
+    $lamp = Call POST "$gateway/api/v1/products" '{"name":"Lamp","price":35}'
+    if ($lamp.Status -ne 201) { Fail "hybrid: POST /api/v1/products: $($lamp.Status) $(Short $lamp.Body)" }
+    $viaKafka = $false
+    for ($i = 0; $i -lt 45 -and -not $viaKafka; $i++) {
+        $orders = Call GET "$gateway/services/orders/_stratum/messaging?minutes=15"
+        if ($orders.Status -eq 200 -and $orders.Json.broker -eq 'kafka') {
+            $viaKafka = @($orders.Json.received | Where-Object { $_.topic -like '*product*' -and $_.status -eq 'processed' }).Count -ge 1
+        }
+        if (-not $viaKafka) { Start-Sleep -Seconds 2 }
+    }
+    if ($viaKafka) { Pass "hybrid: ProductCreated ($($lamp.Json.id)) goes from the Catalog module to the extracted Orders through Kafka" }
+    else { Fail "hybrid events: $($orders.Status) $(Short $orders.Body)" }
+
+    # Back to microservices with the data ("stratum monolith off --move-data"): each module still inside moves its schema
+    # from e2e-db to its own database, with its migrations' history; Orders already has its own.
+    Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 10
+    $moved = Get-DotnetOutput $Stratum monolith off --move-data --yes --path $sys
+    if ($LASTEXITCODE -ne 0 -or -not $moved.Contains('Catalog: esquema catalog movido de e2e-db a catalog-db') -or $moved.Contains('Orders: esquema')) { $moved | Out-Host; Fail 'stratum monolith off --move-data' }
+    Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
+    $AppHost = Start-AppHost
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ($AppHost.HasExited) { Fail "the AppHost stopped (back to microservices, exit $($AppHost.ExitCode))" }
+        if ((Call GET "$gateway/services/orders/health/ready").Status -eq 200 -and (Call GET "$gateway/services/catalog/health/ready").Status -eq 200) { break }
+        Start-Sleep -Seconds 5
+    }
+    $backOrder = Call GET "$gateway/api/v1/orders/$($monolithOrder.Json.id)"
+    $backProduct = Call GET "$gateway/api/v1/products/$($desk.Json.id)"
+    if ($backOrder.Status -eq 200 -and $backProduct.Status -eq 200) {
+        Pass 'monolith off --move-data: back to microservices, the order and the product created in the monolith are in their own databases'
+    } else { Fail "data after moving back: $($backOrder.Status) $($backProduct.Status) $(Short $backOrder.Body)" }
 
     Write-Host 'End to end OK' -ForegroundColor Green
 }

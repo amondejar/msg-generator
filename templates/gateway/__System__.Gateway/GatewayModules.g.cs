@@ -23,6 +23,12 @@ internal sealed record GatewayModule(string Name, Func<Assembly> Assembly, int P
 /// </summary>
 internal static class GatewayModules
 {
+    /// <summary>
+    /// The modules' events go between them inside the process. False when a service taken out of the monolith takes
+    /// part in them ("stratum monolith extract"): then every module uses the system's broker (Kafka / Service Bus).
+    /// </summary>
+    public static readonly bool InProcessEvents = {{GatewayInProcessEvents}};
+
     public static readonly IReadOnlyList<GatewayModule> All =
     [
 {{GatewayModules}}
@@ -59,10 +65,14 @@ internal static class GatewayModules
             ["urls"] = Address(configuration, module),
             ["contentRoot"] = Path.Combine(AppContext.BaseDirectory, "modules", module.Name),   // its appsettings*.json
             ["applicationName"] = module.Assembly().GetName().Name,
-            ["Messaging:Transport"] = "in-process",
             ["OTEL_SERVICE_NAME"] = module.Name,
             ["OTEL_RESOURCE_ATTRIBUTES"] = $"service.instance.id={module.Name}-{Environment.ProcessId}",
         };
+
+        if (InProcessEvents)
+        {
+            settings["Messaging:Transport"] = "in-process";
+        }
 
         if (module.Database is { } database && configuration.GetConnectionString(database) is { Length: > 0 } connection)
         {

@@ -8,6 +8,21 @@ public sealed record PersistenceSettings
     public static IReadOnlyList<string> Providers { get; } = [Postgres, SqlServer];
 
     public required string Provider { get; init; }
+
+    /// <summary>
+    /// Schema of the service's tables ("orders"): its own database as a microservice, and a database shared with the
+    /// other modules in a modular monolith ("stratum monolith"). Null: the provider's default (public / dbo), as services
+    /// before 0.52 (which keep their own database in the monolith until they move: "stratum database schema").
+    /// The history of migrations stays in the default schema.
+    /// </summary>
+    public string? Schema { get; init; }
+
+    /// <summary>The database of a new service: its provider, and its tables in a schema of its own.</summary>
+    public static PersistenceSettings For(string provider, string serviceName) =>
+        new() { Provider = provider, Schema = DefaultSchema(serviceName) };
+
+    /// <summary>"orders", "order_lines": the service's name in snake_case (an identifier in every database).</summary>
+    public static string DefaultSchema(string serviceName) => ServiceName.ToKebab(serviceName).Replace('-', '_');
 }
 
 /// <summary>

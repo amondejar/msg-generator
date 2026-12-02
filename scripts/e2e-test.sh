@@ -192,7 +192,8 @@ done
   && pass "Scalar through the gateway: its OpenAPI points to $GATEWAY/services/catalog" || fail "openapi through the gateway: $(head -c 400 "$WORK/body")"
 
 # The same system as a modular monolith ("stratum monolith on"): every service runs inside the gateway's process as a
-# module, their events go between them in the process (no Kafka) and their data stays in the same databases.
+# module, their events go between them in the process (no Kafka) and their tables live in one database (e2e-db), each
+# module in its schema (catalog, orders, mailer).
 stop_apphost
 "${MSG[@]}" monolith on --path "$SYS" >"$WORK/monolith.log" 2>&1 || { cat "$WORK/monolith.log"; fail "stratum monolith on"; }
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the monolith builds (the gateway with every service inside)"; }
@@ -206,23 +207,81 @@ done
 [[ "$(code "$GATEWAY/health/ready")" == 200 ]] || fail "the monolith isn't ready after ${TIMEOUT}s: $(cat "$WORK/body" | head -c 400)"
 pass "monolith running: one process, ready when its modules are"
 
-[[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json "[o['id'] for o in d['items']]")" == *"$ORDER"* ]] \
-  && pass "monolith: the order created by the microservices is still there (same databases)" || fail "monolith orders: $(cat "$WORK/body")"
 [[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"Desk","price":120}')" == 201 ]] \
   || fail "monolith: POST /api/v1/products: $(cat "$WORK/body")"
 DESK="$(json 'd["id"]')"
+[[ "$(code -X POST "$GATEWAY/api/v1/orders" -H 'Content-Type: application/json' -d "{\"productId\":\"$DESK\",\"quantity\":1}")" == 201 ]] \
+  || fail "monolith: POST /api/v1/orders: $(cat "$WORK/body")"
+MONO_ORDER="$(json 'd["id"]')"
+[[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json 'd["total"]')" -ge 1 ]] \
+  && pass "monolith: products and orders through the same gateway" || fail "monolith orders: $(cat "$WORK/body")"
+PG=""
+for id in $("$RUNTIME" ps -q 2>/dev/null); do
+  if "$RUNTIME" inspect --format '{{.Config.Image}} {{range .Mounts}}{{.Name}} {{end}}' "$id" 2>/dev/null | grep -qi 'postgres.*e2e\.apphost'; then PG="$id"; fi
+done
+SCHEMAS="$([[ -n "$PG" ]] && "$RUNTIME" exec "$PG" sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U "${POSTGRES_USER:-postgres}" -d e2e-db -Atc "select schema_name from information_schema.schemata order by 1"' 2>&1 \
+  | grep -E '^(catalog|mailer|orders)$' | paste -sd, - || true)"
+[[ "$SCHEMAS" == "catalog,mailer,orders" ]] \
+  && pass "monolith: one database (e2e-db), a schema per module (catalog, mailer, orders)" || fail "monolith schemas: '$SCHEMAS'"
 RECEIVED=""
 for _ in $(seq 1 30); do
   if [[ "$(code "$GATEWAY/services/orders/_stratum/messaging?minutes=15")" == 200 ]]; then
     RECEIVED="$(json '[m["status"] for m in d["received"] if m.get("messageId") and "product" in (m.get("topic") or "").lower()]' || true)"
     BROKER="$(json 'd.get("broker")' || true)"
-    [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]] && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 2 ]] && break
+    [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]] && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 1 ]] && break
   fi
   sleep 2
 done
 [[ "$BROKER" == in-process ]] && [[ "$(code "$WORKER/_stratum/messaging?minutes=15")" == 200 ]] \
-  && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 2 ]] \
+  && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 1 ]] \
   && pass "monolith: ProductCreated ($DESK) reaches the other modules inside the process (broker: in-process)" \
   || fail "monolith events: broker '$BROKER' $(cat "$WORK/body" | head -c 600)"
+
+# One module out ("stratum monolith extract Orders --move-data"): Orders becomes a microservice next to the monolith, with
+# its schema in its own database (orders-db); its events, and the other modules', go through Kafka again.
+stop_apphost
+"${MSG[@]}" monolith extract Orders --move-data --yes --path "$SYS" >"$WORK/extract.log" 2>&1 || { cat "$WORK/extract.log"; fail "stratum monolith extract Orders --move-data"; }
+grep -q 'Orders: esquema orders movido de e2e-db a orders-db' "$WORK/extract.log" || { cat "$WORK/extract.log"; fail "extract: orders' data not moved"; }
+dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds with Orders out of the monolith"; }
+start_apphost
+for ((i = 0; i < TIMEOUT; i += 5)); do
+  kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped (Orders out of the monolith)"
+  [[ "$(code "$GATEWAY/health/ready")" == 200 && "$(code "$GATEWAY/services/orders/health/ready")" == 200 ]] && break
+  sleep 5
+done
+[[ "$(code "$GATEWAY/api/v1/orders/$MONO_ORDER")" == 200 ]] \
+  && pass "monolith extract: Orders is a microservice next to the monolith, with the order created inside it (its data moved to orders-db)" \
+  || fail "extracted Orders: $(cat "$WORK/body" | head -c 400)"
+[[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"Lamp","price":35}')" == 201 ]] \
+  || fail "hybrid: POST /api/v1/products: $(cat "$WORK/body")"
+LAMP="$(json 'd["id"]')"
+BROKER=""
+for _ in $(seq 1 45); do
+  if [[ "$(code "$GATEWAY/services/orders/_stratum/messaging?minutes=15")" == 200 ]]; then
+    BROKER="$(json 'd.get("broker")' || true)"
+    [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 1 ]] && break
+  fi
+  sleep 2
+done
+[[ "$BROKER" == kafka ]] && [[ "$(json "len([m for m in d['received'] if m['status'] == 'processed' and 'product' in (m.get('topic') or '').lower()])")" -ge 1 ]] \
+  && pass "hybrid: ProductCreated ($LAMP) goes from the Catalog module to the extracted Orders through Kafka" \
+  || fail "hybrid events: broker '$BROKER' $(cat "$WORK/body" | head -c 600)"
+
+# Back to microservices with the data ("stratum monolith off --move-data"): each module still inside moves its schema from
+# e2e-db to its own database, with its migrations' history; Orders already has its own.
+stop_apphost
+"${MSG[@]}" monolith off --move-data --yes --path "$SYS" >"$WORK/monolith-off.log" 2>&1 || { cat "$WORK/monolith-off.log"; fail "stratum monolith off --move-data"; }
+grep -q 'Catalog: esquema catalog movido de e2e-db a catalog-db' "$WORK/monolith-off.log" && ! grep -q 'Orders: esquema' "$WORK/monolith-off.log" \
+  || { cat "$WORK/monolith-off.log"; fail "move-data: catalog not moved (or orders moved twice)"; }
+dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds again (microservices)"; }
+start_apphost
+for ((i = 0; i < TIMEOUT; i += 5)); do
+  kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped (back to microservices)"
+  [[ "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$GATEWAY/services/catalog/health/ready")" == 200 ]] && break
+  sleep 5
+done
+[[ "$(code "$GATEWAY/api/v1/orders/$MONO_ORDER")" == 200 ]] && [[ "$(code "$GATEWAY/api/v1/products/$DESK")" == 200 ]] \
+  && pass "monolith off --move-data: back to microservices, the order and the product created in the monolith are in their own databases" \
+  || fail "data after moving back: $(cat "$WORK/body" | head -c 400)"
 
 echo "✅ End to end OK"

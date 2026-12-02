@@ -27,6 +27,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
 
     /// <summary>The services run inside the gateway as modules ("stratum monolith").</summary>
     public bool Monolith { get; init; }
+
+    /// <summary>The services taken out of the monolith ("stratum monolith extract"): microservices next to it.</summary>
+    public IReadOnlySet<string> Extracted { get; init; } = new HashSet<string>();
 }
 
 /// <summary>
@@ -210,7 +213,7 @@ public static class AspireGenerator
     /// <param name="identity">"keycloak" for a local identity provider in "aspire run", "none" to take it out; null keeps the AppHost's.</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -243,6 +246,23 @@ public static class AspireGenerator
 
         // Modular monolith ("stratum monolith"): the services run inside the gateway, so it needs one (proxy by default).
         var asMonolith = monolith ?? GatewayGenerator.Monolith(root, appHostName);
+        var outside = (extracted ?? GatewayGenerator.Extracted(root, appHostName)).ToHashSet(StringComparer.Ordinal);
+        if (outside.FirstOrDefault(name => !services.Any(s => s.ResourceName == name)) is { } unknown)
+        {
+            if (extracted is not null)
+            {
+                throw new StratumException($"No hay ningún servicio '{unknown}' en el sistema: {string.Join(", ", services.Select(s => s.ResourceName))}.");
+            }
+
+            outside.RemoveWhere(name => !services.Any(s => s.ResourceName == name));   // a service that left the system
+        }
+
+        if (asMonolith && outside.Count == services.Count)
+        {
+            throw new StratumException("Con todos los servicios fuera, el monolito se queda vacío: vuelve a microservicios (stratum monolith off).");
+        }
+
+        var layout = asMonolith ? new MonolithLayout(outside) : null;
         if (asMonolith && gateway is null)
         {
             gateway = gatewayRequested is not null && gatewayRequested.Trim().ToLowerInvariant() is "" or "none" or "off"
@@ -283,7 +303,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, asMonolith);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -302,7 +322,9 @@ public static class AspireGenerator
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*(<!-- The gateway[^>]*-->[ \t]*\r?\n[ \t]*)?<StratumGateway>[^<]*</StratumGateway>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumIdentity>[^<]*</StratumIdentity>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumMonolith>[^<]*</StratumMonolith>[ \t]*\r?\n?", string.Empty);
-            foreach (var (property, value) in new[] { ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway) })
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumExtracted>[^<]*</StratumExtracted>[ \t]*\r?\n?", string.Empty);
+            var extractedValue = asMonolith && outside.Count > 0 ? string.Join(';', outside.Order(StringComparer.Ordinal)) : null;
+            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway) })
             {
                 if (value is not null
                     && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
@@ -387,16 +409,17 @@ public static class AspireGenerator
             }
         }
 
-        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, asMonolith);
+        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout);
         var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, asMonolith));
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Notes = notes, Monolith = asMonolith };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Notes = notes, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
-    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, bool monolith = false)
+    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null)
     {
+        var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
         var packages = new StringBuilder();
         if (providers.Contains(PersistenceSettings.Postgres))
@@ -446,7 +469,8 @@ public static class AspireGenerator
         var deployProperty = (deploy.Count == 0 ? string.Empty
             : $"    <!-- Where \"aspire deploy\" takes the system: stratum deploy add|remove docker|azure. -->\n    <StratumDeploy>{string.Join(';', deploy)}</StratumDeploy>\n")
             + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n")
-            + (monolith ? "    <StratumMonolith>true</StratumMonolith>\n" : string.Empty)
+            + (layout is null ? string.Empty : "    <StratumMonolith>true</StratumMonolith>\n")
+            + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
             + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n");
 
         // Relative to the AppHost folder; absolute for a service on another drive.
@@ -510,8 +534,11 @@ public static class AspireGenerator
             """;
     }
 
-    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, bool monolith = false)
+    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null)
     {
+        var monolith = layout is not null;
+        var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
+        bool IsModule(AspireService service) => layout?.IsModule(service) == true;
         var body = new StringBuilder();
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
         var azure = deploy.Contains(DeployAzure);
@@ -569,7 +596,7 @@ public static class AspireGenerator
             }
         }
 
-        if (UsesKafka(services) && !monolith)
+        if (UsesKafka(services) && !noBroker)
         {
             // One broker for the whole system; Kafka UI (link in the dashboard, fixed port for Stratum Studio's event
             // traces) shows topics and messages.
@@ -591,7 +618,7 @@ public static class AspireGenerator
             }
         }
 
-        if (UsesServiceBus(services) && !monolith)
+        if (UsesServiceBus(services) && !noBroker)
         {
             // Local emulator (no Azure subscription). It only knows the topics and subscriptions declared here, so
             // they come from stratum.json: every event published, and one subscription per service that listens to it.
@@ -629,10 +656,32 @@ public static class AspireGenerator
             body.Append('\n');
         }
 
+        // Modular monolith: the services with their own schema share one database per server.
+        string? SharedVariable(AspireService service) =>
+            IsModule(service) && service.Definition.Persistence is { Schema: not null } persistence
+                ? persistence.Provider == PersistenceSettings.Postgres ? "systemDb" : "systemSqlServerDb"
+                : null;
+        if (monolith)
+        {
+            foreach (var shared in services.Where(s => SharedVariable(s) is not null).GroupBy(s => s.Definition.Persistence!.Provider))
+            {
+                var provider = shared.Key;
+                var server = provider == PersistenceSettings.Postgres ? "postgres" : "sqlserver";
+                var name = GatewayGenerator.SharedDatabase(appHostName, provider);
+                var sharedVariable = SharedVariable(shared.First())!;
+                body.Append($"        // The modules' shared database: {string.Join(", ", shared.Select(s => $"{s.Definition.Persistence!.Schema}.*"))}\n");
+                body.Append(azure
+                    ? $"        IResourceBuilder<global::Aspire.Hosting.ApplicationModel.IResourceWithConnectionString> {sharedVariable} = {(provider == PersistenceSettings.Postgres ? "azurePostgres" : "azureSql")} is {{ }} azureShared{server}\n" +
+                      $"            ? azureShared{server}.AddDatabase(\"{name}\")\n" +
+                      $"            : {server}!.AddDatabase(\"{name}\");\n"
+                    : $"        var {sharedVariable} = {server}.AddDatabase(\"{name}\");\n");
+            }
+        }
+
         foreach (var service in services)
         {
             var variable = Variable(service);
-            var provider = service.Definition.Persistence?.Provider;
+            var provider = SharedVariable(service) is null ? service.Definition.Persistence?.Provider : null;
 
             if (provider is not null)
             {
@@ -644,7 +693,7 @@ public static class AspireGenerator
                     : $"        var {variable}Db = {server}.AddDatabase(\"{service.ResourceName}-db\");\n");
             }
 
-            if (monolith)
+            if (IsModule(service))
             {
                 continue;   // a module of the gateway: no project of its own (its database goes to the gateway)
             }
@@ -678,14 +727,17 @@ public static class AspireGenerator
         }
 
         // A service with replicas reads the publisher's list once, when its copy is empty (initial load): it needs its address.
-        var replicaReferences = monolith ? [] : services
+        // (A module's: the gateway passes the addresses to it. A service outside reaches a module through the gateway.)
+        var replicaReferences = services.Where(consumer => !IsModule(consumer))
             .SelectMany(consumer => (consumer.Definition.Persistence is null ? [] : consumer.Definition.Replicas ?? [])
                 .Select(r => services.FirstOrDefault(s => s.Name == r.Service && s != consumer))
                 .OfType<AspireService>()
                 .Distinct()
-                .Select(publisher => $"        {Variable(consumer)}.WithReference({Variable(publisher)});   // initial load of its replicas\n"))
+                .Select(publisher => IsModule(publisher)
+                    ? $"        {Variable(consumer)}.WithEnvironment(\"services__{publisher.ResourceName}__http__0\", systemGateway.GetEndpoint(\"http\"));   // initial load of its replicas: {publisher.Name} is in the monolith, its /api/v1 through the gateway\n"
+                    : $"        {Variable(consumer)}.WithReference({Variable(publisher)});   // initial load of its replicas\n"))
             .ToList();
-        if (replicaReferences.Count > 0)
+        if (replicaReferences.Count > 0 && !monolith)
         {
             body.Append(string.Concat(replicaReferences)).Append('\n');
         }
@@ -693,11 +745,15 @@ public static class AspireGenerator
         var properties = string.Join("\n\n", services.Select(s =>
             $"    public required IResourceBuilder<ProjectResource> {Property(s)} {{ get; init; }}"));
         // As a monolith, each service is the gateway's process (AppHost.cs keeps compiling; what you set applies to all).
-        var assignments = string.Join("\n", services.Select(s => $"            {Property(s)} = {(monolith ? "systemGateway" : Variable(s))},"));
+        var assignments = string.Join("\n", services.Select(s => $"            {Property(s)} = {(IsModule(s) ? "systemGateway" : Variable(s))},"));
         if (gateway is not null)
         {
             var property = services.Any(s => Property(s) == "Gateway") ? "SystemGateway" : "Gateway";
-            body.Append(GatewayGenerator.AppHostLines(appHostName, services, "systemGateway", Variable, monolith));
+            body.Append(GatewayGenerator.AppHostLines(appHostName, services, "systemGateway", Variable, layout, SharedVariable));
+            if (replicaReferences.Count > 0 && monolith)
+            {
+                body.Append(string.Concat(replicaReferences)).Append('\n');   // after the gateway: they may need its address
+            }
             properties += $"\n\n    /// <summary>The gateway (YARP): e.g. .WithEnvironment(\"Gateway__Frontend__Url\", ...) or the OIDC settings of the BFF.</summary>\n" +
                           $"    public required IResourceBuilder<ProjectResource> {property} {{ get; init; }}";
             assignments += $"\n            {property} = systemGateway,";
@@ -705,7 +761,7 @@ public static class AspireGenerator
 
         if (identitySecret is not null)
         {
-            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, monolith));
+            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule));
         }
 
         return $$"""

@@ -846,6 +846,33 @@ namespace Catalog.Infrastructure.Migrations
         -and $ordersWiring.Contains('app.UseForwardedHeaders();') -and $ordersWiring.Contains('ForwardedHeaders.XForwardedPrefix')) {
         Pass 'gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)'
     } else { Fail 'gateway forwarded prefix' }
+    # A schema per service (0.52): its tables in it, in its own database or in the monolith's shared one.
+    $schemaChecks = [ordered]@{
+        'orders: schema'           = (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw).Contains('"schema": "orders"')
+        'billing: schema'          = (Get-Content (Join-Path $sys 'billing\stratum.json') -Raw).Contains('"schema": "billing"')
+        'orders: entity config'    = (Get-Content (Join-Path $sys 'orders\src\Orders.Api\Features\Orders\OrderConfiguration.g.cs') -Raw).Contains('builder.Metadata.Model.SetDefaultSchema("orders");')
+        'billing: entity config'   = (Get-Content (Join-Path $sys 'billing\src\Billing.Infrastructure\Persistence\Invoices\InvoiceConfiguration.g.cs') -Raw).Contains('builder.Metadata.Model.SetDefaultSchema("billing");')
+        'orders: messaging config' = (Get-Content (Join-Path $sys 'orders\src\Orders.Api\Data\MessagingConfiguration.g.cs') -Raw).Contains('SetDefaultSchema("orders")')
+        'orders: migrator'         = (Get-Content (Join-Path $sys 'orders\src\Orders.Api\Data\DatabaseMigrator.cs') -Raw).Contains('CreateTablesAsync')
+    }
+    $schemaFailed = @($schemaChecks.Keys | Where-Object { -not $schemaChecks[$_] })
+    if ($schemaFailed.Count -eq 0) { Pass 'schema per service: its tables (entities, outbox, inbox) in the orders / billing schema' } else { Fail "schema per service ($($schemaFailed -join '; '))" }
+    $legacy = Join-Path $Work 'legacy-schema'
+    Invoke-Dotnet $StratumDll new Legacy -o $legacy --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Thing --props 'Name:string' --path $legacy
+    $legacyJson = Join-Path $legacy 'stratum.json'
+    Set-Content -Path $legacyJson -Value ((Get-Content $legacyJson -Raw) -replace ',\s*"schema": "legacy"', '') -NoNewline
+    Invoke-Dotnet $StratumDll feature off ci --path $legacy   # regenerates: its tables back in the default schema
+    $thingConfig = Join-Path $legacy 'src\Legacy.Api\Features\Things\ThingConfiguration.g.cs'
+    $withoutSchema = -not (Get-Content $thingConfig -Raw).Contains('SetDefaultSchema')
+    Invoke-Dotnet $StratumDll workspace add $legacy --path $sys
+    $schemaOut = Get-DotnetOutput $StratumDll database schema Legacy --path $sys
+    $schemaAgain = Get-DotnetOutput $StratumDll database schema Legacy --path $sys
+    if ($withoutSchema -and (Get-Content $legacyJson -Raw).Contains('"schema": "legacy"') -and (Get-Content $thingConfig -Raw).Contains('SetDefaultSchema("legacy")') `
+        -and $schemaOut.Contains('MoveToSchema') -and $schemaAgain.Contains('ya tiene sus tablas en el esquema legacy')) {
+        Pass 'database schema: a service from before 0.52 moves its tables to its schema (with a migration)'
+    } else { Fail "database schema: $schemaOut" }
+    Invoke-Dotnet $StratumDll workspace remove $legacy --path $sys
     # Modular monolith (stratum monolith): every service runs inside the gateway's process; events in the process.
     Invoke-Dotnet $StratumDll monolith on --path $sys
     $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
@@ -864,18 +891,53 @@ namespace Catalog.Infrastructure.Migrations
         'AppHost: no service projects'     = -not $hostCode.Contains('AddProject<Projects.Orders_Api>')
         'AppHost: no Kafka'                = -not $hostCode.Contains('AddKafka')
         'AppHost: no Service Bus'          = -not $hostCode.Contains('AddAzureServiceBus')
-        'AppHost: databases to the gateway' = $hostCode.Contains('.WithReference(ordersDb)')
+        'AppHost: shared postgres database' = $hostCode.Contains('var systemDb = postgres.AddDatabase("shop-db");')
+        'AppHost: shared sqlserver database' = $hostCode.Contains('sqlserver.AddDatabase("shop-sqlserver-db")')
+        'AppHost: databases to the gateway' = $hostCode.Contains('.WithReference(systemDb)') -and $hostCode.Contains('.WithReference(systemSqlServerDb)')
+        'modules: orders in shop-db'        = $modules -match 'new\("orders", \(\) => typeof\(global::Orders\.Api\.ServiceOptions\)\.Assembly, \d+, "shop-db"\)'
+        'modules: billing in shop-sqlserver-db' = $modules -match 'new\("billing", \(\) => typeof\(global::Billing\.Api\.ServiceOptions\)\.Assembly, \d+, "shop-sqlserver-db"\)'
         'AppHost: Orders is the gateway'   = $hostCode.Contains('Orders = systemGateway,')
         'services: UseBroker'              = (Get-Content (Join-Path $sys 'orders\src\Orders.Api\StratumWiring.g.cs') -Raw).Contains('UseBroker(builder.Configuration, broker => broker')
         'aspire idempotent'                = -not ($again -match '(?m)^  [+~]')
     }
     $monoFailed = @($monoChecks.Keys | Where-Object { -not $monoChecks[$_] })
-    if ($monoFailed.Count -eq 0) { Pass 'monolith: the services as modules of the gateway (no projects, no Kafka/Service Bus in the AppHost); idempotent' }
+    if ($monoFailed.Count -eq 0) { Pass 'monolith: the services as modules of the gateway, one database per server with a schema per module (no Kafka/Service Bus); idempotent' }
     else { Fail "monolith on ($($monoFailed -join '; '))" }
     $null = Get-DotnetOutput $StratumDll gateway off --path $sys
     $gatewayKept = $LASTEXITCODE -ne 0
     if ($gatewayKept -and (Get-DotnetOutput $StratumDll monolith --path $sys).Contains('Monolito modular')) { Pass "monolith: the gateway can't go while it holds the services" } else { Fail 'monolith gateway' }
-    Invoke-Dotnet $StratumDll monolith off --path $sys
+    # One module out of the monolith (stratum monolith extract): a microservice next to it, the broker back for every module.
+    $appHostProject = Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj'
+    $extractPlan = Get-DotnetOutput $StratumDll monolith extract Orders --move-data --path $sys
+    if (-not ($extractPlan.Contains('Orders: esquema orders, shop-db') -and $extractPlan.Contains('Repite con --yes') -and -not (Get-Content $appHostProject -Raw).Contains('StratumExtracted'))) {
+        Fail "monolith extract --move-data plan: $extractPlan"
+    }
+    Invoke-Dotnet $StratumDll monolith extract Orders --path $sys
+    $modulesCode = Get-Content (Join-Path $gw 'GatewayModules.g.cs') -Raw
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    $again = Get-DotnetOutput $StratumDll aspire --path $sys --name Shop
+    if ((Get-Content $appHostProject -Raw).Contains('<StratumExtracted>orders</StratumExtracted>') -and -not $modulesCode.Contains('new("orders", ') `
+        -and $modulesCode.Contains('new("mailer", ') -and $modulesCode.Contains('InProcessEvents = false;') `
+        -and -not (Get-Content (Join-Path $gw 'StratumModules.g.targets') -Raw).Contains('Orders.Api.csproj') `
+        -and $hostCode.Contains('AddProject<Projects.Orders_Api>("orders")') -and $hostCode.Contains('postgres.AddDatabase("orders-db")') `
+        -and $hostCode.Contains('AddKafka') -and $hostCode.Contains('.WithReference(orders)') `
+        -and (Get-DotnetOutput $StratumDll monolith --path $sys).Contains('Fuera, como microservicios: orders') -and -not ($again -match '(?m)^  [+~]')) {
+        Pass 'monolith extract: one service out as a microservice (own project and database), the broker back for the modules; idempotent'
+    } else { Fail 'monolith extract' }
+    Invoke-Dotnet $StratumDll monolith include orders --path $sys
+    $modulesCode = Get-Content (Join-Path $gw 'GatewayModules.g.cs') -Raw
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if (-not (Get-Content $appHostProject -Raw).Contains('StratumExtracted') -and $modulesCode.Contains('new("orders", ') -and $modulesCode.Contains('InProcessEvents = true;') `
+        -and -not $hostCode.Contains('AddProject<Projects.Orders_Api>') -and -not $hostCode.Contains('AddKafka')) {
+        Pass 'monolith include: the service back in as a module (events in the process again)'
+    } else { Fail 'monolith include' }
+    $movePlan = Get-DotnetOutput $StratumDll monolith off --move-data --path $sys
+    if ($movePlan.Contains('Orders: esquema orders, shop-db') -and $movePlan.Contains('orders-db') -and $movePlan.Contains('Billing: SQL Server') -and $movePlan.Contains('Repite con --yes') `
+        -and (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw).Contains('<StratumMonolith>true</StratumMonolith>')) {
+        Pass 'monolith off --move-data: shows which schemas move where (nothing changes without --yes)'
+    } else { Fail "move-data plan: $movePlan" }
+    $offOut = Get-DotnetOutput $StratumDll monolith off --path $sys
+    if (-not ($offOut.Contains('no se han movido') -and $offOut.Contains('--move-data'))) { Fail "monolith off: no hint about the data: $offOut" }
     $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
     if ($hostCode.Contains('AddProject<Projects.Orders_Api>("orders")') -and $hostCode.Contains('AddKafka') -and -not (Test-Path (Join-Path $gw 'GatewayModules.g.cs')) `
         -and -not (Test-Path (Join-Path $gw 'StratumModules.g.targets')) -and -not (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw).Contains('StratumMonolith') `

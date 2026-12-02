@@ -107,7 +107,7 @@ public static class ServicePlanner
 
         var updated = current with
         {
-            Persistence = new PersistenceSettings { Provider = provider },
+            Persistence = current.Persistence is { } persistence ? persistence with { Provider = provider } : PersistenceSettings.For(provider, current.Service.Name),
             Entities = [.. current.Entities, .. entities],
         };
 

@@ -237,6 +237,12 @@ public sealed class ServiceDraft
 
     public bool ProviderLocked { get; init; }
 
+    /// <summary>Schema of its tables (null: the provider's default, services before 0.52).</summary>
+    public string? Schema { get; set; }
+
+    /// <summary>The schema it had when opened (null: none).</summary>
+    public string? OriginalSchema { get; init; }
+
     public string StratumVersion { get; init; } = Stratum.Core.StratumInfo.Version;
 
     public List<EntityDraft> Entities { get; } = [];
@@ -322,6 +328,8 @@ public sealed class ServiceDraft
             Features = definition.Features,
             Provider = definition.Persistence?.Provider ?? PersistenceSettings.Postgres,
             ProviderLocked = definition.Persistence is not null,
+            Schema = definition.Persistence?.Schema,
+            OriginalSchema = definition.Persistence?.Schema,
             Broker = definition.Messaging?.Broker,
             StratumVersion = definition.StratumVersion,
         };

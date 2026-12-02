@@ -10,6 +10,31 @@ namespace Stratum.Core.Generation;
 public sealed record GatewayRoute(string Route, AspireService Service);
 
 /// <summary>
+/// The modular monolith of a system ("stratum monolith"): every service runs inside the gateway as a module, except the
+/// ones taken out ("stratum monolith extract"), which run as microservices next to it.
+/// </summary>
+public sealed record MonolithLayout(IReadOnlySet<string> Extracted)
+{
+    public static MonolithLayout All { get; } = new(new HashSet<string>(StringComparer.Ordinal));
+
+    /// <summary>Runs inside the gateway's process.</summary>
+    public bool IsModule(AspireService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        return !Extracted.Contains(service.ResourceName);
+    }
+
+    public IReadOnlyList<AspireService> Modules(IReadOnlyList<AspireService> services) => [.. services.Where(IsModule)];
+
+    /// <summary>
+    /// The events stay inside the process unless a service outside takes part (publishes or listens): then every module
+    /// uses the system's broker too (Kafka / Service Bus), so they reach it.
+    /// </summary>
+    public bool InProcessEvents(IReadOnlyList<AspireService> services) =>
+        !services.Any(s => !IsModule(s) && s.Definition.Messaging is not null);
+}
+
+/// <summary>
 /// The system's gateway ("stratum gateway"): a YARP project next to the AppHost, the only door for the frontend.
 /// <list type="bullet">
 /// <item>Its mode is the &lt;StratumGateway&gt; property of the AppHost: proxy (the frontend sends its own token) or bff
@@ -57,6 +82,18 @@ public static partial class GatewayGenerator
     [GeneratedRegex("<StratumMonolith>(?<m>[^<]*)</StratumMonolith>")]
     private static partial Regex MonolithProperty();
 
+    [GeneratedRegex("<StratumExtracted>(?<m>[^<]*)</StratumExtracted>")]
+    private static partial Regex ExtractedProperty();
+
+    /// <summary>The services taken out of the monolith (the AppHost's &lt;StratumExtracted&gt;orders;billing&lt;/StratumExtracted&gt;).</summary>
+    public static IReadOnlySet<string> Extracted(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && ExtractedProperty().Match(File.ReadAllText(csproj)) is { Success: true } match
+            ? match.Groups["m"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+    }
+
     /// <summary>The system runs as a modular monolith (the AppHost's &lt;StratumMonolith&gt;true&lt;/StratumMonolith&gt;).</summary>
     public static bool Monolith(string root, string appHostName)
     {
@@ -64,6 +101,22 @@ public static partial class GatewayGenerator
         return File.Exists(csproj) && MonolithProperty().Match(File.ReadAllText(csproj)) is { Success: true } match
                && match.Groups["m"].Value.Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// The database a module uses in the modular monolith: the system's shared one for a service with its own schema
+    /// (one per server: postgres, sqlserver), or its own for a service without (before 0.52); null without a database.
+    /// </summary>
+    public static string? ModuleDatabase(string appHostName, AspireService service)
+    {
+        ArgumentNullException.ThrowIfNull(service);
+        return service.Definition.Persistence is not { } persistence ? null
+            : persistence.Schema is null ? $"{service.ResourceName}-db"
+            : SharedDatabase(appHostName, persistence.Provider);
+    }
+
+    /// <summary>"shop-db" (PostgreSQL) or "shop-sqlserver-db": the database the monolith's modules share.</summary>
+    public static string SharedDatabase(string appHostName, string provider) =>
+        $"{ServiceName.ToKebab(appHostName)}{(provider == PersistenceSettings.SqlServer ? "-sqlserver" : string.Empty)}-db";
 
     /// <summary>The services the gateway reaches: all but the workers (no public API: nothing to route to them).</summary>
     public static IEnumerable<AspireService> Behind(IEnumerable<AspireService> services) => services.Where(s => !s.Definition.IsWorker);
@@ -96,8 +149,10 @@ public static partial class GatewayGenerator
 
     /// <summary>Creates or updates the gateway project; returns the notes for the user (routes left out).</summary>
     internal static IReadOnlyList<string> Generate(
-        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, bool monolith = false)
+        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, MonolithLayout? layout = null)
     {
+        var monolith = layout is not null;
+        var modules = layout?.Modules(services) ?? [];
         if (!Modes.Contains(mode))
         {
             throw new StratumException($"No conozco el modo de gateway '{mode}'. Modos: {Proxy} (el frontend manda su token) o {Bff} (el gateway guarda la sesión).");
@@ -122,9 +177,10 @@ public static partial class GatewayGenerator
             ["GatewayServices"] = string.Join("\n", Behind(services).OrderBy(s => s.ResourceName, StringComparer.Ordinal)
                 .Select(s => $"        [\"{s.ResourceName}\"] = \"https+http://{s.ResourceName}\",")),
             ["GatewayEntityRoutes"] = string.Join("\n", routes.Select(r => $"        (\"{r.Route}\", \"{r.Service.ResourceName}\"),")),
-            ["GatewayModules"] = string.Join("\n", services.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s =>
+            ["GatewayInProcessEvents"] = layout?.InProcessEvents(services) != false ? "true" : "false",
+            ["GatewayModules"] = string.Join("\n", modules.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s =>
                 $"        new(\"{s.ResourceName}\", () => typeof(global::{s.Name}.Api.ServiceOptions).Assembly, " +
-                $"{ServiceName.DevPort(s.Name).ToString(CultureInfo.InvariantCulture)}, {(s.Definition.Persistence is null ? "null" : $"\"{s.ResourceName}-db\"")}),")),
+                $"{ServiceName.DevPort(s.Name).ToString(CultureInfo.InvariantCulture)}, {(ModuleDatabase(appHostName, s) is { } database ? $"\"{database}\"" : "null")}),")),
         };
 
         string Render(TemplateFile file, string forMode) =>
@@ -172,14 +228,14 @@ public static partial class GatewayGenerator
             }
         }
 
-        Modules(root, appHostName, services, monolith, created, updated);
+        Modules(root, appHostName, modules, monolith, created, updated);
         if (!monolith)
         {
             return conflicts;
         }
 
         // A service generated before 0.51 picks its broker without asking: as a module it would look for Kafka.
-        var outdated = services
+        var outdated = modules
             .Where(s => s.Definition.Messaging is not null)
             .Where(s => File.Exists(Path.Combine(root, s.RelativeDirectory, "src", $"{s.Name}.Api", "StratumWiring.g.cs"))
                         && !File.ReadAllText(Path.Combine(root, s.RelativeDirectory, "src", $"{s.Name}.Api", "StratumWiring.g.cs")).Contains("UseBroker(", StringComparison.Ordinal))
@@ -292,18 +348,43 @@ public static partial class GatewayGenerator
     }
 
     /// <summary>The gateway's lines in StratumServices.g.cs: it reaches every service, and it's the system's public address.</summary>
-    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string variable, Func<AspireService, string> serviceVariable, bool monolith = false)
+    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string variable, Func<AspireService, string> serviceVariable, MonolithLayout? layout = null,
+        Func<AspireService, string?>? databaseVariable = null)
     {
         var sb = new StringBuilder();
-        if (monolith)
+        if (layout is not null)
         {
             sb.Append("        // Modular monolith (\"stratum monolith\"): the gateway runs every service inside its process, as modules.\n")
-              .Append("        // Each module gets its database (ConnectionStrings:<name>-db) and its events go between them in the process.\n")
+              .Append("        // The services with their own schema share one database; their events go between them in the process.\n")
               .Append($"        var {variable} = builder.AddProject<Projects.{ProjectName(appHostName).Replace('.', '_')}>(\"{ResourceName(appHostName, services)}\")\n");
-            foreach (var service in services.Where(s => s.Definition.Persistence is not null))
+            var databases = layout.Modules(services).Where(s => s.Definition.Persistence is not null)
+                .Select(s => databaseVariable?.Invoke(s) ?? $"{serviceVariable(s)}Db")
+                .Distinct(StringComparer.Ordinal);
+            foreach (var database in databases)
             {
-                sb.Append($"            .WithReference({serviceVariable(service)}Db)\n")
-                  .Append($"            .WaitFor({serviceVariable(service)}Db)\n");
+                sb.Append($"            .WithReference({database})\n")
+                  .Append($"            .WaitFor({database})\n");
+            }
+
+            // The services taken out: the gateway's routes reach them, and so do the modules (their replicas' initial load).
+            foreach (var outside in services.Where(s => !layout.IsModule(s)))
+            {
+                sb.Append($"            .WithReference({serviceVariable(outside)})\n");
+            }
+
+            // A service outside takes part in the events: the modules use the system's broker too.
+            if (!layout.InProcessEvents(services))
+            {
+                var modules = layout.Modules(services);
+                if (modules.Any(s => s.Definition.Messaging?.Broker == MessagingSettings.Kafka))
+                {
+                    sb.Append("            .WithReference(kafka)\n            .WaitFor(kafka)\n");
+                }
+
+                if (modules.Any(s => s.Definition.Messaging?.Broker == MessagingSettings.AzureServiceBus))
+                {
+                    sb.Append("            .WithReference(serviceBus)\n            .WaitFor(serviceBus)\n");
+                }
             }
 
             sb.Append("            .WithEnvironment(\"Database__MigrateOnStartup\", \"true\")\n")

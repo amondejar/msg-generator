@@ -27,6 +27,33 @@ else
 
         @if (!draft.IsNew && draft.ProviderLocked)
         {
+            <section class="stack" aria-labelledby="h-schema">
+                <h2 class="section" id="h-schema">@L("Esquema", "Schema")</h2>
+                @if (draft.Schema is { } schema)
+                {
+                    <span class="hint">
+                        @L(@<text>Sus tablas están en el esquema <span class="mono">@schema</span>: en su propia base de datos como microservicio, y en la base de datos compartida del sistema en el monolito modular (<a href="run">Ejecutar</a>), junto a las de los demás módulos sin mezclarse.</text>,
+                           @<text>Its tables are in the <span class="mono">@schema</span> schema: in its own database as a microservice, and in the system's shared database in the modular monolith (<a href="run">Run</a>), next to the other modules' without mixing.</text>)
+                        @if (draft.OriginalSchema is null)
+                        {
+                            @L(@<text> <b>Al aplicar:</b> crea después una migración (p. ej. <span class="mono">MoveToSchema</span>): EF moverá cada tabla a <span class="mono">@schema</span> (RenameTable), sin perder datos.</text>,
+                               @<text> <b>After applying:</b> create a migration (e.g. <span class="mono">MoveToSchema</span>): EF moves every table to <span class="mono">@schema</span> (RenameTable), keeping the data.</text>)
+                            <button type="button" class="btn" style="margin-left: 6px" @onclick="() => { draft.Schema = null; State.Recompute(); }">@L("Deshacer", "Undo")</button>
+                        }
+                    </span>
+                }
+                else
+                {
+                    <span class="hint">
+                        @L(@<text>Sus tablas están en el esquema por defecto (<span class="mono">@(draft.Provider == PersistenceSettings.SqlServer ? "dbo" : "public")</span>): es un servicio anterior a la 0.52. Funciona igual, pero en el monolito modular necesita su propia base de datos. Con un esquema propio comparte la del sistema, como los demás.</text>,
+                           @<text>Its tables are in the default schema (<span class="mono">@(draft.Provider == PersistenceSettings.SqlServer ? "dbo" : "public")</span>): it's a service from before 0.52. It works the same, but in the modular monolith it needs its own database. With a schema of its own it shares the system's, like the others.</text>)
+                    </span>
+                    <div class="row">
+                        <button type="button" class="btn" @onclick="() => { draft.Schema = PersistenceSettings.DefaultSchema(draft.Name); State.Recompute(); }">@L($"Usar el esquema {PersistenceSettings.DefaultSchema(draft.Name)}", $"Use the {PersistenceSettings.DefaultSchema(draft.Name)} schema")</button>
+                    </div>
+                }
+            </section>
+
             <MigrationsPanel ServiceDirectory="@Path.Combine(State.Workspace, draft.Directory)" />
         }
         else

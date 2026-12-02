@@ -117,7 +117,7 @@ public static partial class IdentityGenerator
     /// <summary>The Keycloak lines of StratumServices.g.cs: the container, and its settings for the gateway and the services with Authentication.</summary>
     internal static string AppHostLines(
         string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable,
-        bool monolith = false)
+        Func<AspireService, bool>? isModule = null)
     {
         var sb = new StringBuilder();
         sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
@@ -136,7 +136,7 @@ public static partial class IdentityGenerator
 
         foreach (var service in services.Where(s => s.Definition.Features.Auth))
         {
-            if (monolith && gatewayVariable is not null)
+            if (isModule?.Invoke(service) == true && gatewayVariable is not null)
             {
                 // A module of the gateway: its settings under Modules:<name> (each module has its own audience).
                 var prefix = $"Modules__{service.ResourceName}__";

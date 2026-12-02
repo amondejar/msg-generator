@@ -811,6 +811,24 @@ grep -q '\["RequestHeader"\] = "X-Forwarded-Prefix"' "$GW/GatewayWiring.g.cs" \
   && grep -q 'app.UseForwardedHeaders();' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
   && grep -q 'ForwardedHeaders.XForwardedPrefix' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
   && pass "gateway: services learn its address and prefix (Scalar through the gateway calls the gateway)" || fail "gateway forwarded prefix"
+# A schema per service (0.52): its tables in it, in its own database or in the monolith's shared one.
+grep -q '"schema": "orders"' "$SYS/orders/stratum.json" && grep -q '"schema": "billing"' "$SYS/billing/stratum.json" \
+  && grep -q 'builder.Metadata.Model.SetDefaultSchema("orders");' "$SYS/orders/src/Orders.Api/Features/Orders/OrderConfiguration.g.cs" \
+  && grep -q 'builder.Metadata.Model.SetDefaultSchema("billing");' "$SYS/billing/src/Billing.Infrastructure/Persistence/Invoices/InvoiceConfiguration.g.cs" \
+  && grep -q 'SetDefaultSchema("orders")' "$SYS/orders/src/Orders.Api/Data/MessagingConfiguration.g.cs" \
+  && grep -q 'CreateTablesAsync' "$SYS/orders/src/Orders.Api/Data/DatabaseMigrator.cs" \
+  && pass "schema per service: its tables (entities, outbox, inbox) in the orders / billing schema" || fail "schema per service"
+"${MSG[@]}" new Legacy -o "$WORK/legacy-schema" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Thing --props "Name:string" --path "$WORK/legacy-schema" >/dev/null
+sed -i '/"schema": "legacy"/d; s/"provider": "postgres",/"provider": "postgres"/' "$WORK/legacy-schema/stratum.json"
+"${MSG[@]}" feature off ci --path "$WORK/legacy-schema" >/dev/null   # regenerates: its tables back in the default schema
+! grep -q 'SetDefaultSchema' "$WORK/legacy-schema/src/Legacy.Api/Features/Things/ThingConfiguration.g.cs" || fail "legacy service without schema"
+"${MSG[@]}" workspace add "$WORK/legacy-schema" --path "$SYS" >/dev/null
+SCHEMA_OUT="$("${MSG[@]}" database schema Legacy --path "$SYS" 2>&1)"
+grep -q '"schema": "legacy"' "$WORK/legacy-schema/stratum.json" && grep -q 'SetDefaultSchema("legacy")' "$WORK/legacy-schema/src/Legacy.Api/Features/Things/ThingConfiguration.g.cs" \
+  && [[ "$SCHEMA_OUT" == *"MoveToSchema"* ]] && "${MSG[@]}" database schema Legacy --path "$SYS" | grep -q "ya tiene sus tablas en el esquema legacy" \
+  && pass "database schema: a service from before 0.52 moves its tables to its schema (with a migration)" || fail "database schema: $SCHEMA_OUT"
+"${MSG[@]}" workspace remove "$WORK/legacy-schema" --path "$SYS" >/dev/null
 # Modular monolith (stratum monolith): every service runs inside the gateway's process; events in the process.
 "${MSG[@]}" monolith on --path "$SYS" >/dev/null
 HC="$SYS/Shop.AppHost/StratumServices.g.cs"
@@ -822,13 +840,37 @@ grep -q '<StratumMonolith>true</StratumMonolith>' "$SYS/Shop.AppHost/Shop.AppHos
   && grep -q 'Link="modules\\orders\\%(Filename)%(Extension)"' "$GW/StratumModules.g.targets" \
   && grep -q '<Import Project="StratumModules.g.targets"' "$GW/Shop.Gateway.csproj" \
   && ! grep -q 'AddProject<Projects.Orders_Api>' "$HC" && ! grep -q 'AddKafka' "$HC" && ! grep -q 'AddAzureServiceBus' "$HC" \
-  && grep -q '.WithReference(ordersDb)' "$HC" && grep -q 'Orders = systemGateway,' "$HC" \
+  && grep -q 'var systemDb = postgres.AddDatabase("shop-db");' "$HC" && grep -q 'sqlserver.AddDatabase("shop-sqlserver-db")' "$HC" \
+  && grep -q '.WithReference(systemDb)' "$HC" && grep -q '.WithReference(systemSqlServerDb)' "$HC" && grep -q 'Orders = systemGateway,' "$HC" \
+  && grep -q 'new("orders", () => typeof(global::Orders.Api.ServiceOptions).Assembly, [0-9]*, "shop-db"),' "$GW/GatewayModules.g.cs" \
+  && grep -q 'new("billing", () => typeof(global::Billing.Api.ServiceOptions).Assembly, [0-9]*, "shop-sqlserver-db"),' "$GW/GatewayModules.g.cs" \
   && grep -q 'UseBroker(builder.Configuration, broker => broker' "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" \
   && [[ -z "$("${MSG[@]}" aspire --path "$SYS" --name Shop | grep '^  [+~]')" ]] \
-  && pass "monolith: the services as modules of the gateway (no projects, no Kafka/Service Bus in the AppHost); idempotent" || fail "monolith on"
+  && pass "monolith: the services as modules of the gateway, one database per server with a schema per module (no Kafka/Service Bus); idempotent" || fail "monolith on"
 ! "${MSG[@]}" gateway off --path "$SYS" >/dev/null 2>&1 && "${MSG[@]}" monolith --path "$SYS" | grep -q 'Monolito modular' \
   && pass "monolith: the gateway can't go while it holds the services" || fail "monolith gateway"
-"${MSG[@]}" monolith off --path "$SYS" >/dev/null
+# One module out of the monolith (stratum monolith extract): a microservice next to it, the broker back for every module.
+EXTRACT_PLAN="$("${MSG[@]}" monolith extract Orders --move-data --path "$SYS" 2>&1)"
+[[ "$EXTRACT_PLAN" == *"Orders: esquema orders, shop-db → orders-db"* && "$EXTRACT_PLAN" == *"Repite con --yes"* ]] && ! grep -q 'StratumExtracted' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  || fail "monolith extract --move-data plan: $EXTRACT_PLAN"
+"${MSG[@]}" monolith extract Orders --path "$SYS" >/dev/null
+grep -q '<StratumExtracted>orders</StratumExtracted>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && ! grep -q 'new("orders", ' "$GW/GatewayModules.g.cs" \
+  && grep -q 'new("mailer", ' "$GW/GatewayModules.g.cs" && grep -q 'InProcessEvents = false;' "$GW/GatewayModules.g.cs" \
+  && ! grep -q 'Orders.Api.csproj' "$GW/StratumModules.g.targets" && grep -q 'AddProject<Projects.Orders_Api>("orders")' "$HC" \
+  && grep -q 'postgres.AddDatabase("orders-db")' "$HC" && grep -q 'AddKafka' "$HC" && grep -q '.WithReference(orders)' "$HC" \
+  && "${MSG[@]}" monolith --path "$SYS" | grep -q 'Fuera, como microservicios: orders' \
+  && [[ -z "$("${MSG[@]}" aspire --path "$SYS" --name Shop | grep '^  [+~]')" ]] \
+  && pass "monolith extract: one service out as a microservice (own project and database), the broker back for the modules; idempotent" || fail "monolith extract"
+"${MSG[@]}" monolith include orders --path "$SYS" >/dev/null
+! grep -q 'StratumExtracted' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && grep -q 'new("orders", ' "$GW/GatewayModules.g.cs" && grep -q 'InProcessEvents = true;' "$GW/GatewayModules.g.cs" \
+  && ! grep -q 'AddProject<Projects.Orders_Api>' "$HC" && ! grep -q 'AddKafka' "$HC" \
+  && pass "monolith include: the service back in as a module (events in the process again)" || fail "monolith include"
+MOVE_PLAN="$("${MSG[@]}" monolith off --move-data --path "$SYS" 2>&1)"
+[[ "$MOVE_PLAN" == *"Orders: esquema orders, shop-db → orders-db"* && "$MOVE_PLAN" == *"Billing: SQL Server"* && "$MOVE_PLAN" == *"Repite con --yes"* ]] \
+  && grep -q '<StratumMonolith>true</StratumMonolith>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && pass "monolith off --move-data: shows which schemas move where (nothing changes without --yes)" || fail "move-data plan: $MOVE_PLAN"
+OFF_OUT="$("${MSG[@]}" monolith off --path "$SYS" 2>&1)"
+[[ "$OFF_OUT" == *"no se han movido"*"--move-data"* ]] || fail "monolith off: no hint about the data: $OFF_OUT"
 grep -q 'AddProject<Projects.Orders_Api>("orders")' "$HC" && grep -q 'AddKafka' "$HC" && [[ ! -f "$GW/GatewayModules.g.cs" && ! -f "$GW/StratumModules.g.targets" ]] \
   && ! grep -q 'StratumMonolith' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && ! grep -q 'AddModules' "$GW/GatewayWiring.g.cs" \
   && pass "monolith off: back to microservices (one project per service, Kafka back)" || fail "monolith off"

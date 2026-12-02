@@ -88,9 +88,9 @@ internal static partial class Cli
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
-          stratum monolith [status] | on | off  [--path <sistema>]
+          stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
-          stratum database [list] | drop <base> [--yes]  [--path <sistema>]
+          stratum database [list] | drop <base> [--yes] | schema <Servicio>  [--path <sistema>]
                                                  Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
           stratum identity [status] | keycloak | none  [--path <sistema>]
                                                  Proveedor de identidad local (Keycloak) para el BFF y los servicios, en aspire run
@@ -907,14 +907,18 @@ internal static partial class Cli
 
     private static int Monolith(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum monolith [status] | on | off  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <carpeta del sistema>]";
         var root = ".";
+        var moveData = false;
+        var yes = false;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--path": root = Value(args, ref i, args[i]); break;
+                case "--move-data": moveData = true; break;
+                case "--yes": yes = true; break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -932,7 +936,8 @@ internal static partial class Cli
         }
 
         var action = positional.Count == 0 ? "status" : positional[0];
-        if (positional.Count > 1 || action is not ("status" or "on" or "off"))
+        var single = action is "extract" or "include";
+        if (positional.Count > (single ? 2 : 1) || (single && positional.Count != 2) || action is not ("status" or "on" or "off" or "extract" or "include"))
         {
             throw new StratumException(usage);
         }
@@ -942,13 +947,104 @@ internal static partial class Cli
         if (action == "status")
         {
             output.WriteLine(GatewayGenerator.Monolith(root, name)
-                ? MonolithText(name, services)
+                ? MonolithText(name, services, GatewayGenerator.Extracted(root, name))
                 : "El sistema se ejecuta como microservicios (un proceso por servicio). Para ejecutarlo como un solo proceso: stratum monolith on");
             return 0;
         }
 
-        var result = AspireGenerator.Generate(root, name, services, monolith: action == "on");
-        output.WriteLine(result.Monolith
+        if (moveData && action == "status")
+        {
+            throw new StratumException(usage);
+        }
+
+        var appHost = Directory.GetDirectories(root, "*.AppHost").Select(Path.GetFileName).FirstOrDefault();
+        // extract / include: one service out of the monolith (a microservice next to it) or back in.
+        AspireService? target = null;
+        var extracted = GatewayGenerator.Extracted(root, name).ToHashSet(StringComparer.Ordinal);
+        if (single)
+        {
+            if (!GatewayGenerator.Monolith(root, name))
+            {
+                throw new StratumException("El sistema no es un monolito modular: sus servicios ya son microservicios. Para pasarlo: stratum monolith on");
+            }
+
+            target = services.FirstOrDefault(s => s.Name.Equals(positional[1], StringComparison.OrdinalIgnoreCase) || s.ResourceName == positional[1].ToLowerInvariant())
+                ?? throw new StratumException($"No hay ningún servicio '{positional[1]}' en el sistema: {string.Join(", ", services.Select(s => s.Name))}.");
+            if ((action == "extract") == extracted.Contains(target.ResourceName))
+            {
+                output.WriteLine(action == "extract" ? $"{target.Name} ya está fuera del monolito." : $"{target.Name} ya está dentro del monolito.");
+                return 0;
+            }
+
+            if (action == "extract")
+            {
+                extracted.Add(target.ResourceName);
+            }
+            else
+            {
+                extracted.Remove(target.ResourceName);
+            }
+        }
+
+        // Going into the monolith ("on", "include"): the data goes to the shared database; going out, to its own.
+        var transfer = SchemaTransfer.Plan(root, name, target is null ? services : [target], toMonolith: action is "on" or "include");
+        if (!single)
+        {
+            // The services already out of the monolith have their data in their own database: nothing to move.
+            transfer = transfer with { Moves = [.. transfer.Moves.Where(m => !extracted.Contains(services.First(s => s.Name == m.Service).ResourceName))] };
+        }
+
+        if (moveData)
+        {
+            if (!yes)
+            {
+                output.WriteLine(transfer.Moves.Count == 0
+                    ? "No hay datos que mover (ningún servicio con esquema propio en PostgreSQL)."
+                    : $"Con --yes, antes de {action switch { "on" => "pasar a monolito", "off" => "volver a microservicios", "extract" => $"sacar {target!.Name} del monolito", _ => $"meter {target!.Name} en el monolito" }} se moverán estos datos (con el sistema parado):");
+                foreach (var move in transfer.Moves)
+                {
+                    output.WriteLine($"  · {move.Service}: esquema {move.Schema}, {move.From} → {move.To}" +
+                                     $"{(move.Migrations.Count > 0 ? $" (y el historial de sus {move.Migrations.Count} migración(es))" : string.Empty)}");
+                }
+
+                foreach (var skipped in transfer.Skipped)
+                {
+                    output.WriteLine($"  – {skipped}");
+                }
+
+                if (transfer.Moves.Count > 0)
+                {
+                    output.WriteLine("Lo que el destino tuviera en ese esquema se sustituye; en el origen se borra después de copiarlo. Repite con --yes para hacerlo.");
+                }
+
+                return 0;
+            }
+
+            foreach (var move in transfer.Moves)
+            {
+                var (ok, message) = SchemaTransfer.Move(appHost, move);
+                output.WriteLine((ok ? "✔ " : "✘ ") + message);
+                if (!ok)
+                {
+                    output.WriteLine("No se ha cambiado el modo del sistema. Corrige el problema (¿el contenedor de PostgreSQL existe? ¿el sistema está parado?) y repite.");
+                    return 1;
+                }
+            }
+
+            foreach (var skipped in transfer.Skipped)
+            {
+                output.WriteLine($"– {skipped}");
+            }
+        }
+
+        var result = single
+            ? AspireGenerator.Generate(root, name, services, extracted: extracted)
+            : AspireGenerator.Generate(root, name, services, monolith: action == "on");
+        output.WriteLine(single
+            ? (action == "extract"
+                ? $"✔ {target!.Name} sale del monolito: es un microservicio junto a {GatewayGenerator.ProjectName(name)}, con su propia base de datos ({target.ResourceName}-db)."
+                : $"✔ {target!.Name} vuelve al monolito: un módulo más de {GatewayGenerator.ProjectName(name)}.")
+            : result.Monolith
             ? $"✔ {result.AppHostName}: monolito modular (los servicios corren dentro de {GatewayGenerator.ProjectName(name)})"
             : $"✔ {result.AppHostName}: microservicios (un proceso por servicio; el gateway {(result.Gateway is null ? "no está" : "sigue delante")})");
         foreach (var file in result.Created)
@@ -968,19 +1064,36 @@ internal static partial class Cli
 
         output.WriteLine();
         output.WriteLine(result.Monolith
-            ? MonolithText(name, services)
+            ? MonolithText(name, services, result.Extracted)
             : "Cada servicio vuelve a ser un proyecto en el AppHost, con su broker (Kafka / Service Bus) si lo usa.");
+        if (!moveData && transfer.Moves.Count > 0)
+        {
+            output.WriteLine($"Los datos de {string.Join(", ", transfer.Moves.Select(m => m.Service))} no se han movido: siguen en {string.Join(", ", transfer.Moves.Select(m => m.From).Distinct())}. " +
+                             $"Para llevarlos: stratum monolith {string.Join(' ', positional)} --move-data (te enseña qué hará; con --yes lo hace).");
+        }
+
         return 0;
     }
 
-    private static string MonolithText(string name, IReadOnlyList<AspireService> services) =>
-        $"Monolito modular: {GatewayGenerator.ProjectName(name)} ejecuta {services.Count} servicio(s) como módulos de un solo proceso " +
-        $"({string.Join(", ", services.Select(s => s.ResourceName))}).\n" +
+    private static string MonolithText(string name, IReadOnlyList<AspireService> services, IReadOnlySet<string> extracted)
+    {
+        var layout = new MonolithLayout(extracted);
+        var modules = layout.Modules(services);
+        var outside = services.Where(s => !layout.IsModule(s)).ToList();
+        return $"Monolito modular: {GatewayGenerator.ProjectName(name)} ejecuta {modules.Count} servicio(s) como módulos de un solo proceso " +
+        $"({string.Join(", ", modules.Select(s => s.ResourceName))}).\n" +
+        (outside.Count == 0 ? string.Empty
+            : $"  · Fuera, como microservicios: {string.Join(", ", outside.Select(s => s.ResourceName))} (con su propia base de datos; " +
+              $"{(layout.InProcessEvents(services) ? "los eventos siguen dentro del proceso" : "los eventos pasan por el broker del sistema, también entre módulos")}).\n") +
         "  · Cada módulo ejecuta su propio Program (tu código, sus migraciones) con su configuración, escuchando solo en 127.0.0.1.\n" +
-        "  · Los eventos van de un módulo a otro dentro del proceso (outbox e inbox de cada uno: no se pierden). Sin Kafka.\n" +
-        "  · Cada módulo con su base de datos en el mismo servidor; el gateway es la única dirección pública.\n" +
+        (layout.InProcessEvents(services)
+            ? "  · Los eventos van de un módulo a otro dentro del proceso (outbox e inbox de cada uno: no se pierden). Sin Kafka.\n"
+            : "  · Los eventos pasan por el broker del sistema (outbox e inbox de cada uno), para llegar también a los de fuera.\n") +
+        "  · Los módulos con esquema propio comparten una base de datos, cada uno en su esquema; el gateway es la única dirección pública.\n" +
         "  · Ajustes de un módulo: Modules:<nombre>:<clave> (p. ej. Modules__orders__Auth__Audience).\n" +
-        "  · aspire run arranca el gateway con todo dentro. Para volver a microservicios: stratum monolith off";
+        "  · Sacar un módulo a su propio microservicio: stratum monolith extract <Servicio> (--move-data: con sus datos); volver: include.\n" +
+        "  · aspire run arranca el gateway con todo dentro. Para volver a microservicios: stratum monolith off (--move-data: con sus datos)";
+    }
 
     private static int Identity(string[] args, TextWriter output)
     {
@@ -1049,7 +1162,7 @@ internal static partial class Cli
 
     private static int Database(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum database [list] | drop <base de datos> [--yes]  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum database [list] | drop <base de datos> [--yes] | schema <Servicio>  [--path <carpeta del sistema>]";
         var root = ".";
         var yes = false;
         var positional = new List<string>();
@@ -1080,6 +1193,33 @@ internal static partial class Cli
         var appHost = Directory.Exists(root) ? Path.GetFileName(Directory.GetDirectories(root, "*.AppHost").FirstOrDefault()) : null;
         switch (action)
         {
+            case "schema" when positional.Count == 2:
+            {
+                var service = services.FirstOrDefault(s => s.Name.Equals(positional[1], StringComparison.OrdinalIgnoreCase) || s.ResourceName == positional[1])
+                    ?? throw new StratumException($"No hay ningún servicio '{positional[1]}' en el sistema: {string.Join(", ", services.Select(s => s.Name))}.");
+                var directory = Path.Combine(root, service.RelativeDirectory);
+                var current = ServicePlanner.Load(directory);
+                if (current.Persistence is not { } persistence)
+                {
+                    throw new StratumException($"{current.Service.Name} no tiene base de datos.");
+                }
+
+                if (persistence.Schema is { } existing)
+                {
+                    output.WriteLine($"{current.Service.Name} ya tiene sus tablas en el esquema {existing}.");
+                    return 0;
+                }
+
+                var schema = PersistenceSettings.DefaultSchema(current.Service.Name);
+                var plan = ServicePlanner.Plan(directory, current, current with { Persistence = persistence with { Schema = schema } }, new GenerationOptions { Team = TeamTemplates.Find(directory) });
+                plan.Apply();
+                PrintPlan(output, plan, dryRun: false);
+                output.WriteLine();
+                output.WriteLine($"Ahora crea una migración (en el Studio: Datos y migraciones; o dotnet ef migrations add MoveToSchema): EF moverá cada tabla de {current.Service.Name} al esquema {schema} (RenameTable), sin perder datos.");
+                output.WriteLine("En el monolito modular (stratum monolith), con su esquema comparte la base de datos del sistema: regenera el AppHost (stratum aspire).");
+                return 0;
+            }
+
             case "list" when positional.Count <= 1:
             {
                 var inventory = ContainerDatabase.Inventory(appHost, services, startStopped: true);
@@ -1409,7 +1549,7 @@ internal static partial class Cli
             Entities = accepted,
             Enums = prepared.Enums.Count == 0 ? null : prepared.Enums,
             Types = prepared.Types.Count == 0 ? null : prepared.Types,
-            Persistence = new PersistenceSettings { Provider = ServicePlanner.ResolveProvider(db, null) },
+            Persistence = PersistenceSettings.For(ServicePlanner.ResolveProvider(db, null), serviceName),
             StratumVersion = StratumInfo.Version,
         };
         ModelRules.Validate(full);
