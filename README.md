@@ -399,6 +399,12 @@ Se hace con `docker exec` (psql o sqlcmd dentro del contenedor, con su propia co
 instalado. Un contenedor parado se arranca para la operación y se vuelve a parar. En el Studio: **Sistema → Bases de
 datos** (borrar pide escribir el nombre). Asistentes de IA: `databases`.
 
+**Ver los datos** (Studio, **Sistema → Bases de datos → Ver datos**): las tablas de la base de datos, con cuántas filas
+tienen aproximadamente (primero las del servicio, al final las de control: `__EFMigrationsHistory`,
+`__StratumReplicas`), y al elegir una, sus columnas con su tipo y sus primeras 100 filas (`NULL` se distingue del
+texto vacío). Solo lectura, también con `docker exec`. Útil para comprobar una réplica (`replica_products`) o lo que ha
+hecho una migración.
+
 ## `stratum add entity`
 
 Por cada entidad genera la entidad (Id UUID v7, `CreatedAt`, `UpdatedAt`), su `IEntityTypeConfiguration`, los DTOs con validación
@@ -1361,4 +1367,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 47. ✅ El sistema en GitHub (`stratum github`): publicar (un repositorio para todo el sistema o uno por servicio), estado con CI y pull requests, subir cambios con pull request, bajar cambios, clonar.
 48. ⏳ GitHub, fase 2: versiones por servicio con su release e imagen Docker en GitHub Packages; mantenimiento (`stratum upgrade` en todos con un pull request por servicio, Dependabot).
 49. ✅ Aviso de versiones nuevas de Stratum en nuget.org y actualización con un botón en el Studio (`stratum update`).
+50. ✅ Ver los datos de las bases de datos del sistema desde el Studio (Bases de datos → Ver datos: tablas y primeras filas, solo lectura).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

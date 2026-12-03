@@ -6,8 +6,8 @@
 <main class="content" style="flex-basis: 100%; gap: 16px">
     <div>
         <h1>@L("Bases de datos", "Databases")</h1>
-        <p class="lead">@L("Las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con el servicio que usa cada una. Las que no usa ningún servicio (por ejemplo, la de un servicio eliminado sin borrar su base de datos) se pueden eliminar aquí.",
-                             "The databases of the system's Postgres and SQL Server containers (Docker or Podman), with the service that uses each one. Those no service uses (say, the one of a service removed without deleting its database) can be deleted here.")</p>
+        <p class="lead">@L("Las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con el servicio que usa cada una. Con «Ver datos», sus tablas y las primeras filas de cada una (solo lectura). Las que no usa ningún servicio (por ejemplo, la de un servicio eliminado sin borrar su base de datos) se pueden eliminar aquí.",
+                             "The databases of the system's Postgres and SQL Server containers (Docker or Podman), with the service that uses each one. With \"View data\", their tables and the first rows of each (read only). Those no service uses (say, the one of a service removed without deleting its database) can be deleted here.")</p>
     </div>
 
     <div class="row" style="gap: 10px; align-items: center">
@@ -46,7 +46,10 @@
                 @foreach (var database in found.Databases)
                 {
                     <div class="tr" style="grid-template-columns: 1.4fr .6fr 1fr 1.6fr; align-items: center">
-                        <span class="mono">@database.Name</span>
+                        <span class="row" style="gap: 8px; align-items: center">
+                            <span class="mono">@database.Name</span>
+                            <button type="button" class="btn" disabled="@browsingBusy" @onclick="() => BrowseAsync(database)">@(browsing?.Name == database.Name ? L("Cerrar datos", "Close data") : L("Ver datos", "View data"))</button>
+                        </span>
                         <span>@Size(database.SizeBytes)</span>
                         <span class="mono hint">@database.Provider · @database.Container.Name</span>
                         @if (database.Orphan)
@@ -64,6 +67,86 @@
                             <span>@database.Service</span>
                         }
                     </div>
+                    @if (browsing?.Name == database.Name)
+                    {
+                        <div class="card stack" style="gap: 8px">
+                            @if (tables is null)
+                            {
+                                <span class="hint">@L("Leyendo sus tablas…", "Reading its tables…")</span>
+                            }
+                            else if (tables.Count == 0)
+                            {
+                                <span class="hint">@(browseProblem ?? L("No tiene tablas todavía: se crean con sus migraciones al ejecutar el sistema.", "It has no tables yet: its migrations create them when the system runs."))</span>
+                            }
+                            else
+                            {
+                                <div class="row" style="gap: 6px; flex-wrap: wrap">
+                                    @foreach (var table in tables)
+                                    {
+                                        <button type="button" class="btn @(preview?.Table == table ? "btn-primary" : string.Empty)" disabled="@browsingBusy" @onclick="() => PreviewAsync(database, table)">
+                                            <span class="mono">@table.Label</span> <span class="hint">@(table.Rows is { } rows ? $"≈{rows}" : string.Empty)</span>
+                                        </button>
+                                    }
+                                </div>
+                            }
+                            @if (browsingBusy && tables is not null)
+                            {
+                                <span class="hint">@L("Leyendo…", "Reading…")</span>
+                            }
+                            @if (preview is { } p)
+                            {
+                                @if (p.Problem is { } problem)
+                                {
+                                    <div class="msg err" role="alert">@problem</div>
+                                }
+                                else
+                                {
+                                    <span class="hint">
+                                        <span class="mono">@p.Table.Label</span> ·
+                                        @(p.Total is { } total && total > p.Rows.Count
+                                            ? L($"las primeras {p.Rows.Count} de {total} filas", $"the first {p.Rows.Count} of {total} rows")
+                                            : L($"{p.Rows.Count} fila(s)", $"{p.Rows.Count} row(s)")) ·
+                                        @L("solo lectura", "read only")
+                                        <button type="button" class="btn" style="margin-left: 8px" disabled="@browsingBusy" @onclick="() => PreviewAsync(database, p.Table)">@L("Volver a leer", "Read again")</button>
+                                    </span>
+                                    <div style="overflow: auto; max-height: 520px; border: 1px solid var(--border); border-radius: 8px">
+                                        <table class="mono" style="border-collapse: collapse; font-size: 12px; width: max-content; min-width: 100%">
+                                            <thead>
+                                                <tr>
+                                                    @foreach (var column in p.Columns)
+                                                    {
+                                                        <th style="position: sticky; top: 0; background: var(--panel, var(--bg)); text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border)">
+                                                            @column.Name<br /><span class="hint" style="font-weight: normal">@column.Type</span>
+                                                        </th>
+                                                    }
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var row in p.Rows)
+                                                {
+                                                    <tr>
+                                                        @foreach (var cell in row)
+                                                        {
+                                                            <td style="padding: 4px 10px; border-bottom: 1px solid var(--border); vertical-align: top; white-space: pre-wrap; max-width: 360px" title="@cell">
+                                                                @if (cell is null)
+                                                                {
+                                                                    <span class="hint">NULL</span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    @(cell.Length > 200 ? cell[..200] + "…" : cell)
+                                                                }
+                                                            </td>
+                                                        }
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    }
                     @if (confirming == database.Name)
                     {
                         <div class="card stack" style="gap: 8px; border-color: var(--err)">
@@ -131,6 +214,41 @@
         inventory = await Task.Run(() => ContainerDatabase.Inventory(appHost, services, startStopped: false));
         loading = false;
         StateHasChanged();
+    }
+
+    private ServerDatabase? browsing;
+    private IReadOnlyList<DatabaseTable>? tables;
+    private string? browseProblem;
+    private TablePreview? preview;
+    private bool browsingBusy;
+
+    private async Task BrowseAsync(ServerDatabase database)
+    {
+        preview = null;
+        tables = null;
+        browseProblem = null;
+        if (browsing?.Name == database.Name)
+        {
+            browsing = null;
+            return;
+        }
+
+        browsing = database;
+        browsingBusy = true;
+        StateHasChanged();
+        (tables, browseProblem) = await Task.Run(() => DatabaseBrowser.Tables(database));
+        browsingBusy = false;
+
+        // The service's own tables first (its replicas, its entities), the bookkeeping ones last.
+        tables = [.. tables.OrderBy(t => t.Name.StartsWith("__", StringComparison.Ordinal)).ThenBy(t => t.Label, StringComparer.Ordinal)];
+    }
+
+    private async Task PreviewAsync(ServerDatabase database, DatabaseTable table)
+    {
+        browsingBusy = true;
+        StateHasChanged();
+        preview = await Task.Run(() => DatabaseBrowser.Preview(database, table));
+        browsingBusy = false;
     }
 
     private static string Size(long? bytes) => bytes is { } b ? $"{b / 1024d / 1024d:0.0} MB" : "—";

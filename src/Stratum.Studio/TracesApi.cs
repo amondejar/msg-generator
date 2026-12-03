@@ -93,8 +93,10 @@ internal static class TracesApi
             return result is null ? new(false, $"HTTP {(int)response.StatusCode}", null)
                 : result.Problem is { } problem ? new(false, problem, null)
                 : new(true, I18n.L(
-                    $"{result.Read} leídos de {publisher}: {result.Written} escritos, {result.Removed} quitados (ya no estaban).",
-                    $"{result.Read} read from {publisher}: {result.Written} written, {result.Removed} removed (no longer there)."), null);
+                    $"{result.Read} leídos de {publisher}: {result.Written} copiados, {result.Read - result.Written} ya estaban al día (los trajeron sus eventos)" +
+                    (result.Removed > 0 ? $", {result.Removed} quitados (ya no estaban)." : "."),
+                    $"{result.Read} read from {publisher}: {result.Written} copied, {result.Read - result.Written} already up to date (their events brought them)" +
+                    (result.Removed > 0 ? $", {result.Removed} removed (no longer there)." : ".")), null);
         }
         catch (Exception e) when (e is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {

@@ -473,6 +473,13 @@ public static class ContainerDatabase
 
     internal static (int ExitCode, string Output) Run(string file, IReadOnlyList<string> arguments, TimeSpan? timeout = null)
     {
+        var (code, output, error) = RunSeparate(file, arguments, timeout);
+        return (code, output + error);
+    }
+
+    /// <summary>Like <see cref="Run"/>, with the output apart from the errors (to parse it: psql notices go to stderr).</summary>
+    internal static (int ExitCode, string Output, string Error) RunSeparate(string file, IReadOnlyList<string> arguments, TimeSpan? timeout = null)
+    {
         try
         {
             var info = new ProcessStartInfo(file)
@@ -481,6 +488,8 @@ public static class ContainerDatabase
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8,   // what docker relays from the container (not the console's code page)
+                StandardErrorEncoding = System.Text.Encoding.UTF8,
             };
             foreach (var argument in arguments)
             {
@@ -493,14 +502,14 @@ public static class ContainerDatabase
             if (!process.WaitForExit(timeout ?? CommandTimeout))
             {
                 process.Kill(entireProcessTree: true);
-                return (-1, "tiempo agotado");
+                return (-1, string.Empty, "tiempo agotado");
             }
 
-            return (process.ExitCode, stdout.Result + stderr.Result);
+            return (process.ExitCode, stdout.Result, stderr.Result);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
-            return (-1, ex.Message);
+            return (-1, string.Empty, ex.Message);
         }
     }
 
