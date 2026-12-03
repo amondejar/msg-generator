@@ -40,6 +40,12 @@ public sealed class MigrationStatus
     /// <summary>What the last undo did besides removing the files (reverted in the database, no database to ask...).</summary>
     public string? UndoNote { get; internal set; }
 
+    /// <summary>
+    /// The migration just undone: the entities still have its changes, so the service won't start (EF refuses a model
+    /// ahead of its migrations) until a new migration covers them or they're undone in the entities.
+    /// </summary>
+    public string? ModelAhead { get; internal set; }
+
     /// <summary>The database couldn't be asked: the panel offers to undo without asking it.</summary>
     public bool CanUndoOffline { get; internal set; }
 
@@ -133,6 +139,11 @@ public sealed class MigrationAssistant(ProcessRunner runner)
             : output.Contains("Changes have been made", StringComparison.OrdinalIgnoreCase) ? (ModelCheck.Pending, null)
             : exitCode == 0 ? (ModelCheck.UpToDate, null)
             : (ModelCheck.Failed, await ExplainBuildFailureAsync(serviceDirectory, definition, output).ConfigureAwait(false) ?? Tail(output));
+        if (status.Check == ModelCheck.UpToDate)
+        {
+            status.ModelAhead = null;   // the entities were brought back: nothing pending
+        }
+
         Notify();
     }
 
@@ -193,6 +204,7 @@ public sealed class MigrationAssistant(ProcessRunner runner)
         {
             status.Review = MigrationReviewer.ReviewLatest(serviceDirectory, apply: true);
             status.Check = ModelCheck.UpToDate;
+            status.ModelAhead = null;
         }
         catch (StratumException ex)
         {
@@ -362,6 +374,7 @@ public sealed class MigrationAssistant(ProcessRunner runner)
         status.Review = null;
         status.Sql = null;
         status.Check = ModelCheck.Pending;
+        status.ModelAhead = removed;   // the entities still have its changes: the service won't start until a migration covers them
     }
 
     /// <summary>The migration's revert SQL ("dotnet ef migrations script latest previous", no connection), run in the database.</summary>

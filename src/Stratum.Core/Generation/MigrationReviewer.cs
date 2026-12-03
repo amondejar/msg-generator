@@ -256,6 +256,14 @@ public static partial class MigrationReviewer
         return new MigrationReview(name, path, findings, applied, edits.Count > 0, edits.Count > 0 ? result : source);
     }
 
+    /// <summary>A migration's name without its timestamp ("20261203101010_AddStock" → "AddStock").</summary>
+    public static string ShortName(string migration)
+    {
+        ArgumentNullException.ThrowIfNull(migration);
+        var underscore = migration.IndexOf('_', StringComparison.Ordinal);
+        return underscore > 0 && migration[..underscore].All(char.IsAsciiDigit) ? migration[(underscore + 1)..] : migration;
+    }
+
     private static string? TableOf(ServiceDefinition definition, string entityName) =>
         definition.Entities.FirstOrDefault(e => e.Name == entityName) is { } entity
             ? EntityCodeGen.Tokens(entity, definition.Features)["entities_snake"]

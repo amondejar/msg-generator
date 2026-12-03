@@ -22,12 +22,15 @@ public sealed class StudioOptions
     public int Port { get; init; } = 5150;
 }
 
-/// <summary>Whether there's a newer Stratum on nuget.org: asked once per Studio (and at most every 12 hours).</summary>
+/// <summary>Whether there's a newer Stratum on nuget.org: asked once per Studio (and at most every hour), or now.</summary>
 public sealed class StratumUpdateCheck
 {
-    private readonly Lazy<Task<string?>> latest = new(() => StratumUpdates.LatestAsync());
+    private Task<string?> latest = StratumUpdates.LatestAsync();
 
-    public Task<string?> LatestAsync() => latest.Value;
+    public Task<string?> LatestAsync() => latest;
+
+    /// <summary>"Buscar actualizaciones": asks nuget.org now (null: it couldn't be asked).</summary>
+    public Task<string?> RefreshAsync() => latest = StratumUpdates.LatestAsync(useCache: false);
 }
 
 public sealed record WorkspaceService(string Directory, ServiceDefinition Definition);
@@ -484,6 +487,45 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     /// <summary>Services with entities in a database and no migration: their first run would create the tables without one.</summary>
     public IReadOnlyList<WorkspaceService> WithoutMigrations =>
         [.. Services.Where(s => HasTables(s.Definition) && Unmigrated(FullPath(s.Directory)))];
+
+    /// <summary>
+    /// The services with migrations whose model (stratum.json) changed after their newest migration: candidates for
+    /// "pending changes" (EF would stop them at startup). Only a hint, from the files' dates: "dotnet ef migrations
+    /// has-pending-model-changes" says for sure.
+    /// </summary>
+    public IReadOnlyList<WorkspaceService> ModelNewerThanMigrations =>
+        [.. Services.Where(s => HasTables(s.Definition) && ModelNewer(FullPath(s.Directory), s.Definition)
+                                && !(modelChecked.TryGetValue(FullPath(s.Directory), out var at) && at == ModelWrittenAt(FullPath(s.Directory))))];
+
+    /// <summary>EF said the model has no pending changes: not asked again until stratum.json changes.</summary>
+    public void ModelUpToDate(string serviceDirectory) => modelChecked[serviceDirectory] = ModelWrittenAt(serviceDirectory);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTime> modelChecked = new(StringComparer.Ordinal);
+
+    private static DateTime ModelWrittenAt(string serviceDirectory) =>
+        File.GetLastWriteTimeUtc(Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName));
+
+    private static bool ModelNewer(string serviceDirectory, ServiceDefinition definition)
+    {
+        try
+        {
+            var folder = Path.Combine(serviceDirectory, MigrationReviewer.MigrationsProject(definition), "Migrations");
+            var model = Path.Combine(serviceDirectory, ServiceGenerator.DefinitionFileName);
+            var migrations = MigrationReviewer.List(serviceDirectory, definition);
+            if (!Directory.Exists(folder) || !File.Exists(model) || migrations.Count == 0)
+            {
+                return false;   // no migrations: the Initial one is created on its own
+            }
+
+            // The migrations themselves, not the snapshot (undoing one rewrites it).
+            var newest = migrations.Select(m => Path.Combine(folder, m + ".cs")).Where(File.Exists).Select(File.GetLastWriteTimeUtc).DefaultIfEmpty(DateTime.MinValue).Max();
+            return File.GetLastWriteTimeUtc(model) > newest.AddSeconds(2);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or StratumException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>A database with tables of its own: the entities', or a worker's (inbox, outbox, replicas).</summary>
     private static bool HasTables(ServiceDefinition definition) =>

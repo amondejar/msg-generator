@@ -27,7 +27,7 @@ public sealed record StratumInstall(StratumInstallKind Kind, string Location, st
 }
 
 /// <summary>
-/// New versions of Stratum on nuget.org (StratumKit.Cli), and its update: checked at most every 12 hours (the answer is
+/// New versions of Stratum on nuget.org (StratumKit.Cli), and its update: checked at most every hour (the answer is
 /// kept in ~/.stratum/update-check.json), never blocking anything (no network: no notice). STRATUM_NO_UPDATE_CHECK=1
 /// turns it off. The update runs in a process of its own once this one exits (a running Stratum locks its own files).
 /// </summary>
@@ -35,7 +35,7 @@ public static class StratumUpdates
 {
     public const string PackageId = "StratumKit.Cli";
 
-    private static readonly TimeSpan CacheFor = TimeSpan.FromHours(12);
+    private static readonly TimeSpan CacheFor = TimeSpan.FromHours(1);
 
     /// <summary>The latest stable version on nuget.org, or null (offline, turned off).</summary>
     public static async Task<string?> LatestAsync(bool useCache = true, CancellationToken cancellationToken = default)

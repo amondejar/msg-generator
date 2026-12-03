@@ -156,8 +156,8 @@ y **Ejecutar**, con el botón **Actualizar paquetes** (lo mismo que `stratum upg
 
 ### Versiones nuevas de Stratum
 
-El Studio comprueba en nuget.org si hay una versión nueva de Stratum (como mucho cada 12 horas; sin conexión no dice
-nada) y lo avisa en el menú lateral con el botón **Actualizar Stratum**: el Studio se cierra, se instala la versión nueva
+El Studio comprueba en nuget.org si hay una versión nueva de Stratum (como mucho cada hora, o al momento con **Buscar
+actualizaciones**, junto a la versión; sin conexión no dice nada) y lo avisa en el menú lateral con el botón **Actualizar Stratum**: el Studio se cierra, se instala la versión nueva
 (`dotnet tool update`) y se vuelve a abrir en la misma dirección; la página se recarga sola. En Windows lo hace en una
 ventana propia, donde se ve qué pasa. `stratum studio` lo avisa también al arrancar.
 
@@ -776,6 +776,12 @@ stratum migration review                                             # corrige l
   de Aspire: por eso fallaba con «Failed to connect to 127.0.0.1:5432»). Si no lo está, la quita como EF: sus archivos y el
   `ModelSnapshot` vuelve al modelo anterior. Si lo está, avisa y ofrece **Revertir en la base de datos y deshacer**: ejecuta
   allí su SQL de vuelta (`Down`, que borra lo que creó) y después la quita. Desde la terminal:
+- Deshacer una migración **no deshace el cambio de las entidades**: el Studio lo avisa (el servicio no arrancará hasta que
+  una migración lo recoja) con **Crear la migración otra vez**, o deshaz el cambio en Entidades / Mensajería.
+- Al pulsar **Ejecutar**, el Studio comprueba los servicios cuyas entidades han cambiado después de su última migración
+  (`dotnet ef migrations has-pending-model-changes`): si alguno tiene cambios sin migración, no arrancaría, así que lo
+  avisa antes con **Crear las migraciones y ejecutar** (revisadas: los renombrados no borran datos; si una borra datos,
+  se para para que la revises) o **Ejecutar igualmente**.
 
   ```bash
   stratum migration undo --path orders            # comprueba y la quita; si está aplicada, te lo dice

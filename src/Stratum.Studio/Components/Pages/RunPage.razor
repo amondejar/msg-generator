@@ -40,6 +40,19 @@
                     <span class="hint">@L("Genera o actualiza el AppHost y arranca todos los servicios con sus bases de datos.", "Generates or updates the AppHost and starts every service with its databases.")</span>
                 }
             </div>
+            @if (pendingModel is { Count: > 0 } ahead)
+            {
+                <div class="msg warn" role="alert">
+                    <b>@L($"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: sus entidades han cambiado y no hay migración que lo recoja.", $"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: their entities changed and no migration covers it.")</b>
+                    @L(" Así no arrancarían (EF se para con «pending changes»).", " They wouldn't start like this (EF stops with \"pending changes\").")
+                    <div class="row" style="margin-top: 8px; gap: 8px; flex-wrap: wrap">
+                        <button type="button" class="btn btn-primary" disabled="@(preparing is not null)" @onclick="MigrateAndRun">@L("Crear las migraciones y ejecutar", "Create the migrations and run")</button>
+                        <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="RunAnyway">@L("Ejecutar igualmente", "Run anyway")</button>
+                        <button type="button" class="btn" @onclick="() => pendingModel = null">@L("Cancelar", "Cancel")</button>
+                    </div>
+                    <span class="hint">@L("Las migraciones se revisan como en Datos y migraciones (los renombrados no borran datos); si alguna borra datos, se para para que la revises.", "The migrations are reviewed as in Data and migrations (renames don't delete data); if one deletes data, it stops so you can review it.")</span>
+                </div>
+            }
             @if (clashes is { Count: > 0 })
             {
                 <div class="msg err" role="alert">
@@ -436,6 +449,7 @@
     {
         error = null;
         clashes = null;
+        pendingModel = null;
         try
         {
             aspire = State.GenerateAppHost(systemName);   // always up to date with the services on disk
@@ -454,6 +468,34 @@
                 }
             }
 
+            // Entities changed after their last migration: EF would stop the service at startup ("pending changes").
+            if (!skipModelCheck)
+            {
+                var ahead = new List<WorkspaceService>();
+                foreach (var service in State.ModelNewerThanMigrations)
+                {
+                    var directory = State.FullPath(service.Directory);
+                    preparing = L($"Comprobando si {service.Definition.Service.Name} tiene cambios sin migración…", $"Checking whether {service.Definition.Service.Name} has changes without a migration…");
+                    StateHasChanged();
+                    await Migrations.CheckAsync(directory);
+                    if (Migrations.Get(directory).Check == ModelCheck.Pending)
+                    {
+                        ahead.Add(service);
+                    }
+                    else if (Migrations.Get(directory).Check == ModelCheck.UpToDate)
+                    {
+                        State.ModelUpToDate(directory);   // a change that didn't touch the entities: not asked again
+                    }
+                }
+
+                if (ahead.Count > 0)
+                {
+                    pendingModel = ahead;
+                    return;
+                }
+            }
+
+            skipModelCheck = false;
             preparing = L("Comprobando las bases de datos del sistema…", "Checking the system's databases…");
             StateHasChanged();
             var appHost = aspire.AppHostName;
@@ -475,6 +517,60 @@
         {
             preparing = null;
         }
+    }
+
+    private IReadOnlyList<WorkspaceService>? pendingModel;
+    private bool skipModelCheck;
+
+    /// <summary>Creates the migrations the pending changes need (reviewed: renames kept) and runs, unless one deletes data.</summary>
+    private async Task MigrateAndRun()
+    {
+        if (pendingModel is not { Count: > 0 } services)
+        {
+            return;
+        }
+
+        error = null;
+        try
+        {
+            foreach (var service in services)
+            {
+                var directory = State.FullPath(service.Directory);
+                var name = ServiceCommands.SuggestMigrationName(MigrationReviewer.List(directory, service.Definition), service.Definition);
+                preparing = L($"Creando la migración {name} de {service.Definition.Service.Name}…", $"Creating the migration {name} of {service.Definition.Service.Name}…");
+                StateHasChanged();
+                await Migrations.CreateAsync(directory, name);
+                var status = Migrations.Get(directory);
+                if (status.Error is { } failed)
+                {
+                    error = L($"No se pudo crear la migración de {service.Definition.Service.Name}: ", $"The migration of {service.Definition.Service.Name} couldn't be created: ") + failed;
+                    return;
+                }
+
+                if (status.Review is { DeletesData: true })
+                {
+                    error = L($"La migración {name} de {service.Definition.Service.Name} borra datos: revísala en su página Datos y migraciones antes de ejecutar (si es lo que quieres, ejecuta después).",
+                              $"The migration {name} of {service.Definition.Service.Name} deletes data: review it in its Data and migrations page before running (if that's what you want, run afterwards).");
+                    pendingModel = null;
+                    return;
+                }
+            }
+
+            pendingModel = null;
+        }
+        finally
+        {
+            preparing = null;
+        }
+
+        await RunSystem();
+    }
+
+    private async Task RunAnyway()
+    {
+        pendingModel = null;
+        skipModelCheck = true;
+        await RunSystem();
     }
 
     /// <summary>Deletes the databases created without migrations (test data, the user said) and runs.</summary>

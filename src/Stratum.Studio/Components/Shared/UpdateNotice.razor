@@ -5,7 +5,17 @@
 @inject IJSRuntime JS
 @inject IHostApplicationLifetime Lifetime
 
-@if (latest is not null)
+@if (latest is null)
+{
+    <button type="button" class="link hint" style="background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline" disabled="@searching" @onclick="SearchAsync">
+        @(searching ? L("Buscando…", "Searching…") : L("Buscar actualizaciones", "Check for updates"))
+    </button>
+    @if (searchResult is not null)
+    {
+        <span class="hint">@searchResult</span>
+    }
+}
+else
 {
     <div class="msg ok" role="status" style="margin: 6px 0; display: grid; gap: 6px">
         <span>@L($"Hay una versión nueva de Stratum: {latest} (tienes {StratumInfo.Version}).", $"There's a new Stratum: {latest} (you have {StratumInfo.Version}).")</span>
@@ -45,6 +55,20 @@
     private string? latest;
     private bool confirm;
     private string? status;
+    private bool searching;
+    private string? searchResult;
+
+    private async Task SearchAsync()
+    {
+        searching = true;
+        searchResult = null;
+        var found = await Updates.RefreshAsync();
+        searching = false;
+        latest = StratumUpdates.IsNewer(found, StratumInfo.Version) ? found : null;
+        searchResult = found is null
+            ? L("No se pudo consultar nuget.org.", "nuget.org couldn't be reached.")
+            : latest is null ? L($"✔ Tienes la última ({StratumInfo.Version}).", $"✔ You have the latest ({StratumInfo.Version}).") : null;
+    }
 
     protected override async Task OnInitializedAsync()
     {

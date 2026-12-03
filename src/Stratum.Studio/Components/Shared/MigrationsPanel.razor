@@ -126,6 +126,18 @@
             {
                 <div class="msg ok" role="status">@undoNote</div>
             }
+            @if (status.ModelAhead is { } undone)
+            {
+                <div class="msg warn" role="alert">
+                    @L(@<text>Las entidades de este servicio siguen teniendo los cambios de <b class="mono">@undone</b>: deshacer la migración no los deshace. Hasta que una migración los recoja, <b>el servicio no arrancará</b> (EF se para con «pending changes»).</text>,
+                       @<text>This service's entities still have the changes of <b class="mono">@undone</b>: undoing the migration doesn't undo them. Until a migration covers them, <b>the service won't start</b> (EF stops with "pending changes").</text>)
+                    <ul style="margin: 6px 0">
+                        <li>@L("¿Los quieres? Crea la migración otra vez:", "Do you want them? Create the migration again:")
+                            <button type="button" class="btn btn-primary" style="margin-left: 6px" disabled="@busy" @onclick="() => Create(MigrationReviewer.ShortName(undone))">@L("Crear la migración otra vez", "Create the migration again")</button></li>
+                        <li>@L("¿No los quieres? Deshazlos en Entidades (o en Mensajería, si era una réplica), aplica y pulsa Comprobar.", "Don't you? Undo them in Entities (or in Messaging, if it was a replica), apply and press Check.")</li>
+                    </ul>
+                </div>
+            }
             @if (status.AppliedIn is { } applied)
             {
                 <div class="msg warn" role="alert">
