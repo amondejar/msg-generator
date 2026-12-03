@@ -69,6 +69,12 @@ Keep new endpoints in the feature's own `<Entity>Endpoints.cs`.
 - `DateTimeOffset` for dates with time; enums travel and are stored as text.
 - EF Core: `AsNoTracking()` for reads, no lazy loading, migrations (never seed in `Program.cs`).
 - Integration events go through the outbox (`IEventBus.PublishAsync` before `SaveChangesAsync`): never call the broker directly.
+<!-- @stratum:if cache -->
+- Cache (`stratum cache`): the generated GET endpoints read through `EntityCache`, and EF Core's `SaveChanges` forgets
+  the cached reads of what it saves. `ExecuteUpdate`/`ExecuteDelete` and raw SQL don't go through `SaveChanges`: after
+  them call `cache.InvalidateAsync<Order>()` (or `InvalidateDeletedAsync<Order>(db)` after deleting). For your own reads,
+  `cache.GetOrCreateAsync<Order, T>("key", ct => ..., cancellationToken)` is forgotten with Order's changes too.
+<!-- @stratum:end -->
 - Tests: `tests/{{Service}}.Api.Tests` (xUnit, in-memory SQLite). Add your own tests in new files or partial classes;
   one behavior per test, assert on data, not only on status codes.
 - Package versions live in `Directory.Packages.props` (Central Package Management); build settings in `Directory.Build.props`

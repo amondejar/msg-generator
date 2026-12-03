@@ -175,8 +175,15 @@ public sealed record FeatureSet
     /// <summary>MCP server at /mcp: the entities' CRUD and operations as tools for AI assistants.</summary>
     public bool Mcp { get; init; }
 
+    /// <summary>
+    /// Cache (HybridCache; with Aspire, Redis, Valkey or Garnet shared by the instances): the reads of the entities
+    /// (GET by id and lists) are cached and forgotten when they change. Off is not written (older stratum.json files stay as they were).
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Cache { get; init; }
+
     public static IReadOnlyList<string> Names { get; } =
-        ["observability", "openApi", "resilience", "auth", "tests", "docker", "ci", "mcp"];
+        ["observability", "openApi", "resilience", "auth", "tests", "docker", "ci", "mcp", "cache"];
 
     public bool IsEnabled(string feature) => feature.ToUpperInvariant() switch
     {
@@ -188,6 +195,7 @@ public sealed record FeatureSet
         "DOCKER" => Docker,
         "CI" => Ci,
         "MCP" => Mcp,
+        "CACHE" => Cache,
         _ => throw new StratumException($"Feature desconocida en plantilla: '{feature}'. Válidas: {string.Join(", ", Names)}."),
     };
 
@@ -201,6 +209,7 @@ public sealed record FeatureSet
         "DOCKER" => this with { Docker = enabled },
         "CI" => this with { Ci = enabled },
         "MCP" => this with { Mcp = enabled },
+        "CACHE" => this with { Cache = enabled },
         _ => throw new StratumException($"Feature desconocida: '{feature}'. Válidas: {string.Join(", ", Names)}."),
     };
 }

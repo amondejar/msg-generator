@@ -8,6 +8,9 @@ using {{Service}}.Application;
 using {{Service}}.Application.{{Entities}};
 using ModelContextProtocol.Server;
 using Stratum.Ddd;
+// @stratum:if cached
+using Stratum.ServiceDefaults;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -25,17 +28,29 @@ public static partial class {{Entity}}Endpoints
     [Description("Lists {{Entities}} (paged; oldest first unless sorted).")]
     public static async Task<string> ListTool(
         IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,
+        // @stratum:if cached
+        EntityCache cache,
+        // @stratum:end
         [Description("Page, from 1.")] int? page,
         [Description("Items per page.")] int? pageSize,{{McpListFilterParameterLines}}
         [Description("Sort by: {{SortFieldsText}}; \"-\" in front for descending (optional).")] string? sort,
         [Description("Text to look for in {{SearchFieldsText}}, ignoring case (optional).")] string? search,
         CancellationToken cancellationToken) =>
+        // @stratum:if cached
+        McpResults.ToJson(await List(handler, cache, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        // @stratum:else
         McpResults.ToJson(await List(handler, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        // @stratum:end
 
     [McpServerTool(Name = "get_{{entity_snake}}", Title = "Get a {{Entity}}", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Gets one {{Entity}} by id.")]
+    // @stratum:if cached
+    public static async Task<string> GetTool(Guid id, IQueryHandler<Get{{Entity}}, {{Entity}}Dto?> handler, EntityCache cache, CancellationToken cancellationToken) =>
+        McpResults.ToJson(await Get(id, handler, cache, cancellationToken));
+    // @stratum:else
     public static async Task<string> GetTool(Guid id, IQueryHandler<Get{{Entity}}, {{Entity}}Dto?> handler, CancellationToken cancellationToken) =>
         McpResults.ToJson(await Get(id, handler, cancellationToken));
+    // @stratum:end
 
     [McpServerTool(Name = "create_{{entity_snake}}", Title = "Create a {{Entity}}", OpenWorld = false)]
     [Description("Creates a {{Entity}} and returns it with its id.")]

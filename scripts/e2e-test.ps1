@@ -144,6 +144,7 @@ try {
     Invoke-Dotnet $Stratum rule set Product.Name --min-length 2 --path $catalog
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $catalog
     Invoke-Dotnet $Stratum events on Product --path $catalog
+    Invoke-Dotnet $Stratum cache on --path $catalog
     Invoke-Dotnet $Stratum new Orders -o $orders --architecture clean-ddd --package-source $Packages --no-tests
     Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int' --path $orders
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $orders
@@ -207,6 +208,17 @@ try {
     if ($created.Location -eq "$gateway/api/v1/products/$product" -and $read.Status -eq 200 -and $read.Json.name -eq 'Lamp') {
         Pass "create and read through the gateway (Location: $($created.Location))"
     } else { Fail "Location/read: '$($created.Location)' $($read.Status)" }
+
+    # Cache (Catalog: stratum cache on; Redis in a container): the reads are cached and saving a change forgets them.
+    $null = Call GET "$gateway/api/v1/products/$product"
+    $null = Call GET "$gateway/api/v1/products"
+    $put = Call PUT "$gateway/api/v1/products/$product" '{"name":"Lamp XL","price":21}'
+    $again = Call GET "$gateway/api/v1/products/$product"
+    $page = Call GET "$gateway/api/v1/products"
+    $listed = @($page.Json.items | Where-Object { $_.id -eq $product })
+    if ($put.Status -eq 204 -and $again.Status -eq 200 -and $again.Json.name -eq 'Lamp XL' -and $listed.Count -eq 1 -and $listed[0].name -eq 'Lamp XL') {
+        Pass 'cache (Redis): reads cached; after a change, the item and the list show the new data'
+    } else { Fail "cache: $($put.Status) $(Short $put.Body) / $($again.Status) $(Short $again.Body)" }
 
     $invalid = Call POST "$gateway/api/v1/products" '{"name":"x","price":1}'
     if ($invalid.Status -eq 400) { Pass 'validation: 400 through the gateway' } else { Fail "validation: $($invalid.Status) $(Short $invalid.Body)" }

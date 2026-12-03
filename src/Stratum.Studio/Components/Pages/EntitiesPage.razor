@@ -186,6 +186,23 @@ else
                 }
             </section>
 
+            <section class="stack" aria-labelledby="h-cache">
+                <h2 class="section" id="h-cache">@L("Caché", "Cache")</h2>
+                @if (draft.Features.Cache)
+                {
+                    <label class="row" style="gap: 8px">
+                        <input type="checkbox" checked="@entity.Cache" disabled="@(!entity.CanEdit)"
+                               @onchange="e => { entity.Cache = e.Value is true; State.Recompute(); }" />
+                        @L(@<text>Guardar en caché sus lecturas (<span class="mono">GET /@Route(entity)</span> y <span class="mono">GET /@Route(entity)/{id}</span>)</text>, @<text>Cache its reads (<span class="mono">GET /@Route(entity)</span> and <span class="mono">GET /@Route(entity)/{id}</span>)</text>)
+                    </label>
+                    <span class="hint">@L("Se olvidan solas al guardar un cambio de la entidad (también de sus listas, o al borrar algo a lo que apunta). Quítala si sus datos cambian a cada momento o deben leerse siempre recién salidos de la base de datos.", "They're forgotten on their own when a change to the entity is saved (also to its lists, or when something it points to is deleted). Turn it off if its data changes all the time or must always be read fresh from the database.")</span>
+                }
+                else
+                {
+                    <span class="hint">@L(@<text>El servicio no tiene caché: actívala en <a href="service">Servicio → Features</a> y las lecturas de sus entidades se guardan en caché.</text>, @<text>The service has no cache: turn it on in <a href="service">Service → Features</a> and the reads of its entities are cached.</text>)</span>
+                }
+            </section>
+
             @if (draft.Architecture == Architectures.CleanDdd)
             {
                 <section class="stack" aria-labelledby="h-behavior">

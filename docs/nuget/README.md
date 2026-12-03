@@ -10,7 +10,7 @@ Stratum namespaces):
 | --- | --- |
 | `StratumKit.Cli` | The `stratum` tool: `dotnet tool install -g StratumKit.Cli` |
 | `StratumKit.ServiceDefaults` | Health checks, ProblemDetails, correlation id, idempotency keys, validated options |
-| `StratumKit.ServiceDefaults.OpenTelemetry` / `.Resilience` / `.Authentication` | OpenTelemetry, resilient HttpClients and service discovery, JWT authentication |
+| `StratumKit.ServiceDefaults.OpenTelemetry` / `.Resilience` / `.Authentication` / `.Caching` | OpenTelemetry, resilient HttpClients and service discovery, JWT authentication, cached reads (HybridCache + Redis) forgotten when EF Core saves |
 | `StratumKit.Ddd` | Aggregates, domain events, domain exceptions, commands, queries and handler contracts |
 | `StratumKit.Messaging` (+ `.EntityFrameworkCore`, `.Kafka`, `.AzureServiceBus`) | Integration events: outbox, idempotent consumers, retries, dead-letter, traces |
 

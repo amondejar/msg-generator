@@ -28,6 +28,9 @@
     <!-- @stratum:if auth -->
     <PackageVersion Include="StratumKit.ServiceDefaults.Authentication" Version="{{StratumVersion}}" />
     <!-- @stratum:end -->
+    <!-- @stratum:if cache -->
+    <PackageVersion Include="StratumKit.ServiceDefaults.Caching" Version="{{StratumVersion}}" />
+    <!-- @stratum:end -->
     <!-- @stratum:if messaging -->
     <PackageVersion Include="StratumKit.Messaging" Version="{{StratumVersion}}" />
     <!-- @stratum:if persistence -->

@@ -366,6 +366,13 @@ public static partial class GatewayGenerator
                   .Append($"            .WaitFor({database})\n");
             }
 
+            // The modules with "cache": the process gets the system's cache server (ConnectionStrings__cache, read by each module).
+            if (layout.Modules(services).Any(s => s.Definition.Features.Cache))
+            {
+                sb.Append($"            .WithReference({AspireGenerator.CacheVariable})\n")
+                  .Append($"            .WaitFor({AspireGenerator.CacheVariable})\n");
+            }
+
             // The services taken out: the gateway's routes reach them, and so do the modules (their replicas' initial load).
             foreach (var outside in services.Where(s => !layout.IsModule(s)))
             {

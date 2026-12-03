@@ -48,6 +48,47 @@ public static class AspireGenerator
     /// <summary>Aspire.Hosting.Azure.Sql has no 13.6.5.</summary>
     public const string AspireAzureSqlVersion = "13.6.4";
 
+    /// <summary>The cache server of the services with "cache" (stratum.json): Redis by default, Valkey or Garnet (same protocol).</summary>
+    public const string CacheRedis = "redis";
+
+    public const string CacheValkey = "valkey";
+
+    public const string CacheGarnet = "garnet";
+
+    public static readonly IReadOnlyList<string> CacheStores = [CacheRedis, CacheValkey, CacheGarnet];
+
+    /// <summary>Its variable in StratumServices.g.cs (the gateway of a monolith references it too).</summary>
+    internal const string CacheVariable = "systemCache";
+
+    /// <summary>The cache server chosen for the system (the AppHost's &lt;StratumCache&gt;), or null (Redis).</summary>
+    public static string? CacheStore(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && System.Text.RegularExpressions.Regex.Match(File.ReadAllText(csproj), "<StratumCache>(?<s>[^<]*)</StratumCache>") is { Success: true } match
+               && CacheStores.FirstOrDefault(c => c.Equals(match.Groups["s"].Value.Trim(), StringComparison.OrdinalIgnoreCase)) is { } store
+            ? store
+            : null;
+    }
+
+    /// <summary>Some service caches (feature "cache"): the system runs a cache server.</summary>
+    public static bool UsesCache(IReadOnlyList<AspireService> services) =>
+        services.Any(s => s.Definition.Features.Cache);
+
+    /// <summary>"Aspire.Hosting.Redis" / ".Valkey" / ".Garnet".</summary>
+    public static string CachePackage(string? store) => store switch
+    {
+        CacheValkey => "Aspire.Hosting.Valkey",
+        CacheGarnet => "Aspire.Hosting.Garnet",
+        _ => "Aspire.Hosting.Redis",
+    };
+
+    private static string CacheMethod(string? store) => store switch
+    {
+        CacheValkey => "AddValkey",
+        CacheGarnet => "AddGarnet",
+        _ => "AddRedis",
+    };
+
     /// <summary>Where "aspire deploy" can take the system ("stratum deploy").</summary>
     public const string DeployDocker = "docker";
 
@@ -211,9 +252,10 @@ public static class AspireGenerator
     /// <param name="deploy">Deploy targets to set (null keeps the ones the AppHost has).</param>
     /// <param name="gateway">The gateway's mode (proxy or bff), "none" to take it out; null keeps the AppHost's.</param>
     /// <param name="identity">"keycloak" for a local identity provider in "aspire run", "none" to take it out; null keeps the AppHost's.</param>
+    /// <param name="cache">The cache server (redis, valkey or garnet) of the services with "cache"; null keeps the AppHost's.</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null, IReadOnlyCollection<string>? extracted = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -275,6 +317,10 @@ public static class AspireGenerator
             : identity.Trim().Equals(IdentityGenerator.Keycloak, StringComparison.OrdinalIgnoreCase) ? IdentityGenerator.Keycloak
             : throw new StratumException($"No conozco el proveedor de identidad '{identity}'. Hay: {IdentityGenerator.Keycloak} (o none para quitarlo).");
 
+        cache = cache is null ? CacheStore(root, appHostName)
+            : CacheStores.FirstOrDefault(c => c.Equals(cache.Trim(), StringComparison.OrdinalIgnoreCase))
+              ?? throw new StratumException($"No conozco el servidor de caché '{cache}'. Hay: {string.Join(", ", CacheStores)}.");
+
         var appHost = $"{appHostName}.AppHost";
         var created = new List<string>();
         var updated = new List<string>();
@@ -303,7 +349,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -323,8 +369,18 @@ public static class AspireGenerator
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumIdentity>[^<]*</StratumIdentity>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumMonolith>[^<]*</StratumMonolith>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumExtracted>[^<]*</StratumExtracted>[ \t]*\r?\n?", string.Empty);
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumCache>[^<]*</StratumCache>[ \t]*\r?\n?", string.Empty);
+            if (UsesCache(services))
+            {
+                // Another cache server chosen ("stratum cache store"): its package replaces the previous one.
+                var keep = CachePackage(cache);
+                cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned,
+                    "[ \t]*<PackageReference Include=\"(?<p>Aspire\\.Hosting\\.(Redis|Valkey|Garnet))\"[^>]*/>[ \t]*\r?\n?",
+                    m => m.Groups["p"].Value == keep ? m.Value : string.Empty);
+            }
+
             var extractedValue = asMonolith && outside.Count > 0 ? string.Join(';', outside.Order(StringComparer.Ordinal)) : null;
-            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway) })
+            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway), ("StratumCache", cache) })
             {
                 if (value is not null
                     && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
@@ -411,13 +467,13 @@ public static class AspireGenerator
 
         var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout);
         var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout));
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
         return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Notes = notes, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
-    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null)
+    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null)
     {
         var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -440,6 +496,11 @@ public static class AspireGenerator
         if (UsesServiceBus(services) && !monolith)
         {
             packages.Append($"    <PackageReference Include=\"Aspire.Hosting.Azure.ServiceBus\" Version=\"{AspireVersion}\" />\n");
+        }
+
+        if (UsesCache(services))
+        {
+            packages.Append($"    <PackageReference Include=\"{CachePackage(cache)}\" Version=\"{AspireVersion}\" />\n");
         }
 
         if (identity == IdentityGenerator.Keycloak)
@@ -471,7 +532,8 @@ public static class AspireGenerator
             + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n")
             + (layout is null ? string.Empty : "    <StratumMonolith>true</StratumMonolith>\n")
             + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
-            + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n");
+            + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n")
+            + (cache is null ? string.Empty : $"    <StratumCache>{cache}</StratumCache>\n");
 
         // Relative to the AppHost folder; absolute for a service on another drive.
         var projects = string.Concat(services.Select(s =>
@@ -534,7 +596,7 @@ public static class AspireGenerator
             """;
     }
 
-    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null)
+    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -656,6 +718,13 @@ public static class AspireGenerator
             body.Append('\n');
         }
 
+        if (UsesCache(services))
+        {
+            // The cache of the services with "cache" (stratum.json): one server for the system, each service with its own
+            // keys (ConnectionStrings__cache). Its data lives as long as the run: it's a cache.
+            body.Append($"        var {CacheVariable} = builder.{CacheMethod(cache)}(\"cache\");\n\n");
+        }
+
         // Modular monolith: the services with their own schema share one database per server.
         string? SharedVariable(AspireService service) =>
             IsModule(service) && service.Definition.Persistence is { Schema: not null } persistence
@@ -716,6 +785,12 @@ public static class AspireGenerator
             {
                 body.Append("            .WithReference(serviceBus)\n")  // ConnectionStrings__servicebus
                     .Append("            .WaitFor(serviceBus)\n");
+            }
+
+            if (service.Definition.Features.Cache)
+            {
+                body.Append($"            .WithReference({CacheVariable})\n")    // ConnectionStrings__cache
+                    .Append($"            .WaitFor({CacheVariable})\n");
             }
 
             if (service.Definition.Features.OpenApi)

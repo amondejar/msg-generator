@@ -88,6 +88,7 @@ mkdir -p "$SYS"
   "${MSG[@]}" rule set Product.Name --min-length 2 --path catalog
   "${MSG[@]}" messaging on --broker kafka --path catalog
   "${MSG[@]}" events on Product --path catalog
+  "${MSG[@]}" cache on --path catalog
   "${MSG[@]}" new Orders -o orders --architecture clean-ddd --package-source "$PKGS" --no-tests
   "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int" --path orders
   "${MSG[@]}" messaging on --broker kafka --path orders
@@ -99,7 +100,7 @@ mkdir -p "$SYS"
   "${MSG[@]}" aspire --name E2e --path .
   "${MSG[@]}" gateway on --path .
 ) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
-pass "generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway and AppHost"
+pass "generated: Catalog (publishes Product, caches its reads), Orders (replica of Product), Mailer (worker), gateway and AppHost"
 
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds (services and gateway)"; }
 pass "the AppHost builds (services and gateway)"
@@ -153,6 +154,12 @@ PRODUCT="$(json 'd["id"]' || true)"
 LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- || true)"
 [[ "$LOCATION" == "$GATEWAY/api/v1/products/$PRODUCT" ]] && [[ "$(code "$LOCATION")" == 200 ]] && [[ "$(json 'd["name"]')" == Lamp ]] \
   && pass "create and read through the gateway (Location: $LOCATION)" || fail "Location/read: '$LOCATION'"
+# Cache (Catalog: stratum cache on; Redis in a container): the reads are cached and saving a change forgets them.
+[[ "$(code "$GATEWAY/api/v1/products/$PRODUCT")" == 200 ]] && [[ "$(code "$GATEWAY/api/v1/products")" == 200 ]] \
+  && [[ "$(code -X PUT "$GATEWAY/api/v1/products/$PRODUCT" -H 'Content-Type: application/json' -d '{"name":"Lamp XL","price":21}')" == 204 ]] \
+  && [[ "$(code "$GATEWAY/api/v1/products/$PRODUCT")" == 200 ]] && [[ "$(json 'd["name"]')" == "Lamp XL" ]] \
+  && [[ "$(code "$GATEWAY/api/v1/products")" == 200 ]] && [[ "$(json "[p['name'] for p in d['items'] if p['id'] == '$PRODUCT'][0]")" == "Lamp XL" ]] \
+  && pass "cache (Redis): reads cached; after a change, the item and the list show the new data" || fail "cache: $(head -c 400 "$WORK/body")"
 [[ "$(code -X POST "$GATEWAY/api/v1/products" -H 'Content-Type: application/json' -d '{"name":"x","price":1}')" == 400 ]] \
   && pass "validation: 400 through the gateway" || fail "validation: $(cat "$WORK/body")"
 [[ "$(code -X POST "$GATEWAY/api/v1/orders" -H 'Content-Type: application/json' -d "{\"productId\":\"$PRODUCT\",\"quantity\":2}")" == 201 ]] \

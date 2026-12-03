@@ -11,6 +11,9 @@ using Microsoft.EntityFrameworkCore;
 using {{Service}}.IntegrationEvents;
 using Stratum.Messaging;
 // @stratum:end
+// @stratum:if entityCache
+using Stratum.ServiceDefaults;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -47,6 +50,45 @@ public static partial class {{Entity}}Endpoints
 
     static partial void MapCustomEndpoints(RouteGroupBuilder group);
 
+    // @stratum:if cached
+    private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
+        {{Service}}DbContext db, EntityCache cache, int? page, int? pageSize, {{ListFilterParameters}}string? sort, string? search, CancellationToken cancellationToken)
+    {
+        if ({{Entity}}ListOptions.Problems(sort, search) is { } problems)
+        {
+            return TypedResults.ValidationProblem(problems);
+        }
+
+        var (p, size) = PagedResponse<{{Entity}}Response>.Normalize(page, pageSize);
+
+        // Cached (stratum.json: cache) per page and query; forgotten when any {{Entity}} is saved.
+        return TypedResults.Ok(await cache.GetOrCreateAsync<{{Entity}}, PagedResponse<{{Entity}}Response>>($"list:{string.Join('|', new object?[] { p, size{{ListFilterArguments}}, sort, search })}", async ct =>
+        {
+            var rows = {{Entity}}ListOptions.Search(db.{{Entities}}{{ListFilters}}, search);
+
+            var total = await rows.CountAsync(ct);
+            var items = await {{Entity}}ListOptions.Sort(rows.AsNoTracking(), sort)
+                .Skip((p - 1) * size)
+                .Take(size)
+                .ToListAsync(ct);
+
+            return new PagedResponse<{{Entity}}Response>(items.ConvertAll({{Entity}}Response.From), p, size, total);
+        }, cancellationToken));
+    }
+
+    private static async Task<Results<Ok<{{Entity}}Response>, NotFound>> Get(
+        Guid id, {{Service}}DbContext db, EntityCache cache, CancellationToken cancellationToken)
+    {
+        // Cached (stratum.json: cache); forgotten when this {{Entity}} (or anything of it) is saved.
+        var response = await cache.GetOrCreateAsync<{{Entity}}, {{Entity}}Response?>($"{id}", async ct =>
+        {
+            var entity = await db.{{Entities}}.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
+            return entity is null ? null : {{Entity}}Response.From(entity);
+        }, cancellationToken);
+
+        return response is null ? TypedResults.NotFound() : TypedResults.Ok(response);
+    }
+    // @stratum:else
     private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
         {{Service}}DbContext db, int? page, int? pageSize, {{ListFilterParameters}}string? sort, string? search, CancellationToken cancellationToken)
     {
@@ -74,6 +116,7 @@ public static partial class {{Entity}}Endpoints
         var entity = await db.{{Entities}}.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
         return entity is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.From(entity));
     }
+    // @stratum:end
 
     // @stratum:if hasReferences
     private static async Task<Results<CreatedAtRoute<{{Entity}}Response>, ValidationProblem>> Create(
@@ -165,6 +208,9 @@ public static partial class {{Entity}}Endpoints
         // @stratum:if publishDeleted
         IEventBus bus,
         // @stratum:end
+        // @stratum:if entityCache
+        EntityCache cache,
+        // @stratum:end
         CancellationToken cancellationToken)
     {
         // @stratum:if referenced
@@ -192,6 +238,14 @@ public static partial class {{Entity}}Endpoints
 
         // @stratum:else
         var deleted = await db.{{Entities}}.Where(e => e.Id == id).ExecuteDeleteAsync(cancellationToken);
+        // @stratum:end
+        // @stratum:if entityCache
+        if (deleted > 0)
+        {
+            // ExecuteDelete doesn't go through SaveChanges: its cached reads (and those of what pointed to it) go now.
+            await cache.InvalidateDeletedAsync<{{Entity}}>(db, CancellationToken.None);
+        }
+
         // @stratum:end
         return deleted == 0 ? TypedResults.NotFound() : TypedResults.NoContent();
     }

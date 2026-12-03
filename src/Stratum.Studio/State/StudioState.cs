@@ -829,6 +829,24 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The entity's reads cached (null: the default) or not (false) when the service has the cache.</summary>
+    private static ServiceDefinition WithCache(ServiceDefinition definition, string entity, bool cache) =>
+        definition with { Entities = [.. definition.Entities.Select(e => e.Name == entity ? e with { Cache = cache ? null : false } : e)] };
+
+    /// <summary>The system's cache server (the AppHost's StratumCache): redis (also when not chosen), valkey or garnet.</summary>
+    public string CacheStore =>
+        (ExistingAppHost is { } appHost ? AspireGenerator.CacheStore(Workspace, appHost[..^".AppHost".Length]) : null) ?? AspireGenerator.CacheRedis;
+
+    /// <summary>Chooses the cache server of the system (generates the AppHost if it doesn't exist yet).</summary>
+    public AspireResult SetCacheStore(string systemName, string store)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], cache: store);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     public string? ExistingAppHost =>
         Directory.EnumerateDirectories(Workspace, "*.AppHost").Select(Path.GetFileName).FirstOrDefault();
 
@@ -985,6 +1003,8 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 {
                     definition = ServicePlanner.SetPublishEvents(definition, entity.Name, entity.PublishEvents);
                 }
+
+                definition = WithCache(definition, entity.Name, entity.Cache);
             }
             catch (StratumException ex)
             {
@@ -1003,6 +1023,8 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 {
                     definition = ServicePlanner.SetPublishEvents(definition, accepted.Name, publish: true);
                 }
+
+                definition = WithCache(definition, accepted.Name, entity.Cache);
             }
             catch (StratumException ex)
             {

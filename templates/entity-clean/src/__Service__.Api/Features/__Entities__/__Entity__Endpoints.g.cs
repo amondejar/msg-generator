@@ -7,6 +7,9 @@ using {{Service}}.Application;
 using {{Service}}.Application.{{Entities}};
 using Microsoft.AspNetCore.Http.HttpResults;
 using Stratum.Ddd;
+// @stratum:if cached
+using Stratum.ServiceDefaults;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -53,6 +56,44 @@ public static partial class {{Entity}}Endpoints
 
     static partial void MapCustomEndpoints(RouteGroupBuilder group);
 
+    // @stratum:if cached
+    private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
+        IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,
+        EntityCache cache,
+        int? page,
+        int? pageSize,{{ListFilterParameterLines}}
+        string? sort,
+        string? search,
+        CancellationToken cancellationToken)
+    {
+        if ({{Entity}}ListOptions.Problems(sort, search) is { } problems)
+        {
+            return TypedResults.ValidationProblem(problems);
+        }
+
+        var (p, size) = PagedResponse<{{Entity}}Response>.Normalize(page, pageSize);
+
+        // Cached (stratum.json: cache) per page and query; forgotten when any {{Entity}} is saved.
+        return TypedResults.Ok(await cache.GetOrCreateAsync<{{Entity}}, PagedResponse<{{Entity}}Response>>($"list:{string.Join('|', new object?[] { p, size{{ListFilterArguments}}, sort, search })}", async ct =>
+        {
+            var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search), ct);
+            return new PagedResponse<{{Entity}}Response>([.. result.Items.Select({{Entity}}Response.From)], result.Page, result.PageSize, result.Total);
+        }, cancellationToken));
+    }
+
+    private static async Task<Results<Ok<{{Entity}}Response>, NotFound>> Get(
+        Guid id, IQueryHandler<Get{{Entity}}, {{Entity}}Dto?> handler, EntityCache cache, CancellationToken cancellationToken)
+    {
+        // Cached (stratum.json: cache); forgotten when this {{Entity}} (or anything of it) is saved.
+        var response = await cache.GetOrCreateAsync<{{Entity}}, {{Entity}}Response?>($"{id}", async ct =>
+        {
+            var dto = await handler.HandleAsync(new Get{{Entity}}(id), ct);
+            return dto is null ? null : {{Entity}}Response.From(dto);
+        }, cancellationToken);
+
+        return response is null ? TypedResults.NotFound() : TypedResults.Ok(response);
+    }
+    // @stratum:else
     private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
         IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,
         int? page,
@@ -79,6 +120,7 @@ public static partial class {{Entity}}Endpoints
         var dto = await handler.HandleAsync(new Get{{Entity}}(id), cancellationToken);
         return dto is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.From(dto));
     }
+    // @stratum:end
 
     private static async Task<Results<CreatedAtRoute<{{Entity}}Response>, NotFound>> Create(
         {{Entity}}Request request,

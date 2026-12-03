@@ -114,6 +114,12 @@ public sealed record EntityDefinition
     /// </summary>
     public bool? PublishEvents { get; init; }
 
+    /// <summary>
+    /// False: its reads aren't cached although the service has the cache on (data that must always be fresh, or that
+    /// changes all the time). Null = cached when the service has the cache.
+    /// </summary>
+    public bool? Cache { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Publishes => PublishEvents == true && (PublishedEvents is null || PublishedEvents.Count > 0);
 

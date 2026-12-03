@@ -321,6 +321,32 @@
                 }
             </span>
         </div>
+
+        @{ var cached = State.Services.Where(x => x.Definition.Features.Cache).Select(x => x.Definition.Service.Name).ToList(); var cacheStore = State.CacheStore; }
+        <div class="card stack" style="gap: 8px">
+            <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                <b>@L("Servidor de caché", "Cache server")</b>
+                @foreach (var store in AspireGenerator.CacheStores)
+                {
+                    <label class="row" style="gap: 4px; align-items: center">
+                        <input type="radio" name="cache-store" checked="@(store == cacheStore)" @onchange="() => SetCacheStore(store)" />
+                        @(store switch { AspireGenerator.CacheValkey => "Valkey", AspireGenerator.CacheGarnet => "Garnet", _ => "Redis" })
+                    </label>
+                }
+            </div>
+            <span class="hint">
+                @if (cached.Count == 0)
+                {
+                    @L(@<text>Ningún servicio usa caché. Actívala en un servicio (<b>Servicio → Features → Caché</b>) y con <b>Ejecutar sistema</b> arranca este servidor, compartido por todos (cada servicio con sus claves).</text>,
+                       @<text>No service uses a cache. Turn it on in a service (<b>Service → Features → Cache</b>) and <b>Run system</b> starts this server, shared by all of them (each service with its own keys).</text>)
+                }
+                else
+                {
+                    @L(@<text>Con <b>Ejecutar sistema</b> arranca en un contenedor para <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey y Garnet hablan el mismo protocolo: cambiar de uno a otro no toca los servicios. Sus datos duran lo que dura la ejecución.</text>,
+                       @<text>With <b>Run system</b> it starts in a container for <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey and Garnet speak the same protocol: switching doesn't touch the services. Its data lasts as long as the run.</text>)
+                }
+            </span>
+        </div>
     </section>
 
     <section class="stack" aria-labelledby="h-starts">
@@ -345,7 +371,7 @@
                 }
             </div>
             <span class="hint">
-                @L("Además: el dashboard de Aspire (logs, trazas y métricas de todo)", "Also: the Aspire dashboard (logs, traces and metrics of everything)")@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.Kafka) ? L(", Kafka con Kafka UI", ", Kafka with Kafka UI") : string.Empty)@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.AzureServiceBus) ? L(", el emulador de Service Bus con sus topics y suscripciones", ", the Service Bus emulator with its topics and subscriptions") : string.Empty).
+                @L("Además: el dashboard de Aspire (logs, trazas y métricas de todo)", "Also: the Aspire dashboard (logs, traces and metrics of everything)")@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.Kafka) ? L(", Kafka con Kafka UI", ", Kafka with Kafka UI") : string.Empty)@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.AzureServiceBus) ? L(", el emulador de Service Bus con sus topics y suscripciones", ", the Service Bus emulator with its topics and subscriptions") : string.Empty)@(defs.Any(d => d.Features.Cache) ? L($", el servidor de caché ({State.CacheStore})", $", the cache server ({State.CacheStore})") : string.Empty).
                 @L("Las migraciones de cada servicio se aplican al arrancar.", "Each service's migrations are applied on startup.")
             </span>
             @if (defs.Any(d => d.Messaging is not null))
@@ -744,6 +770,19 @@
         finally
         {
             moving = false;
+        }
+    }
+
+    private void SetCacheStore(string store)
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetCacheStore(systemName, store);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
         }
     }
 

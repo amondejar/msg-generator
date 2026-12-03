@@ -12,6 +12,7 @@
     <Project Path="src/Stratum.ServiceDefaults.OpenTelemetry/Stratum.ServiceDefaults.OpenTelemetry.csproj" />
     <Project Path="src/Stratum.ServiceDefaults.Resilience/Stratum.ServiceDefaults.Resilience.csproj" />
     <Project Path="src/Stratum.ServiceDefaults.Authentication/Stratum.ServiceDefaults.Authentication.csproj" />
+    <Project Path="src/Stratum.ServiceDefaults.Caching/Stratum.ServiceDefaults.Caching.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Stratum.Messaging.Tests/Stratum.Messaging.Tests.csproj" />

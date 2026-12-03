@@ -6,7 +6,9 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
 #   pwsh -File scripts/smoke-test.ps1
 #   -SkipE2e  skips running a system for real at the end (scripts\e2e-test.ps1, needs Docker; a few minutes)
-param([switch]$SkipE2e)
+#   -KeepWork keeps the generated services (the temporary folder is printed at the end) to look into a failure
+# When a dotnet command fails, its output is saved in %TEMP%\stratum-smoke-failure.log and its errors are shown.
+param([switch]$SkipE2e, [switch]$KeepWork)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8   # dotnet prints UTF-8; avoids garbled accents
@@ -45,7 +47,12 @@ function Invoke-Dotnet {
         $ErrorActionPreference = $eap
     }
     if ($code -ne 0) {
-        $out | Out-Host
+        # Write-Host (not Out-Host): it also reaches a redirected output (smoke-test.ps1 *> smoke.log).
+        $log = Join-Path ([IO.Path]::GetTempPath()) 'stratum-smoke-failure.log'
+        Set-Content -Path $log -Value $out -Encoding UTF8
+        $errors = @($out | Where-Object { $_ -match ' error [A-Z]+[0-9]+' } | Select-Object -Unique)
+        foreach ($line in $(if ($errors.Count -gt 0) { $errors | Select-Object -First 30 } else { $out | Select-Object -Last 40 })) { Write-Host $line }
+        Write-Host "  (all the output: $log)"
         Fail "dotnet $($args -join ' ') (exit $code)"
     }
 }
@@ -498,6 +505,31 @@ await app.RunAsync().ConfigureAwait(false);
     Invoke-Dotnet $StratumDll feature off docker --path $lp
     Pass 'Program.cs from before 0.12: blocked, converted, then editable'
 
+    Step 'Cache (stratum cache)'
+    $full = Join-Path $Work 'full'
+    Invoke-Dotnet $StratumDll feature on mcp --path $full   # the MCP tools call the cached endpoints too (built at the end)
+    Invoke-Dotnet $StratumDll cache on --path $full
+    Invoke-Dotnet $StratumDll cache on --path $clean
+    $fullWiring = Get-Content (Join-Path $full 'src\Orders.Api\StratumWiring.g.cs') -Raw
+    $productEndpoints = Get-Content (Join-Path $full 'src\Orders.Api\Features\Products\ProductEndpoints.g.cs') -Raw
+    $cleanWiring = Get-Content (Join-Path $clean 'src\Catalog.Api\StratumWiring.g.cs') -Raw
+    if ((Get-Content (Join-Path $full 'stratum.json') -Raw) -like '*"cache": true*' `
+        -and (Get-Content (Join-Path $full 'src\Orders.Api\Orders.Api.csproj') -Raw) -like '*Include="StratumKit.ServiceDefaults.Caching"*' `
+        -and $fullWiring -like '*AddStratumCaching("orders")*' -and $fullWiring -like '*addInterceptors: true, typeof(global::Orders.Api.Features.Products.Product)*' `
+        -and $productEndpoints -like '*cache.GetOrCreateAsync<Product, ProductResponse?>*' -and $productEndpoints -like '*cache.InvalidateDeletedAsync<Product>(db, CancellationToken.None)*' `
+        -and $cleanWiring -like '*addInterceptors: false, typeof(global::Catalog.Domain.Products.Product)*' `
+        -and (Get-Content (Join-Path $full 'src\Orders.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*await Get(id, db, cache, cancellationToken)*' `
+        -and (Get-Content (Join-Path $clean 'src\Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*await List(handler, cache, page*') {
+        Pass 'cache on: package, wiring (entities, interceptors), cached GET and lists, invalidation after ExecuteDelete'
+    } else { Fail 'cache on' }
+    Invoke-Dotnet $StratumDll cache off --entity Category --path $full
+    $status = (Get-DotnetOutput $StratumDll cache --path $full | Out-String)
+    if ($status.Contains('[x] Product') -and $status.Contains('[ ] Category') -and (Get-Content (Join-Path $full 'src\Orders.Api\StratumWiring.g.cs') -Raw) -notlike '*Categories.Category)*') {
+        Pass 'cache off --entity: that entity reads from the database'
+    } else { $status | Out-Host; Fail 'cache off --entity' }
+    Invoke-Dotnet $StratumDll cache on --entity Category --path $full
+    if ((Get-Content (Join-Path $full 'src\Orders.Api\StratumWiring.g.cs') -Raw) -like '*Categories.Category)*') { Pass 'cache on --entity adds it back' } else { Fail 'cache on --entity' }
+
     Step 'Messaging (stratum messaging / stratum events)'
     # Messaging follows usage: publishing turns it on (no order to remember).
     $out = Get-DotnetOutput $StratumDll events on Product --path $fs
@@ -753,6 +785,20 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     } else { Fail 'AppHost content' }
     $again = (& dotnet $StratumDll aspire --path $sys --name Shop | Out-String)
     if ($again -notmatch '(?m)^  [+~]') { Pass 'stratum aspire is idempotent' } else { Fail 'stratum aspire rewrote files' }
+    Invoke-Dotnet $StratumDll cache on --path (Join-Path $sys 'orders')
+    Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
+    $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if ($hostCode -like '*var systemCache = builder.AddRedis("cache");*' -and ([regex]::Matches($hostCode, 'WithReference\(systemCache\)')).Count -eq 1 `
+        -and (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw) -like '*Include="Aspire.Hosting.Redis"*') {
+        Pass 'AppHost: a Redis for the services with cache (only they get ConnectionStrings:cache)'
+    } else { Fail 'AppHost cache' }
+    Invoke-Dotnet $StratumDll cache store valkey --path $sys
+    $hostProject = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw
+    $again = (& dotnet $StratumDll aspire --path $sys --name Shop | Out-String)
+    if ((Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw) -like '*builder.AddValkey("cache")*' -and $hostProject -like '*<StratumCache>valkey</StratumCache>*' `
+        -and $hostProject -like '*Include="Aspire.Hosting.Valkey"*' -and $hostProject -notlike '*Aspire.Hosting.Redis*' -and $again -notmatch '(?m)^  [+~]') {
+        Pass 'stratum cache store valkey: another server, its package instead of Redis''s, kept by stratum aspire'
+    } else { Fail 'cache store' }
     $elsewhere = Join-Path $Work 'elsewhere\payments'
     Invoke-Dotnet $StratumDll new Payments -o $elsewhere --package-source $Pkgs
     Invoke-Dotnet $StratumDll workspace add $elsewhere --path $sys
@@ -1124,6 +1170,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     }
     $eventsHtml = $studioHttp.GetStringAsync("$studioBase/events").GetAwaiter().GetResult()
     $runHtml = $studioHttp.GetStringAsync("$studioBase/run").GetAwaiter().GetResult()
+    if ($runHtml.Contains('Servidor de cach') -and $runHtml.Contains('Valkey') -and $runHtml.Contains('arranca en un contenedor para')) { Pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: cache server' }
     if ($runHtml -like '*Gateway (BFF)*' -and $runHtml -like '*/api/v1/orders*' -and $runHtml -like '*Shop.Gateway*') { Pass 'studio: gateway section (mode and routes)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: gateway section' }
     if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders') -and $runHtml.Contains('Initial</span>, para que sus tablas')) { Pass 'studio: run warns about services without migrations (and creates their Initial first)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }
     $studioHttp.Dispose()
@@ -1377,5 +1424,5 @@ finally {
     if ($App -and -not $App.HasExited) { Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue }
     $Http.Dispose()
     Start-Sleep -Milliseconds 300
-    Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue
+    if ($KeepWork) { Write-Host "  (generated services kept in $Work)" } else { Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }
 }

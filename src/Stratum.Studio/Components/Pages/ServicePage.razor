@@ -193,6 +193,7 @@ else
         ("docker", "Docker", L("Dockerfile multi-stage con usuario no-root.", "Multi-stage Dockerfile with a non-root user."), "Dockerfile"),
         ("ci", "CI", L("GitHub Actions: build, test y auditoría de paquetes.", "GitHub Actions: build, test and package audit."), ".github/workflows/ci.yml"),
         ("mcp", L("Servidor MCP", "MCP server"), L("/mcp: el CRUD y las operaciones de las entidades como herramientas para asistentes de IA (con la misma autenticación que la API).", "/mcp: the entities' CRUD and operations as tools for AI assistants (with the same authentication as the API)."), "ModelContextProtocol.AspNetCore"),
+        ("cache", L("Caché", "Cache"), L("Las lecturas de las entidades (GET por id y listas) se guardan en caché y se olvidan al guardar un cambio. Con Aspire, Redis (o Valkey, Garnet) compartido por las instancias.", "The entities' reads (GET by id and lists) are cached and forgotten when a change is saved. With Aspire, Redis (or Valkey, Garnet) shared by the instances."), "Stratum.ServiceDefaults.Caching · HybridCache"),
     ];
 
     protected override void OnInitialized()

@@ -413,9 +413,15 @@ public static partial class EntityCodeGen
             ["TypeContracts"] = TypeContracts(definition),
             ["HttpRequests"] = HttpRequests(definition),
             ["DbContextNamespace"] = clean ? $"{service}.Infrastructure.Persistence" : $"{service}.Api.Data",
+            // ", typeof(global::Shop.Api.Features.Products.Product), ...": the entities whose reads are cached.
+            ["CachedEntityTypes"] = string.Concat(entities.Where(e => IsCached(definition, e)).Select(e => $", typeof(global::{EntityNamespace(definition, e)}.{e.Name})")),
             ["McpExpectedTools"] = string.Join(", ", entities.Where(e => e.IsEditable).Select(e => $"\"list_{WordBoundary().Replace(e.Plural, "_$1").ToLowerInvariant()}\"")),
         };
     }
+
+    /// <summary>The reads of <paramref name="entity"/> (GET by id and lists) are cached: the service has the cache and the entity doesn't opt out.</summary>
+    public static bool IsCached(ServiceDefinition definition, EntityDefinition entity) =>
+        definition is { Features.Cache: true, Persistence: not null, IsWorker: false } && entity is { IsEditable: true } && entity.Cache != false;
 
     /// <summary>The namespace of an entity's class: its feature (vertical slice) or its aggregate in the domain (clean-ddd).</summary>
     public static string EntityNamespace(ServiceDefinition definition, EntityDefinition entity) =>

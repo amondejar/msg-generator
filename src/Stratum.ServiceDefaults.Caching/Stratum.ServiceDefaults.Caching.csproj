@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Stratum.ServiceDefaults</RootNamespace>
+    <IsPackable>true</IsPackable>
+    <Description>Stratum cache for services: HybridCache (in memory, plus Redis, Valkey or Garnet when ConnectionStrings:cache exists) and reads of entities cached with automatic invalidation when EF Core saves them.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Caching.Hybrid" />
+    <PackageReference Include="Aspire.StackExchange.Redis.DistributedCaching" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
+  </ItemGroup>
+
+</Project>

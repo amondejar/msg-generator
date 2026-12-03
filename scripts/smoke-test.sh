@@ -521,6 +521,40 @@ if "${MSG[@]}" feature off docker --path "$LP" >/dev/null 2>&1; then fail "featu
   && "${MSG[@]}" feature off docker --path "$LP" >/dev/null \
   && pass "Program.cs from before 0.12: blocked, converted, then editable" || fail "feature convert"
 
+echo "▶ Cache (stratum cache)"
+"${MSG[@]}" feature on mcp --path "$WORK/full" >/dev/null   # the MCP tools call the cached endpoints too (built online)
+"${MSG[@]}" cache on --path "$WORK/full" >/dev/null
+"${MSG[@]}" cache on --path "$WORK/clean" >/dev/null
+grep -q '"cache": true' "$WORK/full/stratum.json" \
+  && grep -q 'Include="StratumKit.ServiceDefaults.Caching"' "$WORK/full/src/Orders.Api/Orders.Api.csproj" \
+  && grep -q "StratumKit.ServiceDefaults.Caching\" Version=\"$VERSION\"" "$WORK/full/Directory.Packages.props" \
+  && grep -q 'AddStratumCaching("orders")' "$WORK/full/src/Orders.Api/StratumWiring.g.cs" \
+  && grep -q 'WithEntities<global::Orders.Api.Data.OrdersDbContext>(addInterceptors: true, typeof(global::Orders.Api.Features.Products.Product), typeof(global::Orders.Api.Features.Categories.Category), ' "$WORK/full/src/Orders.Api/StratumWiring.g.cs" \
+  && grep -q 'cache.GetOrCreateAsync<Product, ProductResponse?>' "$WORK/full/src/Orders.Api/Features/Products/ProductEndpoints.g.cs" \
+  && grep -q 'cache.InvalidateDeletedAsync<Product>(db, CancellationToken.None)' "$WORK/full/src/Orders.Api/Features/Products/ProductEndpoints.g.cs" \
+  && grep -q 'CachedReadsFollowTheChanges' "$WORK/full/tests/Orders.Api.Tests/Features/ProductEndpointsTests.g.cs" \
+  && grep -q 'await Get(id, db, cache, cancellationToken)' "$WORK/full/src/Orders.Api/Features/Products/ProductMcpTools.g.cs" \
+  && grep -q 'await List(handler, cache, page' "$WORK/clean/src/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
+  && grep -q 'WithEntities<global::Catalog.Infrastructure.Persistence.CatalogDbContext>(addInterceptors: false, typeof(global::Catalog.Domain.Products.Product)' "$WORK/clean/src/Catalog.Api/StratumWiring.g.cs" \
+  && grep -q 'cache.GetOrCreateAsync<Product, PagedResponse<ProductResponse>>' "$WORK/clean/src/Catalog.Api/Features/Products/ProductEndpoints.g.cs" \
+  && pass "cache on: package, wiring (entities, interceptors), cached GET and lists, invalidation after ExecuteDelete, test" || fail "cache on"
+"${MSG[@]}" cache off --entity Category --path "$WORK/full" >/dev/null
+CACHE_STATUS="$("${MSG[@]}" cache --path "$WORK/full")"
+grep -q '"cache": false' "$WORK/full/stratum.json" && ! grep -q 'Categories.Category)' "$WORK/full/src/Orders.Api/StratumWiring.g.cs" \
+  && ! grep -q 'EntityCache cache, HttpContext' "$WORK/full/src/Orders.Api/Features/Categories/CategoryEndpoints.g.cs" \
+  && grep -q 'InvalidateDeletedAsync<Category>' "$WORK/full/src/Orders.Api/Features/Categories/CategoryEndpoints.g.cs" \
+  && [[ "$CACHE_STATUS" == *"[x] Product"* && "$CACHE_STATUS" == *"[ ] Category"* ]] \
+  && pass "cache off --entity: that entity reads from the database (its deletes still forget what points to it)" || fail "cache off --entity: $CACHE_STATUS"
+"${MSG[@]}" cache on --entity Category --path "$WORK/full" >/dev/null
+grep -q 'Categories.Category)' "$WORK/full/src/Orders.Api/StratumWiring.g.cs" && grep -q 'Products.Product)' "$WORK/full/src/Orders.Api/StratumWiring.g.cs" \
+  && pass "cache on --entity adds it back (the others stay)" || fail "cache on --entity"
+CF="$WORK/cache-off"; cp -r "$WORK/features" "$CF"
+"${MSG[@]}" cache on --path "$CF" >/dev/null && "${MSG[@]}" cache off --path "$CF" >/dev/null
+! grep -q 'cache' "$CF/stratum.json" && ! grep -rq 'StratumKit.ServiceDefaults.Caching\|EntityCache\|AddStratumCaching' "$CF/src" "$CF/Directory.Packages.props" \
+  && pass "cache off takes everything out (stratum.json as before)" || fail "cache off"
+rm -rf "$CF"   # a second Shop under $WORK would confuse the events map below
+if grep -rln --include=*.cs --include=*.csproj --exclude-dir=bin --exclude-dir=obj "@stratum:\|{{[A-Za-z-]*}}" "$WORK/full/src" "$WORK/clean/src" "$WORK/full/tests" >/dev/null; then fail "unrendered markers with cache"; fi
+
 echo "▶ Messaging (stratum messaging / stratum events)"
 # Messaging follows usage: publishing turns it on (no order to remember).
 OUT="$("${MSG[@]}" events on Product --path "$FS")"
@@ -738,6 +772,18 @@ grep -q 'AddProject<Projects.Orders_Api>("orders")' "$SYS/Shop.AppHost/StratumSe
   && grep -q 'AddPostgres' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 'AddSqlServer' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && pass "AppHost with both services, their databases and health checks" || fail "AppHost content"
 [[ -z "$("${MSG[@]}" aspire --path "$SYS" --name Shop | grep '^  [+~]')" ]] && pass "stratum aspire is idempotent" || fail "stratum aspire rewrote files"
+"${MSG[@]}" cache on --path "$SYS/orders" >/dev/null
+"${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
+grep -q 'var systemCache = builder.AddRedis("cache");' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && [[ "$(grep -c 'WithReference(systemCache)' "$SYS/Shop.AppHost/StratumServices.g.cs")" == 1 ]] \
+  && grep -q 'Include="Aspire.Hosting.Redis" Version=' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && pass "AppHost: a Redis for the services with cache (only they get ConnectionStrings:cache)" || fail "AppHost cache"
+"${MSG[@]}" cache store valkey --path "$SYS" >/dev/null
+grep -q 'builder.AddValkey("cache")' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q '<StratumCache>valkey</StratumCache>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && grep -q 'Include="Aspire.Hosting.Valkey"' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && ! grep -q 'Aspire.Hosting.Redis' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && [[ -z "$("${MSG[@]}" aspire --path "$SYS" --name Shop | grep '^  [+~]')" ]] \
+  && ! "${MSG[@]}" cache store memcached --path "$SYS" >/dev/null 2>&1 \
+  && pass "stratum cache store valkey: another server, its package instead of Redis's, kept by stratum aspire" || fail "cache store"
 "${MSG[@]}" new Payments -o "$WORK/elsewhere/payments" --package-source "$PKGS" >/dev/null
 "${MSG[@]}" workspace add "$WORK/elsewhere/payments" --path "$SYS" >/dev/null
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
@@ -1076,6 +1122,8 @@ curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/worker.js" | grep -q "work
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/vs/nope.js")" == 404 ]] || fail "studio: unknown editor file is not 404"
 pass "studio serves the code editor (Monaco, embedded)"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
+[[ "$RUN_HTML" == *'Servidor de cach'*'Valkey'*'arranca en un contenedor para'*'Orders'* ]] \
+  && pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" || fail "studio: cache server"
 [[ "$RUN_HTML" == *'Gateway (BFF)'* && "$RUN_HTML" == *'/api/v1/orders'* && "$RUN_HTML" == *'Shop.Gateway'* ]] \
   && pass "studio: gateway section (mode and routes)" || fail "studio: gateway section"
 [[ "$RUN_HTML" == *'Sin migraciones:'*'Orders'*'crea antes su migración'* ]] \

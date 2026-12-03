@@ -43,7 +43,7 @@ internal static partial class Cli
                                                  Pasa una entidad anterior a 0.10 al formato editable
           stratum feature list|on|off <feature>... [--path <carpeta>] [--dry-run]
                                                  Activa o desactiva features en un servicio existente
-                                                 (observability, openApi, resilience, auth, tests, docker, ci)
+                                                 (observability, openApi, resilience, auth, tests, docker, ci, mcp, cache)
           stratum feature convert [--path] [--dry-run]
                                                  Pasa un Program.cs anterior a 0.12 a StratumWiring.g.cs
           stratum messaging on --broker kafka|azureServiceBus|inMemory [--path] [--dry-run]
@@ -97,6 +97,10 @@ internal static partial class Cli
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
           stratum database [list] | drop <base> [--yes] | schema <Servicio>  [--path <sistema>]
                                                  Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
+          stratum cache [status] | on [--entity <Entidad>]... | off [--entity <Entidad>]...  [--path <servicio>] [--dry-run]
+                                                 Caché de las lecturas de las entidades (GET y listas), olvidada al guardarlas
+          stratum cache store redis|valkey|garnet  [--path <sistema>]
+                                                 Servidor de caché del sistema en Aspire (Redis por defecto)
           stratum identity [status] | keycloak | none  [--path <sistema>]
                                                  Proveedor de identidad local (Keycloak) para el BFF y los servicios, en aspire run
           stratum replica list | add <carpeta del publicador> <Entidad> [--fields "Name, Email"]
@@ -131,6 +135,7 @@ internal static partial class Cli
           --[no-]resilience        Reintentos/timeout/circuit breaker en HttpClient
           --[no-]auth              JWT bearer, autenticado por defecto      (off)
           --[no-]mcp               Servidor MCP en /mcp con las entidades   (off)
+          --[no-]cache             Caché de lecturas (HybridCache + Redis)  (off)
           --[no-]tests             Tests de integración
           --[no-]docker            Dockerfile
           --[no-]ci                GitHub Actions
@@ -203,6 +208,7 @@ internal static partial class Cli
             "github" => GitHub(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
             "identity" => Identity(args[1..], output),
+            "cache" => CacheCommand(args[1..], output),
             "database" => Database(args[1..], output),
             "templates" => Templates(args[1..], output),
             "import" => Import(args[1..], output),
@@ -1341,6 +1347,133 @@ internal static partial class Cli
         "  · Ajustes de un módulo: Modules:<nombre>:<clave> (p. ej. Modules__orders__Auth__Audience).\n" +
         "  · Sacar un módulo a su propio microservicio: stratum monolith extract <Servicio> (--move-data: con sus datos); volver: include.\n" +
         "  · aspire run arranca el gateway con todo dentro. Para volver a microservicios: stratum monolith off (--move-data: con sus datos)";
+    }
+
+    private static int CacheCommand(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum cache [status] | on [--entity <Entidad>]... | off [--entity <Entidad>]...  [--path <servicio>] [--dry-run]\n" +
+                             "     stratum cache store redis|valkey|garnet  [--path <carpeta del sistema>]";
+        var path = ".";
+        var dryRun = false;
+        var positional = new List<string>();
+        var entities = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--dry-run": dryRun = true; break;
+                case "--entity" or "-e": entities.AddRange(Value(args, ref i, args[i]).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i].ToLowerInvariant());
+                    break;
+            }
+        }
+
+        var action = positional.Count == 0 ? "status" : positional[0];
+        if (action == "store")
+        {
+            if (positional.Count != 2 || entities.Count > 0)
+            {
+                throw new StratumException(usage);
+            }
+
+            if (ServiceGenerator.FindDefinition(path) is not null)
+            {
+                throw new StratumException("Esta carpeta es un servicio. El servidor de caché es del sistema: ejecútalo en la carpeta que contiene tus servicios (o usa --path).");
+            }
+
+            var name = AspireGenerator.DefaultSystemName(path);
+            var services = AspireGenerator.Discover(path);
+            var result = AspireGenerator.Generate(path, name, services, cache: positional[1]);
+            var store = AspireGenerator.CacheStore(path, name) ?? AspireGenerator.CacheRedis;
+            output.WriteLine($"✔ {result.AppHostName}: servidor de caché {store}");
+            foreach (var file in result.Created)
+            {
+                output.WriteLine($"  + {file}");
+            }
+
+            foreach (var file in result.Updated)
+            {
+                output.WriteLine($"  ~ {file}");
+            }
+
+            if (!AspireGenerator.UsesCache(services))
+            {
+                output.WriteLine("Ningún servicio usa todavía la caché: actívala en los que quieras (stratum cache on --path <servicio>).");
+            }
+
+            return 0;
+        }
+
+        if (positional.Count > 1 || action is not ("status" or "on" or "off"))
+        {
+            throw new StratumException(usage);
+        }
+
+        if (ServiceGenerator.FindDefinition(path) is null)
+        {
+            throw new StratumException($"'{Path.GetFullPath(path)}' no es un servicio de Stratum (no tiene stratum.json). Usa --path <servicio>.");
+        }
+
+        var current = ServicePlanner.Load(path);
+        var named = entities.Select(e => ServicePlanner.FindEntity(current, e).Name).ToHashSet(StringComparer.Ordinal);
+        if (action == "status")
+        {
+            output.WriteLine(current.Features.Cache
+                ? $"Caché: activada (HybridCache; con Aspire, el servidor de caché del sistema). Caducidad: Caching:Expiration (5 min) y Caching:LocalExpiration (30 s)."
+                : "Caché: desactivada. Actívala: stratum cache on");
+            foreach (var entity in current.Entities)
+            {
+                var cached = EntityCodeGen.IsCached(current, entity);
+                output.WriteLine($"  [{(cached ? "x" : " ")}] {entity.Name}{(current.Features.Cache && !cached ? entity.IsEditable ? " (excluida: stratum cache on --entity " + entity.Name + ")" : " (formato anterior a 0.10)" : string.Empty)}");
+            }
+
+            if (current.Features.Cache && current.Persistence is null)
+            {
+                output.WriteLine("  Sin entidades: inyecta EntityCache o HybridCache en tu código para cachear lo tuyo.");
+            }
+
+            return 0;
+        }
+
+        var features = current.Features with { Cache = action == "on" || current.Features.Cache };
+        var updated = ServicePlanner.SetFeatures(path, current, features);
+        IReadOnlyList<EntityDefinition> marked = action switch
+        {
+            // on: every entity; on --entity: those (turning the cache on, only those; already on, the others stay as they are).
+            "on" when named.Count == 0 => [.. current.Entities.Select(e => e with { Cache = null })],
+            "on" => [.. current.Entities.Select(e => named.Contains(e.Name) ? e with { Cache = null } : current.Features.Cache ? e : e with { Cache = false })],
+            // off --entity: those out; off: the cache goes (and with it every mark).
+            _ when named.Count > 0 => [.. current.Entities.Select(e => named.Contains(e.Name) ? e with { Cache = false } : e)],
+            _ => [.. current.Entities.Select(e => e with { Cache = null })],
+        };
+        if (action == "off" && named.Count == 0)
+        {
+            updated = ServicePlanner.SetFeatures(path, current, current.Features with { Cache = false });
+        }
+
+        updated = updated with { Entities = marked };
+        var plan = ServicePlanner.Plan(path, current, updated, new GenerationOptions { Team = TeamTemplates.Find(path) });
+        PrintPlan(output, plan, dryRun);
+        if (!dryRun && plan.Changes.Count > 0)
+        {
+            plan.Apply();
+            if (updated.Features.Cache != current.Features.Cache)
+            {
+                output.WriteLine(updated.Features.Cache
+                    ? "La caché del sistema (Redis; otro: stratum cache store valkey|garnet) entra en el AppHost con: stratum aspire (o Ejecutar sistema en el Studio)."
+                    : "Actualiza el AppHost (stratum aspire) para que deje de pasarle el servidor de caché.");
+            }
+        }
+
+        return 0;
     }
 
     private static int Identity(string[] args, TextWriter output)

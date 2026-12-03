@@ -108,6 +108,31 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
         Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(item)).StatusCode);
     }
 
+    // @stratum:if cached
+
+    [Fact]
+    public async Task CachedReadsFollowTheChanges()
+    {
+        using var client = {{TestClient}};
+        var item = await CreateAsync(client, await SampleRequestAsync(client));
+        var list = new Uri($"{Collection}?pageSize={PagedResponse<{{Entity}}Response>.MaxPageSize}", UriKind.Relative);
+        Assert.NotNull(await client.GetFromJsonAsync<{{Entity}}Response>(item));                       // cached now
+        Assert.NotNull(await client.GetFromJsonAsync<PagedResponse<{{Entity}}Response>>(list));
+
+        var changed = await ChangedRequestAsync(client);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PutAsJsonAsync(item, changed)).StatusCode);
+        var fetched = await client.GetFromJsonAsync<{{Entity}}Response>(item);
+        Assert.NotNull(fetched);
+        AssertSameData(changed, fetched);                                                              // not the cached copy
+
+        Assert.Equal(HttpStatusCode.NoContent, (await client.DeleteAsync(item)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(item)).StatusCode);
+        var page = await client.GetFromJsonAsync<PagedResponse<{{Entity}}Response>>(list);
+        Assert.NotNull(page);
+        Assert.DoesNotContain(page.Items, e => item.ToString().EndsWith($"/{e.Id}", StringComparison.Ordinal));
+    }
+    // @stratum:end
+
     [Fact]
     public async Task UnknownIdReturnsNotFound()
     {

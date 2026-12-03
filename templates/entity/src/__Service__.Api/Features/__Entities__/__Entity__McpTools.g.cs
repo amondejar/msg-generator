@@ -9,6 +9,9 @@ using ModelContextProtocol.Server;
 // @stratum:if publishEvents
 using Stratum.Messaging;
 // @stratum:end
+// @stratum:if entityCache
+using Stratum.ServiceDefaults;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -23,17 +26,29 @@ public static partial class {{Entity}}Endpoints
     [Description("Lists {{Entities}} (paged; oldest first unless sorted).")]
     public static async Task<string> ListTool(
         {{Service}}DbContext db,
+        // @stratum:if cached
+        EntityCache cache,
+        // @stratum:end
         [Description("Page, from 1.")] int? page,
         [Description("Items per page.")] int? pageSize, {{McpListFilterParameters}}
         [Description("Sort by: {{SortFieldsText}}; \"-\" in front for descending (optional).")] string? sort,
         [Description("Text to look for in {{SearchFieldsText}}, ignoring case (optional).")] string? search,
         CancellationToken cancellationToken) =>
+        // @stratum:if cached
+        McpResults.ToJson(await List(db, cache, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        // @stratum:else
         McpResults.ToJson(await List(db, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        // @stratum:end
 
     [McpServerTool(Name = "get_{{entity_snake}}", Title = "Get a {{Entity}}", ReadOnly = true, Idempotent = true, OpenWorld = false)]
     [Description("Gets one {{Entity}} by id.")]
+    // @stratum:if cached
+    public static async Task<string> GetTool(Guid id, {{Service}}DbContext db, EntityCache cache, CancellationToken cancellationToken) =>
+        McpResults.ToJson(await Get(id, db, cache, cancellationToken));
+    // @stratum:else
     public static async Task<string> GetTool(Guid id, {{Service}}DbContext db, CancellationToken cancellationToken) =>
         McpResults.ToJson(await Get(id, db, cancellationToken));
+    // @stratum:end
 
     [McpServerTool(Name = "create_{{entity_snake}}", Title = "Create a {{Entity}}", OpenWorld = false)]
     [Description("Creates a {{Entity}} and returns it with its id.")]
@@ -80,11 +95,22 @@ public static partial class {{Entity}}Endpoints
         // @stratum:if publishDeleted
         IEventBus bus,
         // @stratum:end
+        // @stratum:if entityCache
+        EntityCache cache,
+        // @stratum:end
         CancellationToken cancellationToken) =>
+        // @stratum:if entityCache
+        // @stratum:if publishDeleted
+        McpResults.ToJson(await Delete(id, db, bus, cache, cancellationToken));
+        // @stratum:else
+        McpResults.ToJson(await Delete(id, db, cache, cancellationToken));
+        // @stratum:end
+        // @stratum:else
         // @stratum:if publishDeleted
         McpResults.ToJson(await Delete(id, db, bus, cancellationToken));
         // @stratum:else
         McpResults.ToJson(await Delete(id, db, cancellationToken));
+        // @stratum:end
         // @stratum:end
 }
 // @stratum:end

@@ -178,6 +178,9 @@ public sealed class EntityDraft
     /// <summary>Publish {Entity}Created/Updated/Deleted integration events (needs messaging in the service).</summary>
     public bool PublishEvents { get; set; }
 
+    /// <summary>Its reads are cached when the service has the cache (stratum.json: entity "cache": false to opt out).</summary>
+    public bool Cache { get; set; } = true;
+
     public List<PropertyDraft> Properties { get; } = [];
 
     public List<OperationDraft> Operations { get; } = [];
@@ -204,7 +207,7 @@ public sealed class EntityDraft
 
     public static EntityDraft From(EntityDefinition entity, bool isNew = false)
     {
-        var draft = new EntityDraft { Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes };
+        var draft = new EntityDraft { Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes, Cache = entity.Cache != false };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
         draft.Operations.AddRange((entity.Operations ?? []).Select(OperationDraft.From));
         return draft;

@@ -92,6 +92,20 @@ internal static class StratumWiring
         // @stratum:end
 
         builder.AddFeatures();              // entities of stratum.json
+        // @stratum:if cache
+        // Cache: HybridCache, plus Redis / Valkey / Garnet with Aspire (ConnectionStrings:cache), shared by the instances.
+        // @stratum:if entityCache
+        // The reads of the entities (GET by id and lists) are cached and forgotten when EF Core saves a change to them.
+        builder.AddStratumCaching("{{service-kebab}}")
+            // @stratum:if cleanDdd
+            .WithEntities<global::{{DbContextNamespace}}.{{Service}}DbContext>(addInterceptors: false{{CachedEntityTypes}});
+            // @stratum:else
+            .WithEntities<global::{{DbContextNamespace}}.{{Service}}DbContext>(addInterceptors: true{{CachedEntityTypes}});
+            // @stratum:end
+        // @stratum:else
+        builder.AddStratumCaching("{{service-kebab}}");   // inject EntityCache or HybridCache in your code
+        // @stratum:end
+        // @stratum:end
         // @stratum:if replicas
         builder.Services.AddReplicaLoading();   // initial load of the replicas (after the database migrator: it reads them)
         // @stratum:end

@@ -18,6 +18,9 @@
     <!-- @stratum:if auth -->
     <PackageReference Include="StratumKit.ServiceDefaults.Authentication" />
     <!-- @stratum:end -->
+    <!-- @stratum:if cache -->
+    <PackageReference Include="StratumKit.ServiceDefaults.Caching" />
+    <!-- @stratum:end -->
     <!-- @stratum:if kafka -->
     <PackageReference Include="StratumKit.Messaging.Kafka" />
     <!-- @stratum:end -->

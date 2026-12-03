@@ -8,6 +8,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
@@ -23,6 +24,7 @@
     <ProjectReference Include="..\..\src\Stratum.ServiceDefaults.OpenTelemetry\Stratum.ServiceDefaults.OpenTelemetry.csproj" />
     <ProjectReference Include="..\..\src\Stratum.ServiceDefaults.Resilience\Stratum.ServiceDefaults.Resilience.csproj" />
     <ProjectReference Include="..\..\src\Stratum.ServiceDefaults.Authentication\Stratum.ServiceDefaults.Authentication.csproj" />
+    <ProjectReference Include="..\..\src\Stratum.ServiceDefaults.Caching\Stratum.ServiceDefaults.Caching.csproj" />
   </ItemGroup>
 
 </Project>

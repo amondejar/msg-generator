@@ -725,6 +725,38 @@ agregado la suya (`cancel_order`). Las herramientas llaman a los mismos métodos
 misma validación, las mismas comprobaciones de referencias, reglas de negocio, eventos y autenticación (con `auth`, el
 cliente MCP envía el mismo token). Un test generado (`McpTests.g.cs`) comprueba el handshake y la lista de herramientas.
 
+### Caché de lecturas (`stratum cache`)
+
+```bash
+stratum cache on                       # o: stratum new Orders --cache; en el Studio, Servicio → Features → Caché
+stratum cache off --entity Payment     # una entidad que debe leerse siempre de la base de datos
+stratum cache                          # estado: qué entidades se cachean
+stratum cache store valkey --path .    # el servidor del sistema en Aspire: redis (por defecto), valkey o garnet
+```
+
+Con la caché, `GET /api/v1/<entidades>/{id}` y los listados (por página, orden, búsqueda y filtros) leen a través de
+[HybridCache](https://learn.microsoft.com/aspnet/core/performance/caching/hybrid): la primera vez de la base de datos y
+después de la memoria del servicio y, con Aspire, de un **Redis** (o Valkey, o Garnet: el mismo protocolo) que comparten
+todas las instancias. **No hay que invalidar a mano**: un interceptor de EF Core ve lo que guarda `SaveChanges` y olvida las
+lecturas de esas entidades, también cuando cambia un elemento de una de sus listas o cuando se borra algo a lo que apuntan
+(`on delete: cascade` o `set null`); dentro de una transacción tuya, otra vez al confirmarla. El `DELETE` generado
+(que usa `ExecuteDelete`) las olvida él mismo. Funciona igual en vertical slice y en clean + DDD, y en el monolito modular.
+
+- **Qué cachear:** todas las entidades del servicio, salvo las que excluyas (`--entity`, o el check **Caché** de la entidad
+  en el Studio). Excluye las que cambian a cada momento o deben leerse siempre recién salidas de la base de datos.
+- **Configuración** (sección `Caching` de appsettings): `Expiration` (5 min), `LocalExpiration` (30 s: lo que una instancia
+  guarda en su propia memoria; el cambio hecho en otra instancia le llega, como mucho, pasado ese tiempo) y `Enabled`
+  (`false` lee siempre de la base de datos, útil para descartar la caché al investigar un problema).
+- **Tu código:** inyecta `EntityCache` y usa `cache.GetOrCreateAsync<Order, T>("clave", ct => ..., cancellationToken)`:
+  se olvida con los cambios de `Order` como lo generado. Tras `ExecuteUpdate`/`ExecuteDelete` o SQL tuyo (no pasan por
+  `SaveChanges`), llama a `cache.InvalidateAsync<Order>()`. Para lo que no depende de entidades, `cache.Cache` es el
+  `HybridCache`.
+- **Aspire:** con algún servicio con caché, el AppHost arranca el servidor de caché (`cache`) y se lo pasa solo a esos
+  servicios (`ConnectionStrings:cache`). Si el servidor no está, el servicio sigue funcionando: lee de la base de datos.
+  Sin Aspire ni `ConnectionStrings:cache`, cada instancia cachea en su memoria.
+- Un test generado por entidad (`CachedReadsFollowTheChanges`) comprueba que tras un `PUT` o un `DELETE` el `GET` y el
+  listado ya no devuelven lo cacheado.
+
 ## Importar una especificación OpenAPI
 
 ```bash
@@ -1211,6 +1243,7 @@ Uno por feature, para que quien no use una no arrastre sus dependencias:
 | `Stratum.ServiceDefaults.OpenTelemetry` | `AddStratumOpenTelemetry("servicio")` | OpenTelemetry |
 | `Stratum.ServiceDefaults.Resilience` | `AddStratumResilience()`, `AddStratumServiceDiscovery()` | Microsoft.Extensions.Http.Resilience, Microsoft.Extensions.ServiceDiscovery |
 | `Stratum.ServiceDefaults.Authentication` | `AddStratumAuthentication()` (sección `Auth`) | JwtBearer |
+| `Stratum.ServiceDefaults.Caching` | `AddStratumCaching("servicio").WithEntities<TContext>(...)`, `EntityCache` (sección `Caching`) | HybridCache, Aspire StackExchange.Redis, EF Core |
 
 Todos comparten versión con Stratum (`<Version>` en `Directory.Build.props`). Las versiones de sus dependencias viven en `Directory.Packages.props` de este repo; un servicio generado solo fija `Stratum.*`.
 
@@ -1224,7 +1257,7 @@ Todos comparten versión con Stratum (`<Version>` en `Directory.Build.props`). L
 | Logs JSON en producción y legibles en desarrollo | `auth`: JWT bearer, autenticado por defecto (**off** por defecto) |
 | Configuración validada al arrancar (`AddValidatedOptions<T>`) | `tests`, `docker`, `ci` |
 | API versionada (`/api/v1`) y puerto local estable por servicio | `mcp`: servidor MCP en `/mcp` con las entidades (**off** por defecto) |
-| `Idempotency-Key` en POST/PUT/PATCH/DELETE | |
+| `Idempotency-Key` en POST/PUT/PATCH/DELETE | `cache`: lecturas en caché (HybridCache + Redis), olvidadas al guardar (**off** por defecto) |
 
 ## Cómo funciona
 
@@ -1393,6 +1426,7 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 49. ✅ Aviso de versiones nuevas de Stratum en nuget.org y actualización con un botón en el Studio (`stratum update`).
 50. ✅ Ver los datos de las bases de datos del sistema desde el Studio (Bases de datos → Ver datos: tablas y primeras filas, solo lectura).
 51. ✅ Editor de código en el Studio (Monaco, el de VS Code): colores, buscar, errores de compilación en sus líneas y plantillas de Stratum.
-52. ⏳ Caché (HybridCache con Redis, Valkey o Garnet en Aspire), con invalidación automática al cambiar las entidades.
+52. ✅ Caché de lecturas (`stratum cache`): HybridCache con Redis, Valkey o Garnet en Aspire, olvidada sola al guardar las entidades.
 53. ⏳ IntelliSense en el editor del Studio (Roslyn: tipos y miembros de tu código, errores mientras escribes).
+54. ⏳ Caché, fases 2 y 3: tareas programadas en una sola instancia (bloqueo en Redis), sesión del gateway BFF compartida y caché de salida en el gateway.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
