@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Stratum.Studio.Components;
+using Stratum.Studio.Editor;
 using Stratum.Studio.State;
 
 namespace Stratum.Studio;
@@ -41,6 +42,7 @@ public static class StudioServer
         var app = builder.Build();
         app.UseAntiforgery();
         app.MapStaticAssets();
+        app.MapMonaco();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
         DesignerApi.Map(app, options);
         EntityDesignerApi.Map(app, options);

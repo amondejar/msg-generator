@@ -1069,6 +1069,12 @@ for p in services events spec run system/files system/databases templates servic
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"
+for p in vs/loader.js vs/editor/editor.main.js vs/editor/editor.main.css vs/basic-languages/csharp/csharp.js worker.js; do
+  [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/$p")" == 200 ]] || fail "studio: code editor file $p"
+done
+curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/worker.js" | grep -q "workerMain.js" || fail "studio: editor worker bootstrap"
+[[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/vs/nope.js")" == 404 ]] || fail "studio: unknown editor file is not 404"
+pass "studio serves the code editor (Monaco, embedded)"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Gateway (BFF)'* && "$RUN_HTML" == *'/api/v1/orders'* && "$RUN_HTML" == *'Shop.Gateway'* ]] \
   && pass "studio: gateway section (mode and routes)" || fail "studio: gateway section"

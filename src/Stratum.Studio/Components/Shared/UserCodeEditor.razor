@@ -1,5 +1,7 @@
-@implements IDisposable
+@implements IAsyncDisposable
 @inject StudioState State
+@inject IJSRuntime JS
+@inject BuildRunner Builds
 
 @* The list and the editor of the user's own files under Root (UserCode): "Your code" of a service and "System code". *@
 @{ var root = Root; var files = Files(root); }
@@ -14,7 +16,7 @@
         <div class="files" style="max-height: 62vh; overflow-y: auto">
             @foreach (var file in files.Where(f => string.IsNullOrWhiteSpace(filter) || f.Path.Contains(filter.Trim(), StringComparison.OrdinalIgnoreCase)))
             {
-                <button type="button" class="@(file.Path == selected ? "sel" : "")" title="@file.Path" @onclick="() => Open(root, file.Path)">
+                <button type="button" class="@(file.Path == selected ? "sel" : "")" title="@file.Path" @onclick="() => OpenAsync(root, file.Path)">
                     <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; flex: 1">&lrm;@file.Path</span>
                     @if (file.Path == selected && Dirty) { <small style="color: var(--warn)">●</small> }
                 </button>
@@ -25,7 +27,7 @@
             <div class="stack" style="gap: 8px; margin-top: 8px">
                 <input type="text" class="mono" placeholder="@Placeholder" @bind="newPath" @bind:event="oninput" aria-label="@L("Ruta del archivo nuevo", "Path of the new file")" />
                 <span class="hint">@L("Desde la carpeta de arriba. Un .cs nuevo empieza con el namespace de su carpeta.", "From the folder above. A new .cs starts with the namespace of its folder.")</span>
-                <div><button type="button" class="btn" disabled="@string.IsNullOrWhiteSpace(newPath)" @onclick="() => Create(root)">@L("Crear", "Create")</button></div>
+                <div><button type="button" class="btn" disabled="@string.IsNullOrWhiteSpace(newPath)" @onclick="() => CreateAsync(root)">@L("Crear", "Create")</button></div>
             </div>
         </details>
     </section>
@@ -39,17 +41,44 @@
         {
             <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
                 <span class="mono" style="flex: 1; min-width: 200px; overflow-wrap: anywhere">@selected @if (Dirty) { <span style="color: var(--warn)"> · @L("sin guardar", "not saved")</span> }</span>
-                <button type="button" class="btn btn-primary" data-save @onclick="() => Save(root)">@L("Guardar", "Save")</button>
+                <button type="button" class="btn btn-primary" data-save @onclick="() => SaveFromButton(root)">@L("Guardar", "Save")</button>
                 <button type="button" class="btn" disabled="@(!Dirty)" @onclick="Discard">@L("Descartar", "Discard")</button>
                 <OpenInEditor Path="@System.IO.Path.Combine(root, selected)" Compact="true" />
             </div>
-            <textarea class="code-editor" spellcheck="false" autocomplete="off" @bind="content" aria-label="@selected"></textarea>
-            <span class="hint">
-                @L("Ctrl+S guarda; Tab sangra. Se respetan los saltos de línea y el BOM del archivo.", "Ctrl+S saves; Tab indents. The file's line endings and BOM are kept.")
-                @if (selected.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        }
+        @* Monaco lives in this element: Blazor never renders inside it, and it stays while files change. *@
+        <div @ref="host" class="code-host" style="height: 62vh; min-height: 320px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; @(selected is null || !monacoReady ? "display: none" : string.Empty)"></div>
+        @if (selected is not null)
+        {
+            @if (!monacoReady)
+            {
+                <textarea class="code-editor" spellcheck="false" autocomplete="off" @bind="content" aria-label="@selected"></textarea>
+            }
+            @if (selected.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) && BuildTarget is not null)
+            {
+                var issues = IssuesHere();
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <button type="button" class="btn" disabled="@Builds.IsBusy(BuildTarget)" @onclick="BuildAsync"><Icon Name="build" Size="15" /> @(Builds.IsBusy(BuildTarget) ? L("Compilando…", "Building…") : L("Compilar", "Build"))</button>
+                    @if (builtAt is not null)
+                    {
+                        <span class="hint">@(issues.Count == 0
+                            ? L(BuildErrors == 0 ? "✔ Compila sin errores." : $"Sin errores en este archivo ({BuildErrors} en otros: mira Compilar y probar).",
+                                BuildErrors == 0 ? "✔ Builds with no errors." : $"No errors in this file ({BuildErrors} in others: see Build and test).")
+                            : L($"{issues.Count(i => i.IsError)} error(es) y {issues.Count(i => !i.IsError)} aviso(s) en este archivo:", $"{issues.Count(i => i.IsError)} error(s) and {issues.Count(i => !i.IsError)} warning(s) in this file:"))</span>
+                    }
+                </div>
+                @foreach (var issue in issues.Take(20))
                 {
-                    @L(@<text> Después, <a href="service/build">compila</a> para ver si hay errores.</text>, @<text> Then <a href="service/build">build</a> to see any errors.</text>)
+                    <button type="button" class="link" style="text-align: left; background: none; border: 0; padding: 0; cursor: pointer; color: @(issue.IsError ? "var(--err)" : "var(--warn)")" @onclick="() => RevealAsync(issue)">
+                        <span class="mono">@L("línea", "line") @issue.Line</span> · <span class="mono">@issue.Code</span> @issue.Message
+                    </button>
                 }
+            }
+            <span class="hint">
+                @(monacoReady
+                    ? L("Ctrl+S guarda · Ctrl+F busca · Ctrl+Espacio sugiere (las plantillas de Stratum empiezan por «s»: sendpoint, shandler, sjob, slog, sfind…). Se respetan los saltos de línea y el BOM del archivo.",
+                        "Ctrl+S saves · Ctrl+F finds · Ctrl+Space suggests (Stratum's snippets start with \"s\": sendpoint, shandler, sjob, slog, sfind…). The file's line endings and BOM are kept.")
+                    : L("Ctrl+S guarda; Tab sangra. Se respetan los saltos de línea y el BOM del archivo.", "Ctrl+S saves; Tab indents. The file's line endings and BOM are kept."))
             </span>
         }
     </section>
@@ -76,7 +105,154 @@
 
     private bool Dirty => selected is not null && Normalize(content) != Normalize(saved);
 
+    private ElementReference host;
+    private DotNetObjectReference<UserCodeEditor>? self;
+    private readonly string editorId = Guid.NewGuid().ToString("N");
+    private bool monacoReady;
+    private bool monacoFailed;
+    private string? shownInEditor;
+    private DateTimeOffset? builtAt;
+
+    /// <summary>The folder built by "Compilar" (the service; null for the system's code).</summary>
+    [Parameter]
+    public string? BuildTarget { get; set; }
+
     protected override void OnInitialized() => State.Changed += OnChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (selected is null || monacoFailed)
+        {
+            return;
+        }
+
+        if (!monacoReady)
+        {
+            self ??= DotNetObjectReference.Create(this);
+            monacoReady = await JS.InvokeAsync<bool>("stratumCode.create", editorId, host, content, Language(selected), selected, self);
+            monacoFailed = !monacoReady;
+            shownInEditor = ShownKey;
+            await ShowMarkersAsync();
+            StateHasChanged();
+            return;
+        }
+
+        if (shownInEditor != ShownKey)
+        {
+            shownInEditor = ShownKey;
+            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected), selected);
+            await ShowMarkersAsync();
+        }
+    }
+
+    [JSInvokable]
+    public Task EditorChanged(string file, string value) => InvokeAsync(() =>
+    {
+        if (file == selected)
+        {
+            content = value;
+            StateHasChanged();
+        }
+    });
+
+    [JSInvokable]
+    public Task EditorSave(string file, string value) => InvokeAsync(() =>
+    {
+        if (file == selected)
+        {
+            content = value;
+            Save(Root);
+            StateHasChanged();
+        }
+    });
+
+    private string ShownKey => Root + "|" + selected;
+
+    private static string Language(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".cs" => "csharp",
+        ".json" => "json",
+        ".yml" or ".yaml" => "yaml",
+        ".xml" or ".csproj" or ".props" or ".targets" or ".slnx" or ".config" => "xml",
+        ".md" => "markdown",
+        ".razor" or ".cshtml" => "razor",
+        ".html" or ".htm" => "html",
+        ".css" => "css",
+        ".js" => "javascript",
+        ".sql" => "sql",
+        ".ps1" => "powershell",
+        ".sh" => "shell",
+        _ => Path.GetFileName(path).Equals("Dockerfile", StringComparison.OrdinalIgnoreCase) ? "dockerfile" : "plaintext",
+    };
+
+    private int BuildErrors => BuildTarget is not null && Builds.Report(BuildRunner.Build, BuildTarget) is { } report ? report.Errors.Count : 0;
+
+    /// <summary>The errors and warnings of the last build in the open file.</summary>
+    private IReadOnlyList<BuildIssue> IssuesHere()
+    {
+        if (selected is null || BuildTarget is null || Builds.Report(BuildRunner.Build, BuildTarget) is not { } report)
+        {
+            return [];
+        }
+
+        var file = Path.GetFullPath(Path.Combine(Root, selected));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return [.. report.Errors.Concat(report.Warnings)
+            .Where(i => i.File is { Length: > 0 } f && i.Line is not null && string.Equals(SafeFullPath(f, BuildTarget), file, comparison))
+            .OrderBy(i => i.IsError ? 0 : 1).ThenBy(i => i.Line)];
+    }
+
+    private static string SafeFullPath(string path, string relativeTo)
+    {
+        try
+        {
+            return Path.GetFullPath(Path.IsPathRooted(path) ? path : Path.Combine(relativeTo, path));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return path;
+        }
+    }
+
+    private async Task ShowMarkersAsync()
+    {
+        if (!monacoReady)
+        {
+            return;
+        }
+
+        var markers = IssuesHere().Select(i => new { line = i.Line ?? 1, column = i.Column ?? 0, message = $"{i.Code}: {i.Message}", error = i.IsError }).ToArray();
+        await JS.InvokeVoidAsync("stratumCode.setMarkers", editorId, markers);
+    }
+
+    private async Task BuildAsync()
+    {
+        if (BuildTarget is null)
+        {
+            return;
+        }
+
+        await SyncFromEditorAsync();
+        if (Dirty)
+        {
+            Save(Root);   // the build compiles what's on disk
+        }
+
+        var job = Builds.Start(BuildRunner.Build, BuildTarget, L("Compilar", "Build"));
+        StateHasChanged();
+        await job.Completion;
+        builtAt = DateTimeOffset.Now;
+        await ShowMarkersAsync();
+        StateHasChanged();
+    }
+
+    private async Task RevealAsync(BuildIssue issue)
+    {
+        if (monacoReady && issue.Line is { } line)
+        {
+            await JS.InvokeVoidAsync("stratumCode.reveal", editorId, line, issue.Column ?? 1);
+        }
+    }
 
     private void OnChanged() => InvokeAsync(() =>
     {
@@ -84,7 +260,22 @@
         StateHasChanged();
     });
 
-    public void Dispose() => State.Changed -= OnChanged;
+    public async ValueTask DisposeAsync()
+    {
+        State.Changed -= OnChanged;
+        if (monacoReady)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("stratumCode.dispose", editorId);
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+
+        self?.Dispose();
+    }
 
     private IReadOnlyList<UserCodeFile> Files(string root)
     {
@@ -122,6 +313,33 @@
         }
     }
 
+    private async Task SaveFromButton(string root)
+    {
+        await SyncFromEditorAsync();
+        Save(root);
+    }
+
+    /// <summary>Takes what's on screen now, without waiting for the editor's last change to arrive.</summary>
+    private async Task SyncFromEditorAsync()
+    {
+        if (monacoReady && selected is not null && await JS.InvokeAsync<string?>("stratumCode.getValue", editorId) is { } latest)
+        {
+            content = latest;
+        }
+    }
+
+    private async Task OpenAsync(string root, string path)
+    {
+        await SyncFromEditorAsync();
+        Open(root, path);
+    }
+
+    private async Task CreateAsync(string root)
+    {
+        await SyncFromEditorAsync();
+        Create(root);
+    }
+
     private void Save(string root)
     {
         if (selected is null)
@@ -142,10 +360,14 @@
         }
     }
 
-    private void Discard()
+    private async Task Discard()
     {
         content = saved;
         message = null;
+        if (monacoReady)
+        {
+            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected ?? string.Empty), selected);
+        }
     }
 
     private void Create(string root)

@@ -24,7 +24,7 @@ else
                                  @<text>Your own files of @draft.Name: handlers, custom endpoints, appsettings… Stratum created them once and never touches them again. Edit them here, also with the Studio on another machine. The <span class="mono">*.g.cs</span> aren't listed: they're Stratum's and regenerated from the model.</text>)</p>
         </div>
 
-        <UserCodeEditor Root="@root" Placeholder="@($"src/{draft.Name}.Api/Features/…/MyRules.cs")" />
+        <UserCodeEditor Root="@root" BuildTarget="@root" Placeholder="@($"src/{draft.Name}.Api/Features/…/MyRules.cs")" />
     </main>
 }
 

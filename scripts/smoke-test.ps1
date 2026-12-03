@@ -1115,7 +1115,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js') {
+    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }
@@ -1128,6 +1128,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders') -and $runHtml.Contains('Initial</span>, para que sus tablas')) { Pass 'studio: run warns about services without migrations (and creates their Initial first)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }
     $studioHttp.Dispose()
     Pass 'studio pages render and blazor.web.js is served (interactive UI)'
+    Pass 'studio serves the code editor (Monaco, embedded)'
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: event map' }
 

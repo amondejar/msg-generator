@@ -33,6 +33,24 @@ operaciones, appsettings, `.http`…), también con el Studio en otra máquina: 
 sus saltos de línea y su BOM, y **+ Archivo nuevo** crea uno con el namespace de su carpeta. No salen los `*.g.cs`, el
 `stratum.json` ni `bin`/`obj`: lo de Stratum se cambia con el modelo. Después, **Compilar y probar** dice si compila.
 
+El editor es Monaco, el de VS Code, incluido en el Studio (funciona sin internet): colores por lenguaje (C#, JSON,
+YAML, XML, Razor, SQL, PowerShell…), Ctrl+F para buscar y reemplazar, varios cursores, plegar bloques y Ctrl+S para
+guardar. En un `.cs`, **Compilar** guarda, compila el servicio y marca los errores y avisos en sus líneas (subrayados y
+en una lista: un clic lleva a la línea). Ctrl+Espacio sugiere las plantillas de Stratum, que empiezan por `s`:
+
+| Plantilla | Escribe |
+|---|---|
+| `sendpoints` | `MapCustomEndpoints(RouteGroupBuilder group)` con un endpoint |
+| `sendpoint` | un endpoint (`Task<IResult>` con `CancellationToken`) |
+| `shandler` | `HandleAsync` de lo que hace un servicio al recibir un evento |
+| `sjob` | `RunAsync` de una tarea programada |
+| `slog` | un log con `[LoggerMessage]` |
+| `sfind` | buscar por id y devolver 404 si no está |
+| `snotfound`, `sproblem` | devolver 404, o 400 con el motivo |
+
+Aún no completa los tipos y miembros de tu código (eso es IntelliSense con Roslyn, en el roadmap); para eso, el botón
+de abrir en tu IDE sigue al lado. Si el navegador no puede cargar el editor, sale el cuadro de texto simple de antes.
+
 ```bash
 stratum new Orders                 # servicio completo (vertical slice)
 stratum new Orders --architecture clean-ddd   # Clean Architecture + DDD con eventos de dominio
@@ -1374,4 +1392,7 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 48. ⏳ GitHub, fase 2: versiones por servicio con su release e imagen Docker en GitHub Packages; mantenimiento (`stratum upgrade` en todos con un pull request por servicio, Dependabot).
 49. ✅ Aviso de versiones nuevas de Stratum en nuget.org y actualización con un botón en el Studio (`stratum update`).
 50. ✅ Ver los datos de las bases de datos del sistema desde el Studio (Bases de datos → Ver datos: tablas y primeras filas, solo lectura).
+51. ✅ Editor de código en el Studio (Monaco, el de VS Code): colores, buscar, errores de compilación en sus líneas y plantillas de Stratum.
+52. ⏳ Caché (HybridCache con Redis, Valkey o Garnet en Aspire), con invalidación automática al cambiar las entidades.
+53. ⏳ IntelliSense en el editor del Studio (Roslyn: tipos y miembros de tu código, errores mientras escribes).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

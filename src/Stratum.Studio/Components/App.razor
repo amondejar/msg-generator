@@ -197,6 +197,118 @@
                 window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
                 e.preventDefault();
             });
+            // The code editor of "Your code": Monaco (VS Code's editor), embedded in the Studio (/_studio/monaco).
+            window.stratumCode = (() => {
+                const base = "/_studio/monaco/vs";
+                const editors = {};
+                let loading = null;
+                const load = () => loading ??= new Promise((resolve, reject) => {
+                    if (window.monaco) { resolve(window.monaco); return; }
+                    window.MonacoEnvironment = { getWorkerUrl: () => "/_studio/monaco/worker.js" };
+                    const script = document.createElement("script");
+                    script.src = base + "/loader.js";
+                    script.onerror = () => reject(new Error("monaco loader"));
+                    script.onload = () => {
+                        window.require.config({ paths: { vs: base } });
+                        window.require(["vs/editor/editor.main"], () => {
+                            const monaco = window.monaco;
+                            // The Studio's colours (dark), so the editor looks like the rest of the page.
+                            monaco.editor.defineTheme("stratum", { base: "vs-dark", inherit: true, rules: [], colors: {
+                                "editor.background": "#131821", "editorGutter.background": "#131821",
+                                "editor.lineHighlightBackground": "#1A202C", "editorLineNumber.foreground": "#4B5568",
+                                "editorWidget.background": "#1A202C", "editorWidget.border": "#333C4D",
+                            } });
+                            snippets(monaco);
+                            resolve(monaco);
+                        }, reject);
+                    };
+                    document.head.appendChild(script);
+                });
+                // Stratum's usual pieces, typed with a prefix ("s" + Tab, or Ctrl+Space).
+                const snippets = (monaco) => {
+                    const items = [
+                        ["sendpoints", "Tus endpoints: MapCustomEndpoints", "static partial void MapCustomEndpoints(RouteGroupBuilder group)\n{\n    group.MapGet(\"/${1:ruta}\", ${2:Handler});\n}"],
+                        ["sendpoint", "Un endpoint (minimal API)", "private static async Task<IResult> ${1:Handler}(${2:Guid id}, CancellationToken cancellationToken)\n{\n    $0\n    return TypedResults.Ok();\n}"],
+                        ["shandler", "Lo que hace al recibir un evento", "public async Task HandleAsync(${1:Evento} integrationEvent, MessageContext context, CancellationToken cancellationToken)\n{\n    ArgumentNullException.ThrowIfNull(integrationEvent);\n    $0\n}"],
+                        ["sjob", "El trabajo de una tarea programada", "public async Task RunAsync(CancellationToken cancellationToken)\n{\n    $0\n}"],
+                        ["slog", "Un log con [LoggerMessage]", "[LoggerMessage(Level = LogLevel.${1|Information,Warning,Error,Debug|}, Message = \"${2:Mensaje} {${3:Id}}\")]\nprivate static partial void ${4:LogAlgo}(ILogger logger, ${5:Guid} ${6:id});"],
+                        ["sfind", "Buscar por id (o 404)", "var ${1:item} = await ${2:db}.${3:Items}.FindAsync([${4:id}], cancellationToken);\nif (${1:item} is null)\n{\n    return TypedResults.NotFound();\n}\n$0"],
+                        ["snotfound", "return 404", "return TypedResults.NotFound();"],
+                        ["sproblem", "return 400 con el motivo", "return TypedResults.Problem(\"${1:Motivo}\", statusCode: StatusCodes.Status400BadRequest);"],
+                    ];
+                    monaco.languages.registerCompletionItemProvider("csharp", {
+                        provideCompletionItems: (model, position) => {
+                            const word = model.getWordUntilPosition(position);
+                            const range = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+                            return { suggestions: items.map(([label, detail, text]) => ({
+                                label, detail, documentation: detail, insertText: text, range,
+                                kind: monaco.languages.CompletionItemKind.Snippet,
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            })) };
+                        },
+                    });
+                };
+                return {
+                    // "file" tags every change sent back, so a late change of the previous file never lands on the next one.
+                    async create(id, host, value, language, file, dotnet) {
+                        try {
+                            const monaco = await load();
+                            editors[id]?.editor.dispose();
+                            const editor = monaco.editor.create(host, {
+                                value, language, theme: "stratum", automaticLayout: true, fontSize: 13, tabSize: 4, insertSpaces: true,
+                                minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: "selection",
+                                bracketPairColorization: { enabled: true }, fixedOverflowWidgets: true,
+                            });
+                            const entry = { editor, dotnet, file, timer: null, quiet: false };
+                            editor.onDidChangeModelContent(() => {
+                                if (entry.quiet) return;
+                                clearTimeout(entry.timer);
+                                entry.timer = setTimeout(() => dotnet.invokeMethodAsync("EditorChanged", entry.file, editor.getValue()), 300);
+                            });
+                            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
+                                clearTimeout(entry.timer);
+                                dotnet.invokeMethodAsync("EditorSave", entry.file, editor.getValue());
+                            });
+                            editors[id] = entry;
+                            return true;
+                        } catch (e) {
+                            console.warn("Monaco no se pudo cargar: se usa el editor simple.", e);
+                            return false;
+                        }
+                    },
+                    setValue(id, value, language, file) {
+                        const entry = editors[id]; if (!entry) return;
+                        clearTimeout(entry.timer);
+                        entry.file = file;
+                        const model = entry.editor.getModel();
+                        window.monaco.editor.setModelLanguage(model, language);
+                        if (model.getValue() !== value) {
+                            entry.quiet = true;
+                            try { entry.editor.setValue(value); } finally { entry.quiet = false; }
+                        }
+                        window.monaco.editor.setModelMarkers(model, "stratum-build", []);
+                    },
+                    getValue(id) {
+                        const entry = editors[id]; if (!entry) return null;
+                        clearTimeout(entry.timer);   // the caller takes the value now
+                        return entry.editor.getValue();
+                    },
+                    setMarkers(id, markers) {
+                        const entry = editors[id]; if (!entry) return;
+                        window.monaco.editor.setModelMarkers(entry.editor.getModel(), "stratum-build", markers.map(m => ({
+                            startLineNumber: m.line, startColumn: m.column || 1, endLineNumber: m.line, endColumn: m.column ? m.column + 1 : 1000,
+                            message: m.message, severity: m.error ? window.monaco.MarkerSeverity.Error : window.monaco.MarkerSeverity.Warning,
+                        })));
+                    },
+                    reveal(id, line, column) {
+                        const editor = editors[id]?.editor; if (!editor) return;
+                        editor.revealLineInCenter(line);
+                        editor.setPosition({ lineNumber: line, column: column || 1 });
+                        editor.focus();
+                    },
+                    dispose(id) { editors[id]?.editor.dispose(); delete editors[id]; },
+                };
+            })();
             // The editor of "Your code" (FilesPage): Tab indents, Ctrl+S saves (the change first, so the server has it).
             document.addEventListener("keydown", (e) => {
                 const editor = e.target.closest?.("textarea.code-editor");

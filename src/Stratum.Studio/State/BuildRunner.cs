@@ -4,7 +4,7 @@ using System.Text.RegularExpressions;
 namespace Stratum.Studio.State;
 
 /// <summary>A compiler error or warning, with where it is (to open it in the editor).</summary>
-public sealed record BuildIssue(string Code, string Message, string? File, int? Line, bool IsError);
+public sealed record BuildIssue(string Code, string Message, string? File, int? Line, bool IsError, int? Column = null);
 
 /// <summary>A test that failed and why (first line of its message).</summary>
 public sealed record FailedTest(string Name, string Message);
@@ -38,7 +38,8 @@ public sealed partial class BuildReport
             if (Issue().Match(line) is { Success: true } m)
             {
                 var issue = new BuildIssue(m.Groups["code"].Value, m.Groups["message"].Value.Trim(),
-                    m.Groups["file"].Value, int.TryParse(m.Groups["line"].Value, out var n) ? n : null, m.Groups["kind"].Value == "error");
+                    m.Groups["file"].Value, int.TryParse(m.Groups["line"].Value, out var n) ? n : null, m.Groups["kind"].Value == "error",
+                    int.TryParse(m.Groups["col"].Value, out var c) ? c : null);
                 if (!issues.Any(i => i.Code == issue.Code && i.File == issue.File && i.Line == issue.Line && i.Message == issue.Message))
                 {
                     issues.Add(issue);
@@ -73,7 +74,7 @@ public sealed partial class BuildReport
     }
 
     // C:\x\Order.Ship.cs(12,13): error CS0103: The name 'x' does not exist [C:\x\Orders.Domain.csproj]
-    [GeneratedRegex(@"^\s*(?<file>[^\s(][^(]*?)(\((?<line>\d+)(,\d+)?\))?\s*:\s*(?<kind>error|warning)\s+(?<code>[A-Z]+\d+)\s*:\s*(?<message>.*?)(\s+\[[^\]]+\])?$")]
+    [GeneratedRegex(@"^\s*(?<file>[^\s(][^(]*?)(\((?<line>\d+)(,(?<col>\d+))?\))?\s*:\s*(?<kind>error|warning)\s+(?<code>[A-Z]+\d+)\s*:\s*(?<message>.*?)(\s+\[[^\]]+\])?$")]
     private static partial Regex Issue();
 
     [GeneratedRegex(@"^\s*Failed\s+(?<name>[\w.<>`,\[\]() ""-]+?)\s+\[[^\]]*\]\s*$")]

@@ -15,6 +15,8 @@
     <EmbeddedResource Include="Designer\designer.html" LogicalName="Stratum.Studio.Designer.designer.html" />
     <EmbeddedResource Include="Designer\entity-designer.html" LogicalName="Stratum.Studio.Designer.entity-designer.html" />
     <EmbeddedResource Include="Designer\traces.html" LogicalName="Stratum.Studio.Designer.traces.html" />
+    <!-- The code editor (Monaco, MIT): a trimmed build, served by Editor/MonacoAssets.cs. -->
+    <EmbeddedResource Include="Editor\monaco.zip" LogicalName="Stratum.Studio.Editor.monaco.zip" />
   </ItemGroup>
 
   <ItemGroup>
