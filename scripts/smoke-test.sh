@@ -37,6 +37,9 @@ VERSION="$("${MSG[@]}" --version)"
 HELP_MAIN="$("${MSG[@]}" --help 2>&1)"; HELP_NEW="$("${MSG[@]}" new --help 2>&1)"
 [[ "$HELP_MAIN" == *"stratum new"* && "$HELP_NEW" == *"stratum new"* && "$HELP_MAIN" != *"Exception"* ]] \
   && pass "stratum --help and stratum new --help" || fail "--help: $HELP_MAIN"
+UPDATE_OUT="$(STRATUM_NO_UPDATE_CHECK=1 "${MSG[@]}" update 2>&1 || true)"
+[[ "$UPDATE_OUT" == *"No se pudo consultar nuget.org"* && "$HELP_MAIN" == *"stratum update"* ]] \
+  && pass "stratum update: without nuget.org (or turned off) it says so and goes on" || fail "stratum update: $UPDATE_OUT"
 
 # The global NuGet cache keeps packages by id+version: drop old Stratum.* builds so we test the ones just packed.
 GLOBAL="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //')"

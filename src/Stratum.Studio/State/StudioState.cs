@@ -17,6 +17,17 @@ public sealed class StudioOptions
 
     /// <summary>Local folder with packed Stratum.* packages, passed to new services (see "stratum new --package-source").</summary>
     public string? PackageSource { get; init; }
+
+    /// <summary>The port it listens on (an update opens it again on the same one).</summary>
+    public int Port { get; init; } = 5150;
+}
+
+/// <summary>Whether there's a newer Stratum on nuget.org: asked once per Studio (and at most every 12 hours).</summary>
+public sealed class StratumUpdateCheck
+{
+    private readonly Lazy<Task<string?>> latest = new(() => StratumUpdates.LatestAsync());
+
+    public Task<string?> LatestAsync() => latest.Value;
 }
 
 public sealed record WorkspaceService(string Directory, ServiceDefinition Definition);

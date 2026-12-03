@@ -88,6 +88,10 @@ try {
     $helpMain = (& dotnet $StratumDll --help 2>&1 | Out-String)
     $helpNew = (& dotnet $StratumDll new --help 2>&1 | Out-String)
     if ($helpMain -like '*stratum new*' -and $helpNew -like '*stratum new*' -and $helpMain -notlike '*Exception*') { Pass 'stratum --help and stratum new --help' } else { Fail "--help: $helpMain" }
+    $env:STRATUM_NO_UPDATE_CHECK = '1'
+    $updateOut = (Get-DotnetOutput $StratumDll update) -join "`n"
+    Remove-Item Env:STRATUM_NO_UPDATE_CHECK
+    if ($updateOut.Contains('No se pudo consultar nuget.org') -and $helpMain -like '*stratum update*') { Pass 'stratum update: without nuget.org (or turned off) it says so and goes on' } else { Fail "stratum update: $updateOut" }
 
     # The global NuGet cache keeps packages by id+version: drop old Stratum.* builds so we test the ones just packed.
     $globalLine = (& dotnet nuget locals global-packages --list | Out-String).Trim()

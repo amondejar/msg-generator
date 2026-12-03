@@ -153,6 +153,26 @@ restauración). Si un servicio se queda con paquetes de otra versión, el Studio
 y **Ejecutar**, con el botón **Actualizar paquetes** (lo mismo que `stratum upgrade`: solo cambia `Directory.Packages.props` y
 `stratumVersion`).
 
+
+### Versiones nuevas de Stratum
+
+El Studio comprueba en nuget.org si hay una versión nueva de Stratum (como mucho cada 12 horas; sin conexión no dice
+nada) y lo avisa en el menú lateral con el botón **Actualizar Stratum**: el Studio se cierra, se instala la versión nueva
+(`dotnet tool update`) y se vuelve a abrir en la misma dirección; la página se recarga sola. En Windows lo hace en una
+ventana propia, donde se ve qué pasa. `stratum studio` lo avisa también al arrancar.
+
+```bash
+stratum update          # ¿hay una versión nueva?
+stratum update --yes    # la instala (cuando se cierra este proceso)
+```
+
+- Antes, cierra los otros Stratum abiertos (el servidor MCP de un asistente, otra terminal): bloquean sus archivos y la
+  actualización fallaría (la ventana lo explica y dice el comando para repetirla).
+- Después, el Studio avisa de los servicios con paquetes `StratumKit.*` anteriores y los pone al día con su botón
+  (como `stratum upgrade`).
+- Un Stratum compilado desde su código (no instalado como herramienta de .NET) se actualiza con `git pull`.
+- `STRATUM_NO_UPDATE_CHECK=1` lo desactiva.
+
 ## Plantillas del equipo (`.stratum`)
 
 Stratum trae sus convenciones, pero las que mandan son las de tu equipo. Pon una carpeta `.stratum` en la raíz de tu repo
@@ -1340,4 +1360,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 46. ⏳ Ventana de compatibilidad para cambios que rompen contratos (el evento lleva el dato viejo y el nuevo durante una versión).
 47. ✅ El sistema en GitHub (`stratum github`): publicar (un repositorio para todo el sistema o uno por servicio), estado con CI y pull requests, subir cambios con pull request, bajar cambios, clonar.
 48. ⏳ GitHub, fase 2: versiones por servicio con su release e imagen Docker en GitHub Packages; mantenimiento (`stratum upgrade` en todos con un pull request por servicio, Dependabot).
+49. ✅ Aviso de versiones nuevas de Stratum en nuget.org y actualización con un botón en el Studio (`stratum update`).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

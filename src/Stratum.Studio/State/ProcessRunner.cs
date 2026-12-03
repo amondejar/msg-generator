@@ -82,6 +82,9 @@ public sealed partial class ProcessRunner : IDisposable
 
     public bool IsRunning(string key) => Get(key)?.Status == JobStatus.Running;
 
+    /// <summary>Whether any job is running (the system, a build...).</summary>
+    public bool AnyRunning => _jobs.Values.Any(j => j.Status == JobStatus.Running);
+
     /// <param name="environment">Extra environment variables (e.g. DOTNET_CLI_UI_LANGUAGE=en for parseable output).</param>
     /// <param name="onLine">Called with every line of output, besides keeping the last lines in the job.</param>
     public ProcessJob Start(string key, string title, string workingDirectory, string fileName, IReadOnlyList<string> arguments, Regex? urlDetector = null,

@@ -1,0 +1,90 @@
+@using Microsoft.Extensions.Hosting
+@inject StratumUpdateCheck Updates
+@inject StudioOptions Options
+@inject ProcessRunner Runner
+@inject IJSRuntime JS
+@inject IHostApplicationLifetime Lifetime
+
+@if (latest is not null)
+{
+    <div class="msg ok" role="status" style="margin: 6px 0; display: grid; gap: 6px">
+        <span>@L($"Hay una versión nueva de Stratum: {latest} (tienes {StratumInfo.Version}).", $"There's a new Stratum: {latest} (you have {StratumInfo.Version}).")</span>
+        @if (!install.CanUpdate)
+        {
+            <span class="hint">@L("Este Stratum está compilado desde su código: actualízalo con git pull y compilándolo.", "This Stratum is built from its code: update it with git pull and building it.")</span>
+        }
+        else if (status is not null)
+        {
+            <span>@status</span>
+        }
+        else if (!confirm)
+        {
+            <button type="button" class="btn btn-primary" @onclick="() => confirm = true">@L("Actualizar Stratum", "Update Stratum")</button>
+        }
+        else
+        {
+            <span class="hint">
+                @L("El Studio se cierra, se actualiza y se vuelve a abrir en esta misma dirección (la página se recarga sola).", "The Studio closes, updates and opens again at this same address (the page reloads by itself).")
+                @if (Runner.AnyRunning)
+                {
+                    <b> @L("Lo que esté en marcha desde el Studio (el sistema, compilaciones) se para.", "Whatever is running from the Studio (the system, builds) stops.")</b>
+                }
+                @L(" Cierra antes otros Stratum abiertos (el servidor MCP de un asistente, otra terminal): bloquean sus archivos.", " Close other running Stratum first (an assistant's MCP server, another terminal): they lock its files.")
+            </span>
+            <div class="row" style="gap: 6px">
+                <button type="button" class="btn btn-primary" @onclick="UpdateAsync">@L("Actualizar ahora", "Update now")</button>
+                <button type="button" class="btn" @onclick="() => confirm = false">@L("Cancelar", "Cancel")</button>
+            </div>
+            <span class="hint mono">@StratumUpdates.UpdateCommand(install, latest)</span>
+        }
+    </div>
+}
+
+@code {
+    private readonly StratumInstall install = StratumUpdates.Install();
+    private string? latest;
+    private bool confirm;
+    private string? status;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var found = await Updates.LatestAsync();
+        latest = StratumUpdates.IsNewer(found, StratumInfo.Version) ? found : null;
+    }
+
+    private async Task UpdateAsync()
+    {
+        if (latest is null)
+        {
+            return;
+        }
+
+        var (started, message) = StratumUpdates.StartUpdate(latest, install, Environment.ProcessId, Directory.GetCurrentDirectory(), (Options.Workspace, Options.Port));
+        status = message;
+        if (!started)
+        {
+            return;
+        }
+
+        status = L($"Actualizando a {latest}… {message} La página se recargará cuando el Studio vuelva.", $"Updating to {latest}… The page reloads when the Studio is back.");
+        StateHasChanged();
+
+        // The page waits for the Studio to go away and come back (same address), then reloads.
+        await JS.InvokeVoidAsync("eval", """
+            (() => {
+                let down = false, tries = 0;
+                const timer = setInterval(() => {
+                    if (++tries > 150) { clearInterval(timer); return; }
+                    fetch('/', { cache: 'no-store' })
+                        .then(r => { if (r.ok && down) { clearInterval(timer); location.reload(); } })
+                        .catch(() => { down = true; });
+                }, 2000);
+            })();
+            """);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(1500);
+            Lifetime.StopApplication();
+        });
+    }
+}

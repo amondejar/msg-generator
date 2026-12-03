@@ -91,6 +91,7 @@ internal static partial class Cli
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
+          stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
           stratum github check | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
                          | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
@@ -200,6 +201,7 @@ internal static partial class Cli
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
             "github" => GitHub(args[1..], output),
+            "update" => UpdateStratum(args[1..], output),
             "identity" => Identity(args[1..], output),
             "database" => Database(args[1..], output),
             "templates" => Templates(args[1..], output),
@@ -556,8 +558,10 @@ internal static partial class Cli
             Workspace = isService ? Path.GetDirectoryName(full)! : full,
             OpenService = isService ? Path.GetFileName(full) : null,
             PackageSource = packageSource,
+            Port = port,
         };
 
+        await NoticeNewVersionAsync(output).ConfigureAwait(false);
         await StudioServer.RunAsync(options, port, openBrowser, output).ConfigureAwait(false);
         return 0;
     }
@@ -1093,6 +1097,59 @@ internal static partial class Cli
 
             default:
                 throw new StratumException(usage);
+        }
+    }
+
+    /// <summary>"stratum update": a newer Stratum on nuget.org; with --yes, installed once this process exits.</summary>
+    private static int UpdateStratum(string[] args, TextWriter output)
+    {
+        var yes = args.Contains("--yes");
+        if (args.Any(a => a != "--yes"))
+        {
+            throw new StratumException("Uso: stratum update [--yes]");
+        }
+
+        var latest = StratumUpdates.LatestAsync(useCache: false).GetAwaiter().GetResult();
+        if (latest is null)
+        {
+            output.WriteLine("No se pudo consultar nuget.org (¿sin conexión?, ¿STRATUM_NO_UPDATE_CHECK?).");
+            return 1;
+        }
+
+        if (!StratumUpdates.IsNewer(latest, StratumInfo.Version))
+        {
+            output.WriteLine($"✔ Stratum {StratumInfo.Version} es la última versión.");
+            return 0;
+        }
+
+        var install = StratumUpdates.Install();
+        output.WriteLine($"Hay una versión nueva de Stratum: {latest} (tienes {StratumInfo.Version}).");
+        if (!install.CanUpdate)
+        {
+            output.WriteLine("Este Stratum está compilado desde su código: actualízalo con git pull y compilándolo.");
+            return 0;
+        }
+
+        if (!yes)
+        {
+            output.WriteLine($"Para instalarla: stratum update --yes  (o: {StratumUpdates.UpdateCommand(install, latest)})");
+            return 0;
+        }
+
+        var (started, message) = StratumUpdates.StartUpdate(latest, install, Environment.ProcessId, Directory.GetCurrentDirectory(), restartStudio: null);
+        output.WriteLine(started ? $"✔ {message} Cierra antes otros Stratum abiertos (el Studio, el servidor MCP de un asistente)." : $"✕ {message}");
+        output.WriteLine("  Después, en tus servicios: stratum upgrade (o el aviso «Actualizar» del Studio).");
+        return started ? 0 : 1;
+    }
+
+    /// <summary>One line when nuget.org has a newer Stratum (never waits more than 2 seconds).</summary>
+    private static async Task NoticeNewVersionAsync(TextWriter output)
+    {
+        var check = StratumUpdates.LatestAsync();
+        if (await Task.WhenAny(check, Task.Delay(2000)).ConfigureAwait(false) == check
+            && await check.ConfigureAwait(false) is { } latest && StratumUpdates.IsNewer(latest, StratumInfo.Version))
+        {
+            await output.WriteLineAsync($"ℹ Hay una versión nueva de Stratum: {latest} (tienes {StratumInfo.Version}). Actualízala desde el Studio o con: stratum update --yes").ConfigureAwait(false);
         }
     }
 

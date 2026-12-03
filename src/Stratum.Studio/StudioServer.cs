@@ -28,6 +28,7 @@ public static class StudioServer
         builder.Logging.SetMinimumLevel(LogLevel.Error);   // keep the console clean; the UI reports problems
 
         builder.Services.AddSingleton(options);
+        builder.Services.AddSingleton<StratumUpdateCheck>();
         builder.Services.AddScoped<StudioState>();
         builder.Services.AddSingleton<ProcessRunner>();   // disposed on shutdown: kills every process it started
         builder.Services.AddSingleton<Toolchain>();
