@@ -1,0 +1,96 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace Stratum.Core.GitHub;
+
+/// <summary>The result of running git or gh.</summary>
+public sealed record ToolResult(int ExitCode, string Output, string Error)
+{
+    public bool Ok => ExitCode == 0;
+
+    /// <summary>What went wrong, in one or two lines (the error, or the output when there's none).</summary>
+    public string Problem
+    {
+        get
+        {
+            var text = string.IsNullOrWhiteSpace(Error) ? Output : Error;
+            var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            return lines.Length == 0 ? $"código {ExitCode}" : string.Join(" ", lines.TakeLast(3));
+        }
+    }
+}
+
+/// <summary>
+/// git and the GitHub CLI (gh), run as processes: Stratum keeps no token. gh signs in once ("gh auth login") and git
+/// uses its credentials. Neither may ask anything on the terminal (GIT_TERMINAL_PROMPT=0, GH_PROMPT_DISABLED=1).
+/// </summary>
+public static class GitHubTools
+{
+    /// <summary>Overrides the executables (tests): "git" and "gh" on the PATH by default.</summary>
+    public static string GitExecutable { get; set; } = "git";
+
+    public static string GhExecutable { get; set; } = "gh";
+
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
+
+    public static ToolResult Git(string directory, params string[] arguments) => Run(GitExecutable, directory, arguments, null, DefaultTimeout);
+
+    public static ToolResult Gh(string directory, params string[] arguments) => Run(GhExecutable, directory, arguments, null, DefaultTimeout);
+
+    public static ToolResult GhWithInput(string directory, string input, params string[] arguments) =>
+        Run(GhExecutable, directory, arguments, input, DefaultTimeout);
+
+    public static ToolResult Run(string file, string directory, IReadOnlyList<string> arguments, string? input, TimeSpan timeout)
+    {
+        var info = new ProcessStartInfo(file)
+        {
+            WorkingDirectory = directory,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = input is not null,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
+        };
+        foreach (var argument in arguments)
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+        info.Environment["GH_PROMPT_DISABLED"] = "1";
+        info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
+        info.Environment["NO_COLOR"] = "1";
+        try
+        {
+            using var process = Process.Start(info)!;
+            var output = process.StandardOutput.ReadToEndAsync();
+            var error = process.StandardError.ReadToEndAsync();
+            if (input is not null)
+            {
+                process.StandardInput.Write(input);
+                process.StandardInput.Close();
+            }
+
+            if (!process.WaitForExit(timeout))
+            {
+                try
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+                catch (InvalidOperationException)
+                {
+                }
+
+                return new ToolResult(-1, string.Empty, $"{Path.GetFileName(file)} no respondió en {timeout.TotalSeconds:0} s.");
+            }
+
+            return new ToolResult(process.ExitCode, output.Result.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd(), error.Result.Trim());   // the start matters: git status --porcelain
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            return new ToolResult(-1, string.Empty, $"No se encuentra '{file}'.");
+        }
+    }
+}

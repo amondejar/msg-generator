@@ -802,6 +802,39 @@ stratum aspire --path C:/servicios                            # el AppHost lo in
 
 En el Studio, **Nuevo servicio → Ubicación** (con un explorador de carpetas) y **Añadir un servicio de otra carpeta** hacen lo mismo.
 
+## El sistema en GitHub (`stratum github`)
+
+Publica el sistema en GitHub y lo mantiene: qué ha cambiado en cada servicio, su CI y sus pull requests. Usa **git** y
+**gh** (la herramienta oficial de GitHub: `winget install GitHub.cli` y después `gh auth login`, una vez); Stratum no guarda
+ninguna contraseña ni token.
+
+```bash
+stratum github check                                   # git, gh y con qué cuenta de GitHub
+stratum github publish --path C:/servicios             # enseña qué repositorios creará; con --yes los crea y sube el sistema
+stratum github publish --layout service --yes          # un repositorio por microservicio (más el del sistema)
+stratum github status                                  # por repositorio y servicio: cambios, commits por subir/bajar, CI y PRs
+stratum github save "Renombrar Name a Title"           # rama + commit + push + pull request (enlazados si son varios)
+stratum github save "Arreglo" --services orders        # solo los cambios de Orders
+stratum github save "Typo" --direct                    # sin pull request: a la rama actual
+stratum github update                                  # tras fusionar: vuelve a main, al día, y borra las ramas fusionadas
+stratum github clone acme/shop                         # baja el sistema entero (y los repositorios de sus servicios)
+```
+
+- **Un repositorio para todo el sistema** (por defecto, `--layout system`): un cambio que toca varios servicios es un solo
+  pull request, y Aspire, el gateway y el monolito modular funcionan tal cual. GitHub solo lee los workflows de la raíz:
+  Stratum escribe uno por servicio (`.github/workflows/orders.yml`, que solo se ejecuta si cambia `orders/`) y otro que
+  compila el AppHost (`system.yml`). Los regenera al publicar y al subir cambios; el que quite su primera línea es tuyo.
+- **Un repositorio por microservicio** (`--layout service`): cada servicio con el suyo (`acme/shop-orders`, con su
+  `ci.yml` de siempre) y el del sistema con el AppHost y el gateway (su `.gitignore` deja fuera las carpetas de los
+  servicios). Un cambio que toca varios abre un pull request en cada uno, enlazados entre sí: fusiónalos a la vez.
+  Un servicio que vive fuera de la carpeta del sistema tiene siempre su propio repositorio.
+- Los repositorios son privados (`--public` para públicos), van en tu cuenta o en `--owner <organización>` y quedan
+  apuntados en `stratum.workspace.json` (`"github"`), para que `stratum github clone` lo baje todo.
+- `main` queda protegida (los cambios entran por pull request; tú, como administrador, puedes saltártelo). En los planes
+  gratuitos de GitHub no se puede en repositorios privados: Stratum lo dice y sigue.
+- En el Studio: **Sistema → GitHub** (publicar, estado con el CI de cada servicio, subir cambios marcando servicios, bajar
+  cambios). Asistentes de IA: `github_status` y `github_save`.
+
 ## Mensajería entre servicios (Kafka o Azure Service Bus)
 
 ```bash
@@ -1305,4 +1338,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 44. ⏳ Un usuario de base de datos por módulo, con permisos solo sobre su esquema.
 45. ✅ Los servicios que escuchan siguen los cambios del publicador (contrato, réplica, renombrados) y la réplica se recarga sola si cambian sus datos.
 46. ⏳ Ventana de compatibilidad para cambios que rompen contratos (el evento lleva el dato viejo y el nuevo durante una versión).
+47. ✅ El sistema en GitHub (`stratum github`): publicar (un repositorio para todo el sistema o uno por servicio), estado con CI y pull requests, subir cambios con pull request, bajar cambios, clonar.
+48. ⏳ GitHub, fase 2: versiones por servicio con su release e imagen Docker en GitHub Packages; mantenimiento (`stratum upgrade` en todos con un pull request por servicio, Dependabot).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

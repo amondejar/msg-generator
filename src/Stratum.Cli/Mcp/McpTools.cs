@@ -329,6 +329,18 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["move_data"] = new JsonObject { ["type"] = "boolean", ["description"] = "Lleva los datos: el esquema de cada servicio (PostgreSQL) pasa de su base propia a la compartida del monolito (on) o al revés (off), con su historial de migraciones. Lo que el destino tuviera en ese esquema se sustituye. Con el sistema parado." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("github_status", "Estado en GitHub",
+            "Cómo está el sistema en GitHub (stratum github): por repositorio, la rama, los cambios sin subir, los commits por subir y por bajar y sus pull requests abiertos; por servicio, sus cambios y su último CI (con el enlace si falló). Necesita git y gh con sesión iniciada.",
+            new JsonObject(), [], ReadOnly: true),
+        new("github_save", "Subir cambios a GitHub",
+            "Sube los cambios del sistema a GitHub: en cada repositorio con cambios, una rama con su commit y su pull request (si tocan varios repositorios, los pull requests van enlazados), o directo a la rama actual (direct). El sistema tiene que estar publicado (stratum github publish). Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["message"] = new JsonObject { ["type"] = "string", ["description"] = "Qué se ha cambiado: el mensaje del commit y el título del pull request." },
+                ["services"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Solo los cambios de estos servicios (por defecto, todos)." },
+                ["direct"] = new JsonObject { ["type"] = "boolean", ["description"] = "Sin pull request: commit y push a la rama actual." },
+                ["apply"] = Apply(),
+            }, ["message"], ReadOnly: false),
         new("set_identity", "Proveedor de identidad local",
             "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -438,6 +450,12 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
             "set_monolith" => SetMonolith(args, apply),
+            "github_status" => Run(["github", "status", "--path", root]),
+            "github_save" => apply
+                ? Run(["github", "save", Str(args, "message"), .. Flag(args, "direct", "--direct"),
+                    .. args["services"] is JsonArray services && services.Count > 0 ? new[] { "--services", string.Join(",", services.Select(n => n!.GetValue<string>())) } : [],
+                    "--path", root])
+                : new ToolOutcome(Run(["github", "status", "--path", root]).Text + "\n\n(Plan: no se ha subido nada. Repite con \"apply\": true para subirlo.)"),
             "set_identity" => SetIdentity(args, apply),
             "databases" => Databases(args, apply),
             "remove_service" => RemoveService(args, apply),

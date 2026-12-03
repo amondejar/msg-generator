@@ -800,6 +800,14 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $printAfter -ne $printBefore -and (Get-Content (Join-Path $fwStore 'src\Store.Api\Replicas\ReplicaLoading.g.cs') -Raw).Contains('__StratumReplicas')) {
         Pass 'a renamed field reaches the services that copy it (contract, replica, pending rename; the replica reloads)'
     } else { $follow | Out-Host; Fail 'consumers follow the publisher' }
+
+    # GitHub (0.56): the publish plan (one repository for the system, or one per service), without gh and without writing.
+    $ghPlan = (Get-DotnetOutput $StratumDll github publish --owner acme --path $fw) -join "`n"
+    $ghPlanSvc = (Get-DotnetOutput $StratumDll github publish --owner acme --layout service --path $fw) -join "`n"
+    if ($ghPlan.Contains('acme/follow') -and $ghPlan.Contains('(inventory, store)') -and $ghPlan.Contains('.github/workflows/inventory.yml') `
+        -and $ghPlanSvc.Contains('acme/follow-store') -and -not (Test-Path (Join-Path $fw '.git'))) {
+        Pass 'github publish: the plan (one repository for the system, or one per service) without writing anything'
+    } else { $ghPlan | Out-Host; Fail 'github publish plan' }
     # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
     $mailer = Join-Path $sys 'mailer'
     $wk = Join-Path $mailer 'src\Mailer.Api'

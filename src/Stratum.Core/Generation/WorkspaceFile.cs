@@ -20,6 +20,11 @@ public sealed class WorkspaceFile
     [JsonPropertyName("services")]
     public List<string> Services { get; init; } = [];
 
+    /// <summary>Where the system lives on GitHub (stratum github publish); null when it isn't published.</summary>
+    [JsonPropertyName("github")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GitHubSettings? GitHub { get; set; }
+
     public static WorkspaceFile Load(string root)
     {
         var path = Path.Combine(root, FileName);
@@ -106,9 +111,43 @@ public sealed class WorkspaceFile
         return Path.IsPathRooted(relative) ? full.Replace('\\', '/') : relative.Replace('\\', '/');
     }
 
+    /// <summary>Records where the system lives on GitHub (null: forgets it).</summary>
+    public static void SaveGitHub(string root, GitHubSettings? settings)
+    {
+        var rootFull = Path.GetFullPath(root);
+        var file = Load(rootFull);
+        file.GitHub = settings;
+        Save(rootFull, file);
+    }
+
     private static void Save(string root, WorkspaceFile file)
     {
         File.WriteAllText(Path.Combine(root, FileName), JsonSerializer.Serialize(file, Json) + "\n");
         File.Delete(Path.Combine(root, LegacyFileName));   // moved to the new name
     }
+}
+
+/// <summary>The system's repositories on GitHub.</summary>
+public sealed class GitHubSettings
+{
+    /// <summary>"system": one repository for the whole system (default); "service": one per service.</summary>
+    [JsonPropertyName("layout")]
+    public string Layout { get; set; } = GitHubLayouts.System;
+
+    /// <summary>The system's repository ("owner/shop"): everything in "system"; the AppHost and the gateway in "service".</summary>
+    [JsonPropertyName("repository")]
+    public string Repository { get; set; } = string.Empty;
+
+    /// <summary>
+    /// The services with a repository of their own ("orders" → "owner/shop-orders"), by their folder relative to the
+    /// system: all of them in "service"; in "system", only those that live outside its folder.
+    /// </summary>
+    [JsonPropertyName("services")]
+    public Dictionary<string, string> Services { get; set; } = [];
+}
+
+public static class GitHubLayouts
+{
+    public const string System = "system";
+    public const string Service = "service";
 }

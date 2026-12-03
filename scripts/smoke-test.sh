@@ -824,7 +824,41 @@ CS
 grep -q 'newName: "Title"' "$FW/store/src/Store.Api/Migrations/20990101000000_FollowCatalog.cs" && ! grep -q 'DropColumn' <<<"$(sed -n '/void Up/,/void Down/p' "$FW/store/src/Store.Api/Migrations/20990101000000_FollowCatalog.cs")" \
   && ! grep -q pendingRenames "$FW/store/stratum.json" \
   && pass "the consumer's migration renames the replica's column (no data lost)" || fail "replica rename migration"
-rm -rf "$FW/shop/src/Shop.Api/Migrations"
+rm -rf "$FW/store/src/Store.Api/Migrations"
+
+# GitHub (0.56): the system as one repository (or one per service); publish, save and update with a fake gh (bare repos).
+GH_PLAN="$("${MSG[@]}" github publish --owner acme --path "$FW" 2>&1)"
+GH_PLAN_SVC="$("${MSG[@]}" github publish --owner acme --layout service --path "$FW" 2>&1)"
+[[ "$GH_PLAN" == *"acme/follow  ← la carpeta del sistema (inventory, store)"* && "$GH_PLAN" == *"+ .github/workflows/inventory.yml"* \
+   && "$GH_PLAN_SVC" == *"acme/follow-store  ← store"* && ! -d "$FW/.git" ]] \
+  && pass "github publish: the plan (one repository for the system, or one per service) without writing anything" || { echo "$GH_PLAN"; fail "github publish plan"; }
+FAKE="$WORK/fake-gh"; REMOTES="$WORK/remotes"; mkdir -p "$FAKE" "$REMOTES"
+cat > "$FAKE/gh" <<GH
+#!/usr/bin/env bash
+case "\$1" in
+  --version) echo "gh version 0.0.0 (smoke)";;
+  api) [[ "\$2" == user ]] && { echo smoke; exit 0; }; cat >/dev/null; echo "HTTP 403: Upgrade to GitHub Pro" >&2; exit 1;;
+  repo) if [[ "\$2" == create ]]; then mkdir -p "$REMOTES/\$3.git" && git init -q --bare -b main "$REMOTES/\$3.git" && git remote add origin "$REMOTES/\$3.git" && git push -q -u origin HEAD; exit \$?; fi
+        if [[ "\$2" == clone ]]; then git clone -q "$REMOTES/\$3.git" "\$4"; exit \$?; fi;;
+  pr) case "\$2" in list) echo "[]";; view) exit 1;; create) echo "\$*" > "$FAKE/pr"; echo "https://github.com/acme/follow/pull/1";; esac;;
+  run) echo "[]";;
+esac
+GH
+chmod +x "$FAKE/gh"
+export GIT_AUTHOR_NAME=Smoke GIT_AUTHOR_EMAIL=smoke@example.com GIT_COMMITTER_NAME=Smoke GIT_COMMITTER_EMAIL=smoke@example.com
+GH_OUT="$(PATH="$FAKE:$PATH" "${MSG[@]}" github publish --owner acme --yes --path "$FW" 2>&1)"
+echo "// cambio" >> "$FW/store/README.md"
+GH_SAVE="$(PATH="$FAKE:$PATH" "${MSG[@]}" github save "Cambio en store" --path "$FW" 2>&1)"
+[[ "$GH_OUT" == *"repositorio acme/follow creado y subido"* && -d "$REMOTES/acme/follow.git" ]] \
+  && head -1 "$FW/.github/workflows/store.yml" | grep -q "Generado por Stratum" && grep -q "paths: \['store/\*\*'" "$FW/.github/workflows/store.yml" \
+  && grep -q "working-directory: store" "$FW/.github/workflows/store.yml" && grep -q '"repository": "acme/follow"' "$FW/stratum.workspace.json" \
+  && [[ "$GH_SAVE" == *"pull request https://github.com/acme/follow/pull/1"* ]] && grep -q -- "--head stratum/cambio-en-store" "$FAKE/pr" \
+  && grep -q "Servicios: Store" "$FAKE/pr" && git -C "$REMOTES/acme/follow.git" rev-parse --verify -q stratum/cambio-en-store >/dev/null \
+  && PATH="$FAKE:$PATH" "${MSG[@]}" github status --path "$FW" | grep -q "Store .*sin cambios" \
+  && PATH="$FAKE:$PATH" "${MSG[@]}" github update --path "$FW" >/dev/null && [[ "$(git -C "$FW" branch --show-current)" == main ]] \
+  && pass "github: published (workflow per service in the root), changes saved as a branch with its pull request, back to main" \
+  || { echo "$GH_OUT"; echo "$GH_SAVE"; fail "github publish / save"; }
+rm -rf "$FW/.git"
 # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
 "${MSG[@]}" new Mailer -o "$SYS/mailer" --worker --package-source "$PKGS" >/dev/null
 "${MSG[@]}" messaging on --broker kafka --path "$SYS/mailer" >/dev/null

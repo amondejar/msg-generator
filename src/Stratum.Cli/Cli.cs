@@ -1,6 +1,7 @@
 using System.Globalization;
 using Stratum.Core;
 using Stratum.Core.Generation;
+using Stratum.Core.GitHub;
 using Stratum.Core.Import;
 using Stratum.Core.Model;
 using Stratum.Core.Templating;
@@ -90,6 +91,8 @@ internal static partial class Cli
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
+          stratum github check | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
+                         | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
           stratum database [list] | drop <base> [--yes] | schema <Servicio>  [--path <sistema>]
                                                  Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
@@ -196,6 +199,7 @@ internal static partial class Cli
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
+            "github" => GitHub(args[1..], output),
             "identity" => Identity(args[1..], output),
             "database" => Database(args[1..], output),
             "templates" => Templates(args[1..], output),
@@ -914,6 +918,182 @@ internal static partial class Cli
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// "stratum github": the system on GitHub (git and gh). One repository for the whole system by default, or one per
+    /// service (--layout service); recorded in stratum.workspace.json.
+    /// </summary>
+    private static int GitHub(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum github check | status [--no-fetch] | publish [--owner <usuario|org>] [--layout system|service] [--name <repo>] [--public] [--yes]" +
+                             " | save \"<mensaje>\" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <carpeta del sistema>]";
+        var path = ".";
+        string? owner = null, layout = null, name = null, services = null;
+        bool yes = false, isPublic = false, direct = false, fetch = true;
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--owner": owner = Value(args, ref i, args[i]); break;
+                case "--layout": layout = Value(args, ref i, args[i]); break;
+                case "--name": name = Value(args, ref i, args[i]); break;
+                case "--services": services = Value(args, ref i, args[i]); break;
+                case "--yes": yes = true; break;
+                case "--public": isPublic = true; break;
+                case "--direct": direct = true; break;
+                case "--no-fetch": fetch = false; break;
+                default:
+                    if (args[i].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        var action = positional.Count > 0 ? positional[0] : "status";
+        var root = Path.GetFullPath(path);
+        void Progress(string line) => output.WriteLine(line);
+        switch (action)
+        {
+            case "check":
+            {
+                var check = GitHubManager.Check();
+                output.WriteLine($"git: {check.Git ?? "no encontrado"}");
+                output.WriteLine($"gh:  {check.Gh ?? "no encontrado"}");
+                output.WriteLine($"GitHub: {(check.Account is { } account ? "sesión iniciada como " + account : "sin sesión")}");
+                if (check.Problem is { } problem)
+                {
+                    output.WriteLine($"⚠ {problem}");
+                }
+
+                return check.Ready ? 0 : 1;
+            }
+
+            case "publish":
+            {
+                // The plan alone needs neither gh nor a session when the owner is given.
+                var check = yes || owner is null ? GitHubManager.Check() : null;
+                if (check is { Ready: false })
+                {
+                    throw new StratumException(check.Problem!);
+                }
+
+                var current = WorkspaceFile.Load(root).GitHub;
+                var plan = GitHubManager.PlanPublish(root, layout ?? current?.Layout ?? GitHubLayouts.System, owner ?? check!.Account!, !isPublic, name);
+                output.WriteLine(plan.Settings.Layout == GitHubLayouts.System
+                    ? $"Un repositorio para todo el sistema ({(isPublic ? "público" : "privado")}):"
+                    : $"Un repositorio por servicio, más el del sistema (AppHost, gateway) ({(isPublic ? "públicos" : "privados")}):");
+                foreach (var target in plan.Targets)
+                {
+                    output.WriteLine($"  · {target.Repository}  ← {(target.RelativeDirectory.Length == 0 ? "la carpeta del sistema" : target.RelativeDirectory)}" +
+                                     $"{(target.Services.Count > 0 && target.RelativeDirectory.Length == 0 ? $" ({string.Join(", ", target.Services)})" : string.Empty)}" +
+                                     $"{(target.ExistingRemote is { } remote ? $" — ya tiene remoto: {remote}" : string.Empty)}");
+                }
+
+                foreach (var workflow in plan.Workflows)
+                {
+                    output.WriteLine($"  + {workflow}");
+                }
+
+                foreach (var problem in plan.Problems)
+                {
+                    output.WriteLine($"✕ {problem}");
+                }
+
+                if (plan.Problems.Count > 0)
+                {
+                    return 1;
+                }
+
+                if (!yes)
+                {
+                    output.WriteLine("Repite con --yes para publicarlo.");
+                    return 0;
+                }
+
+                var ok = GitHubManager.Publish(plan, Progress);
+                output.WriteLine(ok ? "✔ Publicado. Para ver cómo está: stratum github status" : "✕ No se pudo publicar todo (arriba, qué falló). Puedes repetirlo: lo hecho no se repite.");
+                return ok ? 0 : 1;
+            }
+
+            case "status":
+            {
+                var statuses = GitHubManager.Status(root, fetch);
+                foreach (var status in statuses)
+                {
+                    var repository = status.Repository;
+                    output.WriteLine($"{repository.Repository ?? "(sin publicar)"}  [{repository.Label}]");
+                    if (status.IsRepository)
+                    {
+                        output.WriteLine($"  rama {status.Branch}{(status.Branch != status.DefaultBranch ? $" (principal: {status.DefaultBranch})" : string.Empty)}" +
+                                         $" · {status.Changed} cambio(s) sin guardar" +
+                                         (status.HasUpstream ? $" · {status.Ahead} por subir · {status.Behind} por bajar" : " · rama sin subir"));
+                    }
+
+                    foreach (var service in status.Services)
+                    {
+                        var ci = service.LastRun is { } run ? run.State switch { "ok" => "CI ✔", "error" => "CI ✕", "running" => "CI …", var other => "CI " + other } : "CI —";
+                        output.WriteLine($"    {service.Service,-20} {ci,-6} {(service.Changed > 0 ? $"{service.Changed} cambio(s)" : "sin cambios")}" +
+                                         (service.LastRun is { State: "error" } failed ? $"  {failed.Url}" : string.Empty));
+                    }
+
+                    foreach (var pr in status.PullRequests)
+                    {
+                        output.WriteLine($"  PR #{pr.Number} {pr.Title}  {pr.Url}");
+                    }
+
+                    foreach (var note in status.Notes)
+                    {
+                        output.WriteLine($"  · {note}");
+                    }
+                }
+
+                return 0;
+            }
+
+            case "save":
+            {
+                if (positional.Count < 2 || string.IsNullOrWhiteSpace(positional[1]))
+                {
+                    throw new StratumException("Falta el mensaje: stratum github save \"Qué has cambiado\"");
+                }
+
+                var urls = GitHubManager.Save(root, positional[1], direct,
+                    services?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries), Progress);
+                if (urls.Count > 0)
+                {
+                    output.WriteLine($"✔ {(urls.Count == 1 ? "Pull request" : "Pull requests")}: {string.Join("  ", urls)}");
+                    output.WriteLine("  Cuando lo fusiones: stratum github update (vuelve a la rama principal, al día).");
+                }
+
+                return 0;
+            }
+
+            case "update":
+                GitHubManager.Update(root, Progress);
+                return 0;
+
+            case "clone":
+            {
+                if (positional.Count < 2)
+                {
+                    throw new StratumException("Falta el repositorio: stratum github clone <usuario/repo> [carpeta]");
+                }
+
+                var target = GitHubManager.Clone(positional[1], positional.Count > 2 ? positional[2] : null, Progress);
+                output.WriteLine($"✔ Sistema en {target}. Ábrelo con: stratum studio --path \"{target}\"");
+                return 0;
+            }
+
+            default:
+                throw new StratumException(usage);
+        }
     }
 
     private static int Monolith(string[] args, TextWriter output)

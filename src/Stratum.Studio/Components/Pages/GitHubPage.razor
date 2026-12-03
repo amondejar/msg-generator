@@ -1,0 +1,275 @@
+@page "/system/github"
+@inject StudioState State
+
+<PageTitle>GitHub · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>GitHub</h1>
+        <p class="lead">@L("Sube el sistema a GitHub y mantenlo: qué ha cambiado en cada servicio, su CI y sus pull requests. Los cambios se suben en una rama con su pull request; si tocan varios repositorios, los pull requests van enlazados.",
+                             "Put the system on GitHub and keep it there: what changed in each service, its CI and its pull requests. Changes go up on a branch with its pull request; when they touch several repositories, the pull requests are linked.")</p>
+    </div>
+
+    @if (check is null)
+    {
+        <div class="card"><span class="hint">@L("Comprobando git y gh…", "Checking git and gh…")</span></div>
+    }
+    else if (!check.Ready)
+    {
+        <div class="msg warn" role="alert">
+            ⚠ @check.Problem
+            <div class="hint" style="margin-top: 6px">@L("Stratum usa git y gh (la herramienta oficial de GitHub) y no guarda ninguna contraseña: gh inicia sesión una vez en tu equipo.", "Stratum uses git and gh (GitHub's official tool) and keeps no password: gh signs in once on your machine.")</div>
+            <div style="margin-top: 8px"><button type="button" class="btn" @onclick="CheckAsync">@L("Volver a comprobar", "Check again")</button></div>
+        </div>
+    }
+    else
+    {
+        <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+            <span class="hint">@L($"Sesión de GitHub: {check.Account}", $"GitHub session: {check.Account}") · <span class="mono">@check.Gh</span></span>
+            @if (settings is not null)
+            {
+                <button type="button" class="btn" disabled="@busy" @onclick="() => StatusAsync(true)">@(busy ? L("Consultando…", "Looking…") : L("Volver a consultar", "Look again"))</button>
+                <button type="button" class="btn" disabled="@busy" @onclick="UpdateAsync">@L("Bajar cambios", "Pull changes")</button>
+            }
+        </div>
+
+        @if (settings is null)
+        {
+            <section class="card stack" style="gap: 10px">
+                <h2 class="section">@L("Publicar el sistema", "Publish the system")</h2>
+                <label class="row" style="gap: 8px; align-items: center">
+                    <input type="radio" name="layout" checked="@(layout == GitHubLayouts.System)" @onchange="() => { layout = GitHubLayouts.System; plan = null; }" />
+                    <span><b>@L("Un repositorio para todo el sistema", "One repository for the whole system")</b> <span class="hint">@L("(recomendado: un cambio que toca varios servicios es un solo pull request)", "(recommended: a change across services is one pull request)")</span></span>
+                </label>
+                <label class="row" style="gap: 8px; align-items: center">
+                    <input type="radio" name="layout" checked="@(layout == GitHubLayouts.Service)" @onchange="() => { layout = GitHubLayouts.Service; plan = null; }" />
+                    <span><b>@L("Un repositorio por microservicio", "One repository per microservice")</b> <span class="hint">@L("(más el del sistema, con el AppHost y el gateway)", "(plus the system's, with the AppHost and the gateway)")</span></span>
+                </label>
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <label>@L("Usuario u organización", "User or organization") <input class="input" @bind="owner" @bind:after="() => plan = null" style="width: 200px" /></label>
+                    <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" @bind="isPublic" @bind:after="() => plan = null" /> @L("Público", "Public")</label>
+                    <button type="button" class="btn" disabled="@busy" @onclick="PlanAsync">@L("Ver qué se creará", "See what will be created")</button>
+                </div>
+                @if (plan is { } p)
+                {
+                    <ul style="margin: 0">
+                        @foreach (var target in p.Targets)
+                        {
+                            <li><span class="mono">@target.Repository</span> ← @(target.RelativeDirectory.Length == 0 ? L("la carpeta del sistema", "the system's folder") : target.RelativeDirectory)
+                                @if (target.ExistingRemote is { } remote) { <span class="hint"> · @L($"ya tiene remoto: {remote}", $"already has a remote: {remote}")</span> }</li>
+                        }
+                        @foreach (var workflow in p.Workflows)
+                        {
+                            <li class="hint">+ @workflow</li>
+                        }
+                    </ul>
+                    @foreach (var problem in p.Problems)
+                    {
+                        <div class="msg err" role="alert">@problem</div>
+                    }
+                    <div>
+                        <button type="button" class="btn btn-primary" disabled="@(busy || p.Problems.Count > 0)" @onclick="PublishAsync">@(busy ? L("Publicando…", "Publishing…") : L("Publicar", "Publish"))</button>
+                    </div>
+                }
+            </section>
+        }
+        else
+        {
+            <section class="card stack" style="gap: 8px">
+                <h2 class="section">@L("Subir los cambios", "Push the changes")</h2>
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <input class="input" @bind="message" @bind:event="oninput" placeholder="@L("Qué has cambiado", "What you changed")" style="flex: 1; min-width: 260px" />
+                    <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" @bind="direct" /> @L("Sin pull request (directo a la rama actual)", "Without a pull request (straight to the current branch)")</label>
+                    <button type="button" class="btn btn-primary" disabled="@(busy || string.IsNullOrWhiteSpace(message))" @onclick="SaveAsync">@(busy ? L("Subiendo…", "Pushing…") : L("Subir cambios", "Push changes"))</button>
+                </div>
+                <span class="hint">@L("Crea una rama, hace el commit, la sube y abre el pull request. Con los servicios marcados abajo, solo los de esos servicios.", "Creates a branch, commits, pushes it and opens the pull request. With services ticked below, only theirs.")</span>
+            </section>
+
+            @if (statuses is { } list)
+            {
+                @foreach (var status in list)
+                {
+                    <section class="card stack" style="gap: 8px">
+                        <div class="row" style="gap: 10px; align-items: baseline; flex-wrap: wrap">
+                            <h2 class="section" style="margin: 0">@(status.Repository.Repository ?? L("(sin publicar)", "(not published)"))</h2>
+                            <span class="hint">@status.Repository.Label</span>
+                            @if (status.IsRepository)
+                            {
+                                <span class="hint">· @L("rama", "branch") <span class="mono">@status.Branch</span></span>
+                                <span class="hint">· @L($"{status.Changed} cambio(s) sin subir", $"{status.Changed} unpushed change(s)")</span>
+                                @if (status.HasUpstream)
+                                {
+                                    <span class="hint">· @L($"{status.Ahead} commit(s) por subir, {status.Behind} por bajar", $"{status.Ahead} commit(s) to push, {status.Behind} to pull")</span>
+                                }
+                            }
+                        </div>
+                        @if (status.Services.Count > 0)
+                        {
+                            <div class="table">
+                                @foreach (var service in status.Services)
+                                {
+                                    <div class="tr" style="grid-template-columns: auto 1fr 1fr 1fr; align-items: center">
+                                        <input type="checkbox" checked="@selected.Contains(service.Service)" @onchange="e => Toggle(service.Service, (bool)e.Value!)" title="@L("Subir solo los cambios de los servicios marcados", "Push only the changes of the ticked services")" />
+                                        <b>@service.Service</b>
+                                        <span>@(service.Changed > 0 ? L($"{service.Changed} cambio(s)", $"{service.Changed} change(s)") : L("sin cambios", "no changes"))</span>
+                                        <span>
+                                            @if (service.LastRun is { } run)
+                                            {
+                                                <a href="@run.Url" target="_blank" rel="noopener" style="color: @(run.State == "error" ? "var(--err)" : run.State == "ok" ? "var(--ok)" : "inherit")">
+                                                    CI @(run.State switch { "ok" => "✔", "error" => "✕", "running" => "…", var other => other }) <span class="hint">(@run.Branch)</span>
+                                                </a>
+                                            }
+                                            else
+                                            {
+                                                <span class="hint">CI —</span>
+                                            }
+                                        </span>
+                                    </div>
+                                }
+                            </div>
+                        }
+                        @foreach (var pr in status.PullRequests)
+                        {
+                            <div><a href="@pr.Url" target="_blank" rel="noopener">PR #@pr.Number</a> @pr.Title <span class="hint mono">@pr.Branch</span></div>
+                        }
+                        @foreach (var note in status.Notes)
+                        {
+                            <div class="hint">· @note</div>
+                        }
+                    </section>
+                }
+            }
+        }
+
+        @if (log.Count > 0)
+        {
+            <pre class="card mono" style="white-space: pre-wrap; margin: 0">@string.Join("\n", log)</pre>
+        }
+        @if (error is not null)
+        {
+            <div class="msg err" role="alert" style="white-space: pre-wrap">@error</div>
+        }
+    }
+</main>
+
+@code {
+    private GitHubCheck? check;
+    private GitHubSettings? settings;
+    private IReadOnlyList<RepositoryStatus>? statuses;
+    private PublishPlan? plan;
+    private string layout = GitHubLayouts.System;
+    private string owner = string.Empty;
+    private bool isPublic;
+    private bool direct;
+    private bool busy;
+    private string message = string.Empty;
+    private string? error;
+    private readonly List<string> log = [];
+    private readonly HashSet<string> selected = [];
+
+    protected override async Task OnInitializedAsync() => await CheckAsync();
+
+    private async Task CheckAsync()
+    {
+        check = null;
+        check = await Task.Run(GitHubManager.Check);
+        owner = check.Account ?? owner;
+        settings = WorkspaceFile.Load(State.Workspace).GitHub;
+        if (check.Ready && settings is not null)
+        {
+            await StatusAsync(true);
+        }
+    }
+
+    private async Task StatusAsync(bool fetch)
+    {
+        await RunAsync(() => statuses = GitHubManager.Status(State.Workspace, fetch), clearLog: false);
+    }
+
+    private async Task PlanAsync() =>
+        await RunAsync(() => plan = GitHubManager.PlanPublish(State.Workspace, layout, owner.Trim(), !isPublic));
+
+    private async Task PublishAsync()
+    {
+        if (plan is null)
+        {
+            return;
+        }
+
+        var current = plan;
+        await RunAsync(() =>
+        {
+            GitHubManager.Publish(current, Log);
+            settings = WorkspaceFile.Load(State.Workspace).GitHub;
+            plan = null;
+            statuses = GitHubManager.Status(State.Workspace, fetch: false);
+        });
+    }
+
+    private async Task SaveAsync()
+    {
+        var text = message.Trim();
+        await RunAsync(() =>
+        {
+            GitHubManager.Save(State.Workspace, text, direct, selected.Count > 0 ? [.. selected] : null, Log);
+            statuses = GitHubManager.Status(State.Workspace, fetch: false);
+        });
+        if (error is null)
+        {
+            message = string.Empty;
+            selected.Clear();
+        }
+    }
+
+    private async Task UpdateAsync() =>
+        await RunAsync(() =>
+        {
+            GitHubManager.Update(State.Workspace, Log);
+            statuses = GitHubManager.Status(State.Workspace, fetch: false);
+        });
+
+    private void Toggle(string service, bool on)
+    {
+        if (on)
+        {
+            selected.Add(service);
+        }
+        else
+        {
+            selected.Remove(service);
+        }
+    }
+
+    private void Log(string line)
+    {
+        lock (log)
+        {
+            log.Add(line);
+        }
+
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private async Task RunAsync(Action work, bool clearLog = true)
+    {
+        busy = true;
+        error = null;
+        if (clearLog)
+        {
+            log.Clear();
+        }
+
+        try
+        {
+            await Task.Run(work);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}
