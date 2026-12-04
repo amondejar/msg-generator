@@ -1193,14 +1193,17 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $codeComplete = Invoke-Code 'complete' $codeLine 27
     $codeHover = Invoke-Code 'hover' $codeLine 28
     $codeSignature = Invoke-Code 'signature' $codeLine 35
+    # "builder." on a line of its own with a declaration below (it parses as a type): its members all the same.
+    $codeText = $codeText + "builder.`nvar zzAfter = 1;`n"
+    $codeNext = Invoke-Code 'complete' ($codeLine + 1) 9
     $codeHttp.Dispose()
     $codeErrors = ([regex]::Matches($codeProblems, '"error":true')).Count
     $codeAt = '"line":' + $codeLine + ',"column":35'
     if ($codeProblems.Contains('"ready":true') -and $codeProblems.Contains($codeAt) -and $codeProblems.Contains('"code":"CS0103"') `
-        -and $codeComplete.Contains('"label":"AddDays"') -and $codeHover.Contains('DateTime.AddDays(double value)') -and $codeSignature.Contains('double value')) {
+        -and $codeComplete.Contains('"label":"AddDays"') -and $codeHover.Contains('DateTime.AddDays(double value)') -and $codeSignature.Contains('double value') -and $codeNext.Contains('"label":"Services"')) {
         Pass 'studio IntelliSense on a service: errors while typing, members after the dot, hover with the docs, signature help'
         if ($codeErrors -ne 1) { Write-Host "  (IntelliSense sees $codeErrors errors in Program.cs, 1 expected: $codeProblems)" -ForegroundColor Yellow }
-    } else { Stop-Process -Id $studio.Id -Force; Fail "studio IntelliSense: $codeProblems | $codeHover | $codeSignature" }
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio IntelliSense: $codeProblems | $codeHover | $codeSignature | $codeNext" }
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: event map' }
 

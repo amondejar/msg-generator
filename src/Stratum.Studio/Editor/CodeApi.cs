@@ -3,6 +3,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Stratum.Studio.Localization;
 
 namespace Stratum.Studio.Editor;
@@ -25,7 +27,22 @@ public static class CodeApi
 
     public static void MapCode(this IEndpointRouteBuilder app)
     {
-        app.MapPost(BasePath + "/complete", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
+        // A failure of IntelliSense never breaks the editor: no suggestions this time, and the reason in the Studio's log.
+        var code = app.MapGroup(BasePath).AddEndpointFilter(async (context, next) =>
+        {
+            try
+            {
+                return await next(context).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                context.HttpContext.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("Stratum.Studio.IntelliSense")
+                    .LogWarning(e, "IntelliSense: {Path} failed", context.HttpContext.Request.Path.Value);
+                return Results.NoContent();
+            }
+        });
+
+        code.MapPost("/complete", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
         {
             if (await ModelAsync(code, request, http.RequestAborted).ConfigureAwait(false) is not { } at)
             {
@@ -42,7 +59,7 @@ public static class CodeApi
             });
         });
 
-        app.MapPost(BasePath + "/resolve", (ResolveRequest request) =>
+        code.MapPost("/resolve", (ResolveRequest request) =>
         {
             if (!Recent.TryGetValue(request.Id, out var known) || request.Index < 0 || request.Index >= known.Items.Count)
             {
@@ -53,7 +70,7 @@ public static class CodeApi
             return Results.Ok(new { detail, documentation });
         });
 
-        app.MapPost(BasePath + "/hover", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
+        code.MapPost("/hover", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
         {
             if (await ModelAsync(code, request, http.RequestAborted).ConfigureAwait(false) is not { } at
                 || CodeFeatures.Hover(at.Model, at.Position, I18n.IsEnglish, http.RequestAborted) is not { } hover)
@@ -65,7 +82,7 @@ public static class CodeApi
             return Results.Ok(new { signature = hover.Signature, documentation = hover.Documentation, line, column, endLine, endColumn });
         });
 
-        app.MapPost(BasePath + "/signature", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
+        code.MapPost("/signature", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
         {
             if (await ModelAsync(code, request, http.RequestAborted).ConfigureAwait(false) is not { } at
                 || CodeFeatures.Signatures(at.Model, at.Position, http.RequestAborted) is not { } signatures)
@@ -86,7 +103,7 @@ public static class CodeApi
             });
         });
 
-        app.MapPost(BasePath + "/problems", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
+        code.MapPost("/problems", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
         {
             if (code.ProjectOf(request.File) is not { } projectFile)
             {

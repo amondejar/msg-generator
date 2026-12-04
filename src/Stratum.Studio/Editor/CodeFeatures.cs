@@ -88,6 +88,8 @@ public static class CodeFeatures
             symbols = token.Parent switch
             {
                 MemberAccessExpressionSyntax access when access.OperatorToken == token => Members(model, access.Expression, position, typesOnly: false),
+                // "order." with a declaration on the next line parses as the type "order.var": in code, it's an expression.
+                QualifiedNameSyntax name when name.DotToken == token && InCode(name) => AsExpression(model, name.Left, position),
                 QualifiedNameSyntax name when name.DotToken == token => Members(model, name.Left, position, typesOnly: true),
                 MemberBindingExpressionSyntax binding when binding.Parent?.FirstAncestorOrSelf<ConditionalAccessExpressionSyntax>() is { } conditional
                     => Instance(model, conditional.Expression, position, unwrapNullable: true),
@@ -164,10 +166,40 @@ public static class CodeFeatures
         return typesOnly ? [] : Instance(model, left, position, unwrapNullable: false);
     }
 
-    /// <summary>value.Member: instance members, then extension methods, then object's.</summary>
-    private static IEnumerable<(ISymbol, string)> Instance(SemanticModel model, ExpressionSyntax receiver, int position, bool unwrapNullable)
+    /// <summary>Inside a body (a method, a lambda, top-level statements), where a name before "." is usually a value.</summary>
+    private static bool InCode(SyntaxNode node) =>
+        node.Ancestors().Any(a => a is BlockSyntax or ArrowExpressionClauseSyntax or GlobalStatementSyntax or EqualsValueClauseSyntax)
+        && node.FirstAncestorOrSelf<UsingDirectiveSyntax>() is null;
+
+    /// <summary>
+    /// <paramref name="left"/> bound as an expression where it is (the parser took it for a type): a namespace, a
+    /// type (its static members) or a value (its members).
+    /// </summary>
+    private static IEnumerable<(ISymbol, string)> AsExpression(SemanticModel model, NameSyntax left, int position)
     {
-        var type = model.GetTypeInfo(receiver).Type;
+        var expression = SyntaxFactory.ParseExpression(left.ToString());
+        var info = model.GetSpeculativeSymbolInfo(left.SpanStart, expression, SpeculativeBindingOption.BindAsExpression);
+        var symbol = info.Symbol ?? (info.CandidateSymbols.Length == 1 ? info.CandidateSymbols[0] : null);
+        switch (symbol)
+        {
+            case INamespaceSymbol space:
+                return model.LookupNamespacesAndTypes(position, space).Select(s => (s, "1"));
+            case ITypeSymbol type:
+                return model.LookupStaticMembers(position, type)
+                    .Concat(model.LookupNamespacesAndTypes(position, type))
+                    .Where(s => s.CanBeReferencedByName)
+                    .Select(s => (s, s.ContainingType is { SpecialType: SpecialType.System_Object } ? "2" : "0"));
+        }
+
+        return InstanceOf(model, model.GetSpeculativeTypeInfo(left.SpanStart, expression, SpeculativeBindingOption.BindAsExpression).Type, position, unwrapNullable: false);
+    }
+
+    /// <summary>value.Member: instance members, then extension methods, then object's.</summary>
+    private static IEnumerable<(ISymbol, string)> Instance(SemanticModel model, ExpressionSyntax receiver, int position, bool unwrapNullable) =>
+        InstanceOf(model, model.GetTypeInfo(receiver).Type, position, unwrapNullable);
+
+    private static IEnumerable<(ISymbol, string)> InstanceOf(SemanticModel model, ITypeSymbol? type, int position, bool unwrapNullable)
+    {
         if (unwrapNullable && type is INamedTypeSymbol { OriginalDefinition.SpecialType: SpecialType.System_Nullable_T } nullable)
         {
             type = nullable.TypeArguments[0];

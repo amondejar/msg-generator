@@ -1172,12 +1172,15 @@ CC_PROBLEMS="$(code_ask problems 1 1)"
 CC_COMPLETE="$(code_ask complete 2 25)"
 CC_HOVER="$(code_ask hover 1 26)"
 CC_SIGNATURE="$(code_ask signature 2 33)"
+# What the editor has (not saved): "order." on a line of its own, with a declaration below (it parses as a type).
+CC_NEXT="$(curl -s --max-time 60 -X POST "http://127.0.0.1:$STUDIO_PORT/_studio/code/complete" -H 'Content-Type: application/json' \
+  -d '{"file":"'"$CC"'/Program.cs","text":"var order = new Order { Quantity = 2 };\norder.\nvar when = DateTime.Now;\npublic sealed class Order { public int Quantity { get; set; } }","line":2,"column":7}')"
 [[ "$CC_PROBLEMS" == *'"ready":true'* && "$CC_PROBLEMS" == *'"line":3,"column":19'*'"code":"CS0103"'* && "$(grep -o '"error":true' <<<"$CC_PROBLEMS" | wc -l)" -eq 1 ]] \
   && [[ "$CC_COMPLETE" == *'"label":"AddDays"'* && "$CC_COMPLETE" != *'"label":"MaxValue"'* ]] \
   && [[ "$CC_HOVER" == *'int Order.Quantity { get; set; }'* && "$CC_HOVER" == *'How many units.'* ]] \
-  && [[ "$CC_SIGNATURE" == *'DateTime.AddDays(double value)'* ]] \
+  && [[ "$CC_SIGNATURE" == *'DateTime.AddDays(double value)'* && "$CC_NEXT" == *'"label":"Quantity"'* ]] \
   && pass "studio IntelliSense: errors while typing, members after \".\", hover with the docs, signature help" \
-  || fail "studio IntelliSense: $CC_PROBLEMS | ${CC_COMPLETE:0:300} | $CC_HOVER | ${CC_SIGNATURE:0:300}"
+  || fail "studio IntelliSense: $CC_PROBLEMS | ${CC_COMPLETE:0:300} | $CC_HOVER | ${CC_SIGNATURE:0:300} | ${CC_NEXT:0:300}"
 rm -rf "$CC"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Servidor de cach'*'Valkey'*'arranca en un contenedor para'*'Orders'* ]] \

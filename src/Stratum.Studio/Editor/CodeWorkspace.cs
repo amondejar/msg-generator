@@ -9,6 +9,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
+using Microsoft.Extensions.Logging;
 using Stratum.Studio.State;
 
 namespace Stratum.Studio.Editor;
@@ -19,7 +20,7 @@ namespace Stratum.Studio.Editor;
 /// typed. What msbuild says of the project (references, implicit usings, source generators, C# options) is asked once,
 /// in the background, and again when the .csproj or its restore change.
 /// </summary>
-public sealed class CodeWorkspace(StudioOptions options) : IDisposable
+public sealed class CodeWorkspace(StudioOptions options, ILogger<CodeWorkspace> logger) : IDisposable
 {
     private readonly string workspace = Path.GetFullPath(options.Workspace);
     private readonly ConcurrentDictionary<string, Lazy<Task<CodeProject>>> projects = new(PathComparer);
@@ -79,6 +80,7 @@ public sealed class CodeWorkspace(StudioOptions options) : IDisposable
             projects.TryRemove(new KeyValuePair<string, Lazy<Task<CodeProject>>>(projectFile, lazy));
             failures[projectFile] = DateTimeOffset.UtcNow;
             LastError = e.Message;
+            logger.LogWarning("IntelliSense: {Project} could not be loaded: {Reason}", projectFile, e.Message);
             return null;
         }
     }
