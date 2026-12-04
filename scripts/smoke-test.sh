@@ -82,11 +82,11 @@ BASE="http://127.0.0.1:$PORT"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' $BASE/health/ready)" == 200 ]] && pass "/health/ready 200" || fail "/health/ready"
 
 PING="$(curl -s $BASE/api/v1/ping)"
-echo "$PING" | grep -q '"service":"catalog"' && pass "/api/v1/ping → $PING" || fail "ping: $PING"
+grep -q '"service":"catalog"' <<<"$PING" && pass "/api/v1/ping → $PING" || fail "ping: $PING"
 
 HDRS="$(curl -s -D - -o "$WORK/404.json" -H 'X-Correlation-ID: smoke-42' $BASE/nope)"
-echo "$HDRS" | grep -qi '^content-type: application/problem+json' && pass "404 is application/problem+json" || fail "404 content-type"
-echo "$HDRS" | grep -qi '^x-correlation-id: smoke-42'          && pass "X-Correlation-ID echoed"        || fail "correlation header"
+grep -qi '^content-type: application/problem+json' <<<"$HDRS" && pass "404 is application/problem+json" || fail "404 content-type"
+grep -qi '^x-correlation-id: smoke-42' <<<"$HDRS"          && pass "X-Correlation-ID echoed"        || fail "correlation header"
 grep -q '"correlationId":"smoke-42"' "$WORK/404.json"           && pass "ProblemDetails has correlationId" || fail "problem body"
 
 BAD="$(curl -s -D - -o /dev/null -H 'X-Correlation-ID: <script>' $BASE/health/live | grep -i x-correlation-id || true)"
@@ -433,10 +433,10 @@ components:
             type: string
 YAML
 OUT=$("${MSG[@]}" import openapi "$WORK/library.yaml" -a clean-ddd -o "$WORK/imported" --package-source "$PKGS")
-echo "$OUT" | grep -q "Author (/api/v1/authors): FullName:string, Born:date?" \
-  && echo "$OUT" | grep -q "Book (/api/v1/books): Title:string, AuthorId:Author, Pages:int?" \
-  && echo "$OUT" | grep -q "operación Lend(Member:string) → BookLent" \
-  && echo "$OUT" | grep -q "Pages:int?, Tags:string\[\]" && echo "$OUT" | grep -q "GET /stats" \
+grep -q "Author (/api/v1/authors): FullName:string, Born:date?" <<<"$OUT" \
+  && grep -q "Book (/api/v1/books): Title:string, AuthorId:Author, Pages:int?" <<<"$OUT" \
+  && grep -q "operación Lend(Member:string) → BookLent" <<<"$OUT" \
+  && grep -q "Pages:int?, Tags:string\[\]" <<<"$OUT" && grep -q "GET /stats" <<<"$OUT" \
   && [[ -f "$WORK/imported/src/LibraryAPI.Domain/Books/Book.Lend.cs" ]] \
   && pass "import openapi: entities, references, operations and a report of the rest" || { echo "$OUT"; fail "import openapi"; }
 
@@ -465,7 +465,7 @@ os.rename(os.path.join(w, "StratumWiring.g.cs"), os.path.join(w, "MsgWiring.g.cs
 PY
 BLOCKED=$("${MSG[@]}" add entity Box --path "$OLD" --props "Size:int" 2>&1 || true)
 PLAN=$("${MSG[@]}" upgrade --path "$OLD" --dry-run)
-echo "$BLOCKED" | grep -q "stratum upgrade" && echo "$PLAN" | grep -q "msg.json → stratum.json" \
+grep -q "stratum upgrade" <<<"$BLOCKED" && grep -q "msg.json → stratum.json" <<<"$PLAN" \
   && "${MSG[@]}" upgrade --path "$OLD" >/dev/null \
   && [[ -f "$OLD/stratum.json" && ! -f "$OLD/msg.json" && -f "$OLD/src/Shipping.Api/StratumWiring.g.cs" && ! -f "$OLD/src/Shipping.Api/MsgWiring.g.cs" ]] \
   && grep -q "AddStratumWiring()" "$OLD/src/Shipping.Api/Program.cs" \
@@ -1106,10 +1106,10 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_services","arguments":{}}}' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
-[ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && echo "$MCP_OUT" | grep -q '"protocolVersion":"2025-11-25"' \
-  && echo "$MCP_OUT" | grep -q '"name":"subscribe"' && echo "$MCP_OUT" | grep -q '"name":"add_relation"' \
+[ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
-  && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && echo "$MCP_OUT" | grep -q '"structuredContent":{"root"' \
+  && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"
 "${MSG[@]}" new Legacy -o "$SYS/legacy" --package-source "$PKGS" >/dev/null
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
@@ -1131,7 +1131,7 @@ PID=$!
 for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$STUDIO_PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
 HOME_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/")"
 for s in Orders Billing Notifications; do
-  echo "$HOME_HTML" | grep -q ">$s<" || fail "studio: $s missing on the system page"
+  grep -q ">$s<" <<<"$HOME_HTML" || fail "studio: $s missing on the system page"
 done
 pass "studio lists the services of the system"
 for p in services events spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
