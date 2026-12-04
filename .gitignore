@@ -5,3 +5,6 @@ artifacts/
 .idea/
 *.user
 /out/
+
+# The smoke test output (.\scripts\smoke-test.ps1 *> smoke.log)
+smoke.log

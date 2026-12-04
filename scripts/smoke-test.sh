@@ -1126,7 +1126,7 @@ grep -q 'Notifications_Api' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 
 
 echo "▶ stratum studio"
 STUDIO_PORT=5988
-STRATUM_STUDIO_LANGUAGE=es "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio.log" 2>&1 &
+STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=es "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$STUDIO_PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
 HOME_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/")"
@@ -1141,7 +1141,7 @@ pass "studio pages render"
 for p in vs/loader.js vs/editor/editor.main.js vs/editor/editor.main.css vs/basic-languages/csharp/csharp.js worker.js; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/$p")" == 200 ]] || fail "studio: code editor file $p"
 done
-curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/worker.js" | grep -q "workerMain.js" || fail "studio: editor worker bootstrap"
+grep -q "workerMain.js" <(curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/worker.js") || fail "studio: editor worker bootstrap"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/vs/nope.js")" == 404 ]] || fail "studio: unknown editor file is not 404"
 pass "studio serves the code editor (Monaco, embedded)"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
@@ -1162,7 +1162,7 @@ SERVICES_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/services")"
    && "$WORKER_GEN" != *'OpenAPI + Scalar'* && "$SERVICES_HTML" == *'>Worker<'* ]] \
   && pass "studio: the worker (no entities, its scheduled jobs, no API features)" || fail "studio: worker"
 D="http://127.0.0.1:$STUDIO_PORT/designer"
-curl -s "$D" | grep -q "Diseñador de eventos" && curl -s "$D/api/model" | grep -q '"name":"Billing"' \
+grep -q "Diseñador de eventos" <(curl -s "$D") && grep -q '"name":"Billing"' <(curl -s "$D/api/model") \
   && pass "events designer: page and model" || fail "designer page/model"
 CONNECT='{"changes":[{"kind":"connect","publisher":"Billing","entity":"Invoice","event":"Created","consumer":"Orders"}],"layout":{"orders":{"x":40,"y":40},"billing":{"x":480,"y":40}}}'
 BEFORE="$(cat "$SYS/billing/stratum.json")"
@@ -1182,7 +1182,7 @@ DISCONNECT='{"changes":[{"kind":"disconnect","publisher":"Billing","entity":"Inv
 curl -s -X POST "$D/api/save" -H 'Content-Type: application/json' -d '{"changes":[{"kind":"disconnect","publisher":"Billing","entity":"Invoice","event":"Created","consumer":"Orders"}]}' >/dev/null
 ! grep -q '"service": "Billing"' "$SYS/orders/stratum.json" && pass "designer: disconnect removes the subscription" || fail "designer disconnect"
 curl -s -X POST "$D/api/save" -H 'Content-Type: application/json' -d '{"changes":[],"layout":{}}' >/dev/null
-curl -s "$D/api/model" | grep -q '"layout":{}' && pass "designer: a canvas left empty stays empty" || fail "designer empty canvas"
+grep -q '"layout":{}' <(curl -s "$D/api/model") && pass "designer: a canvas left empty stays empty" || fail "designer empty canvas"
 EVENTS_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/events")"
 [[ "$(grep -o 'class="ev-mini' <<<"$EVENTS_HTML" | wc -l)" -ge 3 && "$EVENTS_HTML" == *'orders.order-created'* && "$EVENTS_HTML" == *'href="/designer"'* ]] \
   && pass "studio event map: compact summary of services and events, link to the designer" || fail "studio: event map"
@@ -1190,13 +1190,22 @@ ED="http://127.0.0.1:$STUDIO_PORT/entity-designer"
 RELATE='{"service":"orders","changes":[{"kind":"entity","entity":"Customer","properties":"Name:string"},{"kind":"relation","entity":"Order","property":"CustomerId","target":"Customer","optional":true,"onDelete":"setNull"}],"layout":{"Customer":{"x":40,"y":300}}}'
 ED_PREVIEW="$(curl -s -X POST "$ED/api/preview" -H 'Content-Type: application/json' -d "$RELATE")"
 ED_SAVED="$(curl -s -X POST "$ED/api/save" -H 'Content-Type: application/json' -d "$RELATE")"
-curl -s "$ED?service=orders" | grep -q "ador de entidades" && curl -s "$ED/api/model?service=orders" | grep -q '"name":"Order"' \
+grep -q "ador de entidades" <(curl -s "$ED?service=orders") && grep -q '"name":"Order"' <(curl -s "$ED/api/model?service=orders") \
   && [[ "$ED_PREVIEW" == *'"saved":false'* && "$ED_SAVED" == *'"saved":true'* && "$ED_SAVED" == *'"needsMigration":true'* ]] \
   && grep -q 'OnDelete(DeleteBehavior.SetNull)' "$SYS/orders/src/Orders.Api/Features/Orders/OrderConfiguration.g.cs" \
   && grep -q '"Customer"' "$SYS/stratum.designer.json" \
   && pass "entity designer: page, model, preview and save (new entity + optional relation, set null)" || fail "entity designer: $ED_SAVED"
+# Positions and view are saved as they change (no "Save"): the positions in the system, the view per person.
+curl -s -o /dev/null -X POST "$D/api/layout" -H 'Content-Type: application/json' -d '{"layout":{"orders":{"x":321,"y":45}},"view":{"x":-120,"y":30,"z":0.75}}'
+curl -s -o /dev/null -X POST "$ED/api/layout" -H 'Content-Type: application/json' -d '{"service":"orders","layout":{"Order":{"x":640,"y":80}},"view":{"x":15,"y":-60,"z":1.5}}'
+D_MODEL="$(curl -s "$D/api/model")"; ED_MODEL="$(curl -s "$ED/api/model?service=orders")"
+[[ "$D_MODEL" == *'"orders":{"x":321,"y":45}'* && "$D_MODEL" == *'"view":{"x":-120,"y":30,"z":0.75}'* \
+   && "$ED_MODEL" == *'"Order":{"x":640,"y":80}'* && "$ED_MODEL" == *'"view":{"x":15,"y":-60,"z":1.5}'* ]] \
+  && grep -q '"entities:orders"' "$WORK/home/designer-views.json" && ! grep -q '"view"\|"z"' "$SYS/stratum.designer.json" \
+  && grep -q 'restoreView(model.view)' <(curl -s "$D") && grep -q 'restoreView(model.view)' <(curl -s "$ED?service=orders") \
+  && pass "designers: positions (system) and pan/zoom (per person) saved as they change, restored on open" || fail "designers layout/view: $D_MODEL"
 TRACES="$(curl -s "http://127.0.0.1:$STUDIO_PORT/traces/api/report?minutes=15")"
-curl -s "http://127.0.0.1:$STUDIO_PORT/traces" | grep -q "Trazas de eventos" \
+grep -q "Trazas de eventos" <(curl -s "http://127.0.0.1:$STUDIO_PORT/traces") \
   && [[ "$TRACES" == *'"name":"Orders"'* && "$TRACES" == *'"state":"offline"'* && "$TRACES" == *'"events":[]'* && "$TRACES" == *'"dashboard":"http://localhost:'* ]] \
   && pass "event traces: window and report (services not running: offline, no events)" || fail "event traces: $TRACES"
 if [[ $ONLINE == 1 ]]; then
@@ -1207,15 +1216,24 @@ else
 fi
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
 # The same Studio in English.
-STRATUM_STUDIO_LANGUAGE=en "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio-en.log" 2>&1 &
+STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=en "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio-en.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 150); do curl -sf "http://127.0.0.1:$STUDIO_PORT/" 2>/dev/null | grep -q 'lang="en"' && break; sleep 0.2; done
 EN_HOME="$(curl -s "http://127.0.0.1:$STUDIO_PORT/")"
 EN_DIALOG="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=enum")"
 [[ "$EN_HOME" == *"System overview"* && "$EN_HOME" == *'lang="en"'* && "$EN_DIALOG" == *"New enumeration"*"Add value"* ]] \
-  && curl -s "http://127.0.0.1:$STUDIO_PORT/designer" | grep -q "Event designer" \
+  && grep -q "Event designer" <(curl -s "http://127.0.0.1:$STUDIO_PORT/designer") \
   && ! grep -q "Resumen del sistema" <<<"$EN_HOME" \
   && pass "studio in English (pages, dialogs and the events designer)" || fail "studio: English"
+# The designers' scripts are valid JavaScript in English too (an apostrophe in a quoted text broke the events designer).
+if command -v node >/dev/null; then
+  JS_BAD=""
+  for page in designer "entity-designer?service=orders" traces; do
+    curl -s "http://127.0.0.1:$STUDIO_PORT/$page" | python3 -c 'import re,sys; print(re.findall(r"<script>(.*?)</script>", sys.stdin.read(), re.S)[-1])' >"$WORK/page.js"
+    node --check "$WORK/page.js" 2>/dev/null || JS_BAD="$JS_BAD $page"
+  done
+  [[ -z "$JS_BAD" ]] && pass "studio in English: the designers' scripts parse" || fail "studio in English: script errors in$JS_BAD"
+fi
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
 
 echo "▶ Full services (need nuget.org)"

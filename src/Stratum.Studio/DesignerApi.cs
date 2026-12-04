@@ -22,7 +22,12 @@ internal static class DesignerApi
 
     public sealed record ServiceDto(string Directory, string Name, string Architecture, string? Broker, IReadOnlyList<EntityDto> Entities, IReadOnlyList<ListenDto> Listens);
 
-    public sealed record ModelDto(string System, IReadOnlyList<ServiceDto> Services, Dictionary<string, DesignerLayout.CardPosition>? Layout);
+    public sealed record ModelDto(string System, IReadOnlyList<ServiceDto> Services, Dictionary<string, DesignerLayout.CardPosition>? Layout, DesignerViews.View? View);
+
+    /// <summary>Positions and view, saved as they change (they don't wait for "Save": they aren't changes to the system).</summary>
+    public sealed record LayoutDto(Dictionary<string, DesignerLayout.CardPosition>? Layout, DesignerViews.View? View);
+
+    internal const string ViewKey = "events";
 
     public sealed record ChangesDto(IReadOnlyList<DesignerChange> Changes, Dictionary<string, DesignerLayout.CardPosition>? Layout);
 
@@ -38,6 +43,7 @@ internal static class DesignerApi
         app.MapGet("/designer/api/model", () => Model(options.Workspace));
         app.MapPost("/designer/api/preview", (ChangesDto body) => Plan(options, body, apply: false));
         app.MapPost("/designer/api/save", (ChangesDto body) => Plan(options, body, apply: true));
+        app.MapPost("/designer/api/layout", (LayoutDto body) => SaveLayout(options.Workspace, body));
     }
 
     /// <summary>
@@ -90,7 +96,23 @@ internal static class DesignerApi
                 var listens = (d.Subscriptions ?? []).Where(x => x.HasHandler).Select(x => new ListenDto(x.Topic, x.EventClass, x.Service, x.Entity, x.Event, problems.GetValueOrDefault(x.Topic))).ToList();
                 return new ServiceDto(s.RelativeDirectory, d.Service.Name, d.Architecture, d.Messaging?.Broker, entities, listens);
             })],
-            layout.Services);
+            layout.Services,
+            DesignerViews.Load(workspace, ViewKey));
+    }
+
+    private static IResult SaveLayout(string workspace, LayoutDto body)
+    {
+        if (body.Layout is not null)
+        {
+            DesignerLayout.Update(workspace, l => l.Services = body.Layout);   // keeps the other designers' positions
+        }
+
+        if (body.View is not null)
+        {
+            DesignerViews.Save(workspace, ViewKey, body.View);
+        }
+
+        return Results.NoContent();
     }
 
     private static IResult Plan(StudioOptions options, ChangesDto body, bool apply)
@@ -107,9 +129,7 @@ internal static class DesignerApi
 
             if (body.Layout is not null)
             {
-                var layout = DesignerLayout.Load(workspace);   // keeps the entities designers' positions
-                layout.Services = body.Layout;
-                layout.Save(workspace);
+                DesignerLayout.Update(workspace, l => l.Services = body.Layout);   // keeps the other designers' positions
             }
 
             saved = true;

@@ -6,7 +6,11 @@ namespace Stratum.Core.Generation;
 
 /// <summary>The container of a database server that the AppHost runs (postgres-xxxx, sqlserver-xxxx).</summary>
 /// <param name="Runtime">docker or podman.</param>
-public sealed record DatabaseContainer(string Runtime, string Id, string Name, bool Running);
+public sealed record DatabaseContainer(string Runtime, string Id, string Name, bool Running)
+{
+    /// <summary>"docker" or "podman" (<see cref="Runtime"/> may be the full path of the executable).</summary>
+    public string RuntimeName => Path.GetFileNameWithoutExtension(Runtime);
+}
 
 /// <summary>Where a service's database lives, or why it couldn't be found.</summary>
 public sealed record DatabaseLocation(string Provider, string Database, DatabaseContainer? Container, string? Problem)
@@ -76,12 +80,12 @@ public static class ContainerDatabase
         var listed = Run(runtime, ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.CreatedAt}}\t{{.Labels}}\t{{.Mounts}}"]);
         if (listed.ExitCode != 0)
         {
-            return new(provider, database, null, $"{runtime} no responde ({FirstLine(listed.Output)}): ¿está arrancado?");
+            return new(provider, database, null, $"{Path.GetFileNameWithoutExtension(runtime)} no responde ({FirstLine(listed.Output)}): ¿está arrancado?");
         }
 
         var (chosen, problem) = Choose(ParseRows(listed.Output), server, image, appHost);
         return chosen is null
-            ? new(provider, database, null, problem!.Replace("{runtime}", runtime, StringComparison.Ordinal))
+            ? new(provider, database, null, problem!.Replace("{runtime}", Path.GetFileNameWithoutExtension(runtime), StringComparison.Ordinal))
             : new(provider, database, new DatabaseContainer(runtime, chosen.Id, chosen.Name, chosen.Running), null);
     }
 
@@ -205,7 +209,7 @@ public static class ContainerDatabase
             while (true);
 
             return result.ExitCode == 0
-                ? (true, $"Base de datos {location.Database} borrada del contenedor {container.Name} ({container.Runtime}).")
+                ? (true, $"Base de datos {location.Database} borrada del contenedor {container.Name} ({container.RuntimeName}).")
                 : (false, $"No se pudo borrar {location.Database} en {container.Name}: {FirstLine(result.Output)}. SQL: {location.ManualSql}");
         }
         finally
@@ -522,9 +526,10 @@ public static class ContainerDatabase
         var configured = Environment.GetEnvironmentVariable("DOTNET_ASPIRE_CONTAINER_RUNTIME");
         foreach (var candidate in new[] { configured, "docker", "podman" }.OfType<string>().Where(c => c.Length > 0).Distinct())
         {
-            if (Run(candidate, ["version", "--format", "{{.Client.Version}}"]).ExitCode == 0 || Run(candidate, ["--version"]).ExitCode == 0)
+            var file = ToolLocator.Find(candidate);   // also Docker Desktop or Podman installed after the Studio started
+            if (Run(file, ["version", "--format", "{{.Client.Version}}"]).ExitCode == 0 || Run(file, ["--version"]).ExitCode == 0)
             {
-                return candidate;
+                return file;
             }
         }
 

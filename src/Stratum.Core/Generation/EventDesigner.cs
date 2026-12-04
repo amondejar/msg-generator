@@ -198,4 +198,90 @@ public sealed class DesignerLayout
 
     public void Save(string workspace) =>
         File.WriteAllText(Path.Combine(workspace, FileName), JsonSerializer.Serialize(this, Json));
+
+    private static readonly Lock Gate = new();
+
+    /// <summary>Reads, changes and writes the file as one step (the designers save their positions as they move).</summary>
+    public static void Update(string workspace, Action<DesignerLayout> change)
+    {
+        lock (Gate)
+        {
+            var layout = Load(workspace);
+            change(layout);
+            layout.Save(workspace);
+        }
+    }
+}
+
+/// <summary>
+/// Where each person left the designers' canvas (pan and zoom), so they open as they were. Per user, not per system
+/// (it isn't shared through git like <see cref="DesignerLayout"/>): ~/.stratum/designer-views.json, by the system's
+/// full path and the designer ("events", "entities:Orders").
+/// </summary>
+public static class DesignerViews
+{
+    public sealed record View(double X, double Y, double Z);
+
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private static readonly Lock Gate = new();
+
+    /// <summary>The file (STRATUM_HOME, for the tests, else ~/.stratum).</summary>
+    public static string FilePath =>
+        Path.Combine(Environment.GetEnvironmentVariable("STRATUM_HOME") is { Length: > 0 } home
+            ? home
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".stratum"), "designer-views.json");
+
+    public static View? Load(string workspace, string designer)
+    {
+        lock (Gate)
+        {
+            return Read().GetValueOrDefault(Key(workspace))?.GetValueOrDefault(designer);
+        }
+    }
+
+    public static void Save(string workspace, string designer, View view)
+    {
+        if (!double.IsFinite(view.X) || !double.IsFinite(view.Y) || !double.IsFinite(view.Z) || view.Z <= 0)
+        {
+            return;
+        }
+
+        lock (Gate)
+        {
+            var all = Read();
+            var key = Key(workspace);
+            if (!all.TryGetValue(key, out var views))
+            {
+                all[key] = views = [];
+            }
+
+            views[designer] = new View(Math.Round(view.X), Math.Round(view.Y), Math.Round(view.Z, 3));
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+                File.WriteAllText(FilePath, JsonSerializer.Serialize(all, Json));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Only a convenience: the designer opens fitted to the cards.
+            }
+        }
+    }
+
+    private static string Key(string workspace) => Path.GetFullPath(workspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+    private static Dictionary<string, Dictionary<string, View>> Read()
+    {
+        try
+        {
+            return File.Exists(FilePath)
+                ? JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, View>>>(File.ReadAllText(FilePath), Json) ?? []
+                : [];
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
 }

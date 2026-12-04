@@ -895,7 +895,9 @@ En el Studio, **Nuevo servicio → Ubicación** (con un explorador de carpetas) 
 
 Publica el sistema en GitHub y lo mantiene: qué ha cambiado en cada servicio, su CI y sus pull requests. Usa **git** y
 **gh** (la herramienta oficial de GitHub: `winget install GitHub.cli` y después `gh auth login`, una vez); Stratum no guarda
-ninguna contraseña ni token.
+ninguna contraseña ni token. Si no están en el PATH del Studio o del MCP (instalados después de abrirlos, o una carpeta
+que no llegó al PATH), Stratum los busca en el PATH actual de Windows y donde los dejan sus instaladores
+(`C:\Program Files\Git\cmd` o `\bin`, `C:\Program Files\GitHub CLI`); lo mismo con Docker y Podman.
 
 ```bash
 stratum github check                                   # git, gh y con qué cuenta de GitHub
@@ -1087,7 +1089,9 @@ Cuando el sistema crece, **Mapa de eventos → Abrir diseñador** abre una venta
   del lienzo (no borra nada). **+ Nuevo servicio…** y la papelera de cada tarjeta llevan al Studio (crear o eliminar un
   servicio, con su plan); al volver, el diseñador se actualiza.
 - **Lienzo**: mueve las tarjetas por la cabecera, desplázate arrastrando el fondo y haz zoom con la rueda o con **−/+**;
-  **Ajustar** encuadra todo. Las posiciones se guardan en `stratum.designer.json`, en la carpeta del sistema.
+  **Ajustar** encuadra todo. Las posiciones se guardan solas al mover (sin **Guardar**) en `stratum.designer.json`, en
+  la carpeta del sistema, y el zoom y el desplazamiento en tu `~/.stratum/designer-views.json`: los diseñadores (este y
+  el de entidades) se abren como los dejaste.
 - **Conectar**: arrastra un evento hasta otro servicio. Cada entidad enseña sus eventos *posibles* en gris
   (`Created/Updated/Deleted` y sus operaciones): si conectas uno gris, se publica en el mismo paso (solo ese evento:
   `publishedEvents` en el `stratum.json`), y la mensajería se activa donde haga falta.

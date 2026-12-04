@@ -144,7 +144,7 @@
   let model = null;              // what the server says (as saved)
   let changes = [];              // pending: {kind, publisher, entity, event, consumer}
   let layout = {};               // folder -> {x, y}
-  let layoutDirty = false;
+  let layoutTimer = null, viewTimer = null, lastView = null, pendingSave = Promise.resolve();
   let view = { x: 40, y: 40, z: 1 };
   let selection = null;          // {type: "wire", topic, consumer} | {type: "chip", service, entity, event}
   let planTimer = null;
@@ -216,7 +216,7 @@
     if (firstTime) {
       // First time: every service on the canvas, in a row.
       model.services.forEach((s, i) => (layout[s.directory] = { x: 40 + i * (CARD_W + 140), y: 40 }));
-      layoutDirty = model.services.length > 0;
+      if (model.services.length > 0) persistLayout();
     }
     $("system").textContent = model.system;
     changed(false);
@@ -243,7 +243,7 @@
         return;
       }
 
-      changes = []; layoutDirty = false;
+      changes = [];
       window.removeEventListener("beforeunload", warnUnsaved);
       if (window.opener && !window.opener.closed) {
         try { window.opener.focus(); } catch { /* another origin */ }
@@ -264,8 +264,8 @@
   }
 
   function renderStatus() {
-    const pending = changes.length > 0 || layoutDirty;
-    $("status").textContent = changes.length > 0 ? `● ${changes.length} {{cambio(s) sin guardar::unsaved change(s)}}` : layoutDirty ? "{{● Posiciones sin guardar::● Unsaved positions}}" : "{{Sin cambios::No changes}}";
+    const pending = changes.length > 0;
+    $("status").textContent = pending ? `● ${changes.length} {{cambio(s) sin guardar::unsaved change(s)}}` : "{{Sin cambios::No changes}}";
     $("status").className = pending ? "dirty" : "";
     $("save").textContent = pending ? "{{Guardar y cerrar::Save and close}}" : "{{Cerrar::Close}}";
     $("save").disabled = !!(lastPlan && lastPlan.errors && lastPlan.errors.length && changes.length);
@@ -302,7 +302,7 @@
             title="${esc(ev.topic)}${published ? "" : " · {{no se publica todavía: conéctalo para publicarlo::not published yet: connect it to publish it}}"}${ev.operation ? " · {{operación::operation}} " + esc(ev.operation) : ""}">
             <span>${esc(ev.name)}${ev.operation ? " <small>op.</small>" : ""}</span><small>${listeners ? "→ " + listeners : published ? "" : "{{posible::possible}}"}</small></div>`;
         }).join("");
-        return `<div class="entity"><div class="entity-name">${esc(e.name)}</div>${chips || '<div class="empty">{{no publica eventos::doesn't publish events}}</div>'}</div>`;
+        return `<div class="entity"><div class="entity-name">${esc(e.name)}</div>${chips || '<div class="empty">{{no publica eventos::publishes no events}}</div>'}</div>`;
       }).join("");
       const listens = listensOf(s).map((l) => {
         const sel = selection && selection.type === "wire" && selection.consumer === s.name && selection.publisher === l.publisher && selection.entity === l.entity && selection.event === l.event;
@@ -407,10 +407,39 @@
     renderCards(); renderActionBar();
   }
 
+  // ---------- positions and view: saved as they change, without "Save" (they don't change the system) ----------
+  // The positions go to stratum.designer.json (the system's, shared); the pan and zoom, to the person's
+  // ~/.stratum/designer-views.json: the designer opens again as it was left.
+  function persistLayout() { clearTimeout(layoutTimer); layoutTimer = setTimeout(() => flushPositions(true, false), 400); }
+
+  function persistView() {
+    const v = JSON.stringify(view);
+    if (v === lastView) return;
+    lastView = v;
+    clearTimeout(viewTimer); viewTimer = setTimeout(() => flushPositions(false, true), 600);
+  }
+
+  function flushPositions(withLayout, withView) {
+    if (withLayout) { clearTimeout(layoutTimer); layoutTimer = null; }
+    if (withView) { clearTimeout(viewTimer); viewTimer = null; }
+    const body = JSON.stringify({ layout: withLayout ? layout : null, view: withView ? view : null });
+    pendingSave = fetch("/designer/api/layout", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+    return pendingSave;
+  }
+
+  function restoreView(saved) {
+    view = { x: saved.x, y: saved.y, z: saved.z };
+    lastView = JSON.stringify(view);
+    applyView(); drawWires();
+  }
+
+  window.addEventListener("pagehide", () => { if (layoutTimer || viewTimer) flushPositions(!!layoutTimer, !!viewTimer); });
+
   // ---------- interaction ----------
   function applyView() {
     $("world").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`;
     $("zoom").textContent = Math.round(view.z * 100) + "%";
+    persistView();
   }
 
   function toWorld(clientX, clientY) {
@@ -461,11 +490,11 @@
           card.style.left = layout[dir].x + "px"; card.style.top = layout[dir].y + "px";
           drawWires();
         };
-        const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); layoutDirty = true; renderStatus(); };
+        const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); persistLayout(); };
         window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
       });
       card.addEventListener("pointerdown", (e) => e.stopPropagation());
-      card.querySelector(".hide").addEventListener("click", () => { delete layout[dir]; layoutDirty = true; selection = null; changed(); });
+      card.querySelector(".hide").addEventListener("click", () => { delete layout[dir]; persistLayout(); selection = null; changed(); });
       card.querySelector(".open-studio").addEventListener("click", () => openInStudio("/service?open=" + encodeURIComponent(dir)));
       card.querySelector(".delete-service").addEventListener("click", () => {
         if (confirm(`{{Eliminar el servicio ${name} se hace en el Studio, que te enseña antes qué se borra. ¿Ir allí?::Deleting the service ${name} is done in the Studio, which shows you first what gets deleted. Go there?}}`)) openInStudio("/service/remove?open=" + encodeURIComponent(dir));
@@ -534,7 +563,7 @@
   }
 
   function warnUnsaved(e) {
-    if (changes.length || layoutDirty) { e.preventDefault(); e.returnValue = ""; }
+    if (changes.length) { e.preventDefault(); e.returnValue = ""; }
   }
 
   // Pan the canvas by dragging the background; zoom with the wheel.
@@ -560,7 +589,7 @@
     if (!byDir(dir) || layout[dir]) return;
     const p = toWorld(e.clientX, e.clientY);
     layout[dir] = { x: Math.round(p.x - CARD_W / 2), y: Math.round(p.y - 20) };
-    layoutDirty = true; changed();
+    persistLayout(); changed();
   });
   window.addEventListener("keydown", (e) => {
     if ((e.key === "Delete" || e.key === "Backspace") && selection && selection.type === "wire" && !e.target.closest("input")) {
@@ -569,22 +598,22 @@
   });
   window.addEventListener("resize", drawWires);
   // Back from the Studio (a service created or removed there): reload, unless there's work in progress here.
-  window.addEventListener("focus", () => { if (model && changes.length === 0 && !layoutDirty) load().catch(() => {}); });
+  window.addEventListener("focus", () => { if (model && changes.length === 0 && !layoutTimer) pendingSave.then(load).catch(() => {}); });
   window.addEventListener("beforeunload", warnUnsaved);
   $("zoom-in").onclick = () => zoomAt(1.2);
   $("zoom-out").onclick = () => zoomAt(1 / 1.2);
   $("fit").onclick = fit;
   $("show-possible").onchange = renderCards;
-  $("save").onclick = () => (changes.length || layoutDirty ? save() : window.close());
+  $("save").onclick = () => (changes.length ? save() : window.close());
   $("discard").onclick = () => {
-    if ((changes.length || layoutDirty) && !confirm("{{¿Descartar los cambios sin guardar?::Discard the unsaved changes?}}")) return;
-    changes = []; layoutDirty = false; window.removeEventListener("beforeunload", warnUnsaved);
+    if (changes.length && !confirm("{{¿Descartar los cambios sin guardar?::Discard the unsaved changes?}}")) return;
+    changes = []; window.removeEventListener("beforeunload", warnUnsaved);
     window.close();
     setTimeout(load, 300);
   };
   $("new-service").onclick = () => openInStudio("/services");
 
-  load().then(() => setTimeout(fit, 50)).catch((e) => toast("{{No se pudo cargar el sistema: ::Couldn't load the system: }}" + e.message, true));
+  load().then(() => setTimeout(() => (model.view ? restoreView(model.view) : fit()), 50)).catch((e) => toast("{{No se pudo cargar el sistema: ::Couldn't load the system: }}" + e.message, true));
 })();
 </script>
 </body>

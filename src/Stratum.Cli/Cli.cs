@@ -2854,7 +2854,7 @@ internal static partial class Cli
             {
                 var location = ContainerDatabase.Locate(plan.DatabaseProvider!, database, plan.AppHost);
                 output.WriteLine(location.Container is { } container
-                    ? $"  - Se borra la base de datos {database} del contenedor {container.Name} ({container.Runtime}{(container.Running ? string.Empty : ", parado: se arranca un momento")}); el servidor y las demás bases de datos se quedan."
+                    ? $"  - Se borra la base de datos {database} del contenedor {container.Name} ({container.RuntimeName}{(container.Running ? string.Empty : ", parado: se arranca un momento")}); el servidor y las demás bases de datos se quedan."
                     : $"  ⚠ La base de datos {database} no se podrá borrar: {location.Problem} SQL: {location.ManualSql}");
             }
             else

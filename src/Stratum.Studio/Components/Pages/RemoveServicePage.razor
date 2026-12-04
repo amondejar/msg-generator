@@ -61,7 +61,7 @@ else
                                 }
                                 else if (location.Container is { } container)
                                 {
-                                    <small class="hint">@L($"En el contenedor {container.Name} ({container.Runtime})", $"In container {container.Name} ({container.Runtime})")@(container.Running ? string.Empty : L(", parado: se arranca un momento para borrarla", ", stopped: it's started for a moment to delete it")).</small>
+                                    <small class="hint">@L($"En el contenedor {container.Name} ({container.RuntimeName})", $"In container {container.Name} ({container.RuntimeName})")@(container.Running ? string.Empty : L(", parado: se arranca un momento para borrarla", ", stopped: it's started for a moment to delete it")).</small>
                                 }
                                 else
                                 {

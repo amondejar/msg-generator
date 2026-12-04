@@ -21,7 +21,12 @@ internal static class EntityDesignerApi
     public sealed record CardDto(string Name, string? Plural, bool IsType, bool Editable, IReadOnlyList<PropertyDto> Properties);
 
     public sealed record ModelDto(string Service, string Directory, string Architecture, string? Provider, IReadOnlyList<CardDto> Entities,
-        IReadOnlyList<CardDto> Types, IReadOnlyList<string> Enums, Dictionary<string, DesignerLayout.CardPosition> Layout, bool HasDocs);
+        IReadOnlyList<CardDto> Types, IReadOnlyList<string> Enums, Dictionary<string, DesignerLayout.CardPosition> Layout, bool HasDocs, DesignerViews.View? View);
+
+    /// <summary>Positions and view, saved as they change (they don't wait for "Save").</summary>
+    public sealed record LayoutDto(string Service, Dictionary<string, DesignerLayout.CardPosition>? Layout, DesignerViews.View? View);
+
+    private static string ViewKey(string service) => "entities:" + service;
 
     public sealed record ChangesDto(string Service, IReadOnlyList<EntityChange> Changes, Dictionary<string, DesignerLayout.CardPosition>? Layout);
 
@@ -35,6 +40,7 @@ internal static class EntityDesignerApi
         app.MapGet("/entity-designer/api/model", (string service) => Model(options.Workspace, service));
         app.MapPost("/entity-designer/api/preview", (ChangesDto body) => Plan(options, body, apply: false));
         app.MapPost("/entity-designer/api/save", (ChangesDto body) => Plan(options, body, apply: true));
+        app.MapPost("/entity-designer/api/layout", (LayoutDto body) => SaveLayout(options.Workspace, body));
     }
 
     private static string FullPath(string workspace, string service) => Path.GetFullPath(Path.Combine(workspace, service));
@@ -58,7 +64,28 @@ internal static class EntityDesignerApi
             [.. (d.Types ?? []).Select(t => new CardDto(t.Name, null, true, true, [.. t.Properties.Select(Property)]))],
             [.. d.EnumNames],
             layout,
-            SpecGenerator.HasDocs(directory)));
+            SpecGenerator.HasDocs(directory),
+            DesignerViews.Load(workspace, ViewKey(service))));
+    }
+
+    private static IResult SaveLayout(string workspace, LayoutDto body)
+    {
+        if (ServiceGenerator.FindDefinition(FullPath(workspace, body.Service)) is null)
+        {
+            return Results.NotFound();
+        }
+
+        if (body.Layout is not null)
+        {
+            DesignerLayout.Update(workspace, l => l.Entities[body.Service] = body.Layout);   // keeps the other designers' positions
+        }
+
+        if (body.View is not null)
+        {
+            DesignerViews.Save(workspace, ViewKey(body.Service), body.View);
+        }
+
+        return Results.NoContent();
     }
 
     private static PropertyDto Property(PropertyDefinition p) => new(
@@ -83,9 +110,7 @@ internal static class EntityDesignerApi
             plan.Apply();
             if (body.Layout is not null)
             {
-                var layout = DesignerLayout.Load(workspace);
-                layout.Entities[body.Service] = body.Layout;
-                layout.Save(workspace);
+                DesignerLayout.Update(workspace, l => l.Entities[body.Service] = body.Layout);   // keeps the other designers' positions
             }
 
             saved = true;

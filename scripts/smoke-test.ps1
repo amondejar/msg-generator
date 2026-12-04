@@ -1146,6 +1146,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     Step 'stratum studio'
     $studioPort = 5988
     $env:STRATUM_STUDIO_LANGUAGE = 'es'   # the checks below look for Spanish texts
+    $env:STRATUM_HOME = Join-Path $work 'home'   # the designers' views, not in the user's ~/.stratum
     $studio = Start-Process dotnet -ArgumentList $StratumDll, 'studio', '--path', $sys, '--port', $studioPort, '--no-browser' -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $Work 'studio.out.log') -RedirectStandardError (Join-Path $Work 'studio.err.log')
     $studioBase = "http://127.0.0.1:$studioPort"
@@ -1247,6 +1248,17 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $edSaved -like '*"needsMigration":true*' -and $orderConfig -like '*OnDelete(DeleteBehavior.SetNull)*') {
         Pass 'entity designer: page, model, preview and save (new entity + optional relation, set null)'
     } else { Stop-Process -Id $studio.Id -Force; Fail "entity designer: $edSaved" }
+    # Positions and view are saved as they change (no "Save"): the positions in the system, the view per person.
+    $content = New-Object System.Net.Http.StringContent('{"layout":{"orders":{"x":321,"y":45}},"view":{"x":-120,"y":30,"z":0.75}}', [Text.Encoding]::UTF8, 'application/json')
+    $null = $designerHttp.PostAsync("$studioBase/designer/api/layout", $content).GetAwaiter().GetResult()
+    $null = Invoke-EntityDesigner 'layout' '{"service":"orders","layout":{"Order":{"x":640,"y":80}},"view":{"x":15,"y":-60,"z":1.5}}'
+    $dModel = $designerHttp.GetStringAsync("$studioBase/designer/api/model").GetAwaiter().GetResult()
+    $edModel = $designerHttp.GetStringAsync("$entityDesigner/api/model?service=orders").GetAwaiter().GetResult()
+    if ($dModel.Contains('"orders":{"x":321,"y":45}') -and $dModel.Contains('"view":{"x":-120,"y":30,"z":0.75}') `
+        -and $edModel.Contains('"Order":{"x":640,"y":80}') -and $edModel.Contains('"view":{"x":15,"y":-60,"z":1.5}') `
+        -and (Test-Path (Join-Path $work 'home\designer-views.json'))) {
+        Pass 'designers: positions (system) and pan/zoom (per person) saved as they change, restored on open'
+    } else { Stop-Process -Id $studio.Id -Force; Fail "designers layout/view: $dModel" }
     # Event traces: the window and its report (the services aren't running here, so they show as offline).
     $tracesPage = $designerHttp.GetStringAsync("$studioBase/traces").GetAwaiter().GetResult()
     $traces = $designerHttp.GetStringAsync("$studioBase/traces/api/report?minutes=15").GetAwaiter().GetResult()
@@ -1271,6 +1283,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $enHttp.Dispose()
     Stop-Process -Id $studio.Id -Force
     Remove-Item Env:STRATUM_STUDIO_LANGUAGE
+    Remove-Item Env:STRATUM_HOME -ErrorAction SilentlyContinue
     if ($enHome -like '*System overview*' -and $enHome -like '*lang="en"*' -and $enDialog -like '*New enumeration*' -and $enDialog -like '*Add value*' -and $enDesigner -like '*Event designer*') {
         Pass 'studio in English (pages, dialogs and the events designer)'
     } else { Fail 'studio: English' }

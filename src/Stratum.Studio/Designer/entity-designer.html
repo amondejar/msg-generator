@@ -189,7 +189,7 @@
   let model = null;
   let changes = [];
   let layout = {};
-  let layoutDirty = false;
+  let layoutTimer = null, viewTimer = null, lastView = null, pendingSave = Promise.resolve();
   let view = { x: 40, y: 40, z: 1 };
   let selection = null;          // {entity, property}
   let planTimer = null;
@@ -248,7 +248,7 @@
     for (const k of Object.keys(layout)) if (!all.includes(k)) delete layout[k];
     let col = 0;
     for (const name of all) {
-      if (!layout[name]) { layout[name] = { x: 40 + (col % 4) * 320, y: 40 + Math.floor(col / 4) * 300 }; layoutDirty = true; }
+      if (!layout[name]) { layout[name] = { x: 40 + (col % 4) * 320, y: 40 + Math.floor(col / 4) * 300 }; persistLayout(); }
       col++;
     }
     $("service").textContent = model.service + " · " + (model.architecture === "clean-ddd" ? "Clean + DDD" : "Vertical slice");
@@ -272,7 +272,7 @@
       const response = await fetch("/entity-designer/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ service, changes, layout }) });
       const result = await response.json();
       if (!result.saved) { lastPlan = result; renderPlan(); toast("{{No se ha guardado: revisa los errores de la izquierda.::Not saved: check the errors on the left.}}", true); return; }
-      changes = []; layoutDirty = false;
+      changes = [];
       window.removeEventListener("beforeunload", warnUnsaved);
       if (window.opener && !window.opener.closed) { try { window.opener.focus(); } catch { /* another origin */ } }
       window.close();
@@ -288,8 +288,8 @@
   function changed() { renderCards(); renderChanges(); schedulePlan(); renderStatus(); renderActionBar(); }
 
   function renderStatus() {
-    const pending = changes.length > 0 || layoutDirty;
-    $("status").textContent = changes.length > 0 ? `● ${changes.length} {{cambio(s) sin guardar::unsaved change(s)}}` : layoutDirty ? "{{● Posiciones sin guardar::● Unsaved positions}}" : "{{Sin cambios::No changes}}";
+    const pending = changes.length > 0;
+    $("status").textContent = pending ? `● ${changes.length} {{cambio(s) sin guardar::unsaved change(s)}}` : "{{Sin cambios::No changes}}";
     $("status").className = pending ? "dirty" : "";
     $("save").textContent = pending ? "{{Guardar y cerrar::Save and close}}" : "{{Cerrar::Close}}";
     $("save").disabled = !!(lastPlan && lastPlan.errors && lastPlan.errors.length && changes.length);
@@ -493,8 +493,36 @@
     });
   }
 
+  // ---------- positions and view: saved as they change, without "Save" (they don't change the system) ----------
+  // The positions go to stratum.designer.json (the system's, shared); the pan and zoom, to the person's
+  // ~/.stratum/designer-views.json: the designer opens again as it was left.
+  function persistLayout() { clearTimeout(layoutTimer); layoutTimer = setTimeout(() => flushPositions(true, false), 400); }
+
+  function persistView() {
+    const v = JSON.stringify(view);
+    if (v === lastView) return;
+    lastView = v;
+    clearTimeout(viewTimer); viewTimer = setTimeout(() => flushPositions(false, true), 600);
+  }
+
+  function flushPositions(withLayout, withView) {
+    if (withLayout) { clearTimeout(layoutTimer); layoutTimer = null; }
+    if (withView) { clearTimeout(viewTimer); viewTimer = null; }
+    const body = JSON.stringify({ service, layout: withLayout ? layout : null, view: withView ? view : null });
+    pendingSave = fetch("/entity-designer/api/layout", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+    return pendingSave;
+  }
+
+  function restoreView(saved) {
+    view = { x: saved.x, y: saved.y, z: saved.z };
+    lastView = JSON.stringify(view);
+    applyView(); drawWires();
+  }
+
+  window.addEventListener("pagehide", () => { if (layoutTimer || viewTimer) flushPositions(!!layoutTimer, !!viewTimer); });
+
   // ---------- interaction ----------
-  function applyView() { $("world").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`; $("zoom").textContent = Math.round(view.z * 100) + "%"; }
+  function applyView() { $("world").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.z})`; $("zoom").textContent = Math.round(view.z * 100) + "%"; persistView(); }
 
   function toWorld(cx, cy) { const r = $("viewport").getBoundingClientRect(); return { x: (cx - r.left - view.x) / view.z, y: (cy - r.top - view.y) / view.z }; }
 
@@ -531,7 +559,7 @@
           layout[name] = { x: Math.round(start.left + (ev.clientX - start.x) / view.z), y: Math.round(start.top + (ev.clientY - start.y) / view.z) };
           card.style.left = layout[name].x + "px"; card.style.top = layout[name].y + "px"; drawWires();
         };
-        const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); layoutDirty = true; renderStatus(); };
+        const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); persistLayout(); };
         window.addEventListener("pointermove", move); window.addEventListener("pointerup", up);
       });
       card.querySelector(".port")?.addEventListener("pointerdown", (e) => dragPort(e, card));
@@ -571,7 +599,7 @@
     const t = $("toast"); t.textContent = text; t.className = "show" + (error ? " err" : "");
     clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ""), 4500);
   }
-  function warnUnsaved(e) { if (changes.length || layoutDirty) { e.preventDefault(); e.returnValue = ""; } }
+  function warnUnsaved(e) { if (changes.length) { e.preventDefault(); e.returnValue = ""; } }
 
   $("viewport").addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || e.target.closest("#actionbar, #zoombar")) return;
@@ -593,14 +621,14 @@
   });
   window.addEventListener("resize", drawWires);
   window.addEventListener("beforeunload", warnUnsaved);
-  window.addEventListener("focus", () => { if (model && changes.length === 0 && !layoutDirty) load().catch(() => {}); });
+  window.addEventListener("focus", () => { if (model && changes.length === 0 && !layoutTimer) pendingSave.then(load).catch(() => {}); });
   $("zoom-in").onclick = () => zoomAt(1.2);
   $("zoom-out").onclick = () => zoomAt(1 / 1.2);
   $("fit").onclick = fit;
-  $("save").onclick = () => (changes.length || layoutDirty ? save() : window.close());
+  $("save").onclick = () => (changes.length ? save() : window.close());
   $("discard").onclick = () => {
-    if ((changes.length || layoutDirty) && !confirm("{{¿Descartar los cambios sin guardar?::Discard the unsaved changes?}}")) return;
-    changes = []; layoutDirty = false; window.removeEventListener("beforeunload", warnUnsaved);
+    if (changes.length && !confirm("{{¿Descartar los cambios sin guardar?::Discard the unsaved changes?}}")) return;
+    changes = []; window.removeEventListener("beforeunload", warnUnsaved);
     window.close(); setTimeout(load, 300);
   };
   $("ne-add").onclick = () => {
@@ -610,12 +638,12 @@
     const cards = [...document.querySelectorAll(".card")];
     const bottom = cards.length ? Math.max(...cards.map((c) => parseFloat(c.style.top) + c.offsetHeight)) : 0;
     const left = cards.length ? Math.min(...cards.map((c) => parseFloat(c.style.left))) : 40;
-    layout[name] = { x: Math.round(left), y: Math.round(bottom + 48) }; layoutDirty = true;
+    layout[name] = { x: Math.round(left), y: Math.round(bottom + 48) }; persistLayout();
     $("ne-name").value = ""; $("ne-props").value = "";
     addChange({ kind: "entity", entity: name, properties: props });
   };
 
-  load().then(() => setTimeout(fit, 50)).catch((e) => toast("{{No se pudo cargar el servicio: ::Couldn't load the service: }}" + e.message, true));
+  load().then(() => setTimeout(() => (model.view ? restoreView(model.view) : fit()), 50)).catch((e) => toast("{{No se pudo cargar el servicio: ::Couldn't load the service: }}" + e.message, true));
 })();
 </script>
 </body>

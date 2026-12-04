@@ -26,10 +26,25 @@ public sealed record ToolResult(int ExitCode, string Output, string Error)
 /// </summary>
 public static class GitHubTools
 {
-    /// <summary>Overrides the executables (tests): "git" and "gh" on the PATH by default.</summary>
-    public static string GitExecutable { get; set; } = "git";
+    private static string? gitExecutable;
+    private static string? ghExecutable;
 
-    public static string GhExecutable { get; set; } = "gh";
+    /// <summary>
+    /// git: overridable (tests); by default the one on the PATH or, when the PATH doesn't have it (installed after the
+    /// Studio started, a folder left out), where Git for Windows installs it (<see cref="ToolLocator"/>).
+    /// </summary>
+    public static string GitExecutable
+    {
+        get => gitExecutable ?? ToolLocator.Find("git");
+        set => gitExecutable = value;
+    }
+
+    /// <summary>gh, like <see cref="GitExecutable"/>.</summary>
+    public static string GhExecutable
+    {
+        get => ghExecutable ?? ToolLocator.Find("gh");
+        set => ghExecutable = value;
+    }
 
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(2);
 
@@ -90,7 +105,9 @@ public static class GitHubTools
         }
         catch (System.ComponentModel.Win32Exception)
         {
-            return new ToolResult(-1, string.Empty, $"No se encuentra '{file}'.");
+            var tool = Path.GetFileNameWithoutExtension(file);
+            var install = tool == "gh" ? "winget install --id GitHub.cli -e" : "winget install --id Git.Git -e";
+            return new ToolResult(-1, string.Empty, $"No se encuentra {tool}: instálalo ({install}, o desde su web) y vuelve a intentarlo.");
         }
     }
 }
