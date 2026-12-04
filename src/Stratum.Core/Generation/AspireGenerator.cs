@@ -89,6 +89,13 @@ public static class AspireGenerator
         _ => "AddRedis",
     };
 
+    /// <summary>
+    /// ".WithContainerRuntimeArgs("--label", "stratum.apphost=Shop.AppHost")": the system's database server is told apart
+    /// from any other container (stopped leftovers after restarting Docker, other systems) by Stratum's tools.
+    /// </summary>
+    private static string ServerLabel(string appHostName) =>
+        $".WithContainerRuntimeArgs(\"--label\", \"{ContainerDatabase.AppHostLabel}={appHostName}.AppHost\")";
+
     /// <summary>Where "aspire deploy" can take the system ("stratum deploy").</summary>
     public const string DeployDocker = "docker";
 
@@ -629,14 +636,15 @@ public static class AspireGenerator
                 // Azure: Azure Database for PostgreSQL (flexible server) instead of a container; locally and in Docker, a container.
                 body.Append("        var azurePostgres = deploy == StratumDeploy.Azure ? builder.AddAzurePostgresFlexibleServer(\"postgres\").WithPasswordAuthentication() : null;\n")
                     .Append("        var postgres = azurePostgres is null\n")
-                    .Append("            ? builder.AddPostgres(\"postgres\").WithDataVolume().WithLifetime(ContainerLifetime.Persistent)\n")
+                    .Append($"            ? builder.AddPostgres(\"postgres\").WithDataVolume().WithLifetime(ContainerLifetime.Persistent){ServerLabel(appHostName)}\n")
                     .Append("            : null;\n\n");
             }
             else
             {
                 body.Append("        var postgres = builder.AddPostgres(\"postgres\")\n")
                     .Append("            .WithDataVolume()\n")
-                    .Append("            .WithLifetime(ContainerLifetime.Persistent);\n\n");
+                    .Append("            .WithLifetime(ContainerLifetime.Persistent)\n")
+                    .Append($"            {ServerLabel(appHostName)};   // Stratum finds its container by it (Studio: databases, migrations)\n\n");
             }
         }
 
@@ -647,14 +655,15 @@ public static class AspireGenerator
                 // Azure: Azure SQL Database (the services connect with their managed identity); locally and in Docker, a container.
                 body.Append("        var azureSql = deploy == StratumDeploy.Azure ? builder.AddAzureSqlServer(\"sqlserver\") : null;\n")
                     .Append("        var sqlserver = azureSql is null\n")
-                    .Append("            ? builder.AddSqlServer(\"sqlserver\").WithDataVolume().WithLifetime(ContainerLifetime.Persistent)\n")
+                    .Append($"            ? builder.AddSqlServer(\"sqlserver\").WithDataVolume().WithLifetime(ContainerLifetime.Persistent){ServerLabel(appHostName)}\n")
                     .Append("            : null;\n\n");
             }
             else
             {
                 body.Append("        var sqlserver = builder.AddSqlServer(\"sqlserver\")\n")
                     .Append("            .WithDataVolume()\n")
-                    .Append("            .WithLifetime(ContainerLifetime.Persistent);\n\n");
+                    .Append("            .WithLifetime(ContainerLifetime.Persistent)\n")
+                    .Append($"            {ServerLabel(appHostName)};   // Stratum finds its container by it (Studio: databases, migrations)\n\n");
             }
         }
 

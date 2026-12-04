@@ -979,6 +979,29 @@ grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REA
 DB_LIST="$("${MSG[@]}" database --path "$SYS" 2>&1)"; DB_DROP="$("${MSG[@]}" database drop orders-db --path "$SYS" 2>&1)"
 [[ "$DB_LIST" != *Exception* && "$DB_DROP" == *"Repite con --yes"* ]] \
   && pass "stratum database: lists the system's databases; drop asks for --yes" || fail "stratum database: $DB_LIST / $DB_DROP"
+# Which container is the system's (a fake docker): the AppHost labels its server; stopped leftovers of earlier runs
+# (after restarting Docker or the machine) and other systems' containers don't confuse it.
+grep -q 'WithContainerRuntimeArgs("--label", "stratum.apphost=Shop.AppHost")' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  || fail "AppHost: the database server carries the stratum.apphost label"
+FD="$WORK/fake-docker"; mkdir -p "$FD"
+cat > "$FD/docker" <<'DOCKER'
+#!/usr/bin/env bash
+case "$1" in
+  version) echo 27.3.1 ;;
+  ps) printf '%s\n' \
+      $'old1\tpostgres-old1\tpostgres:18\texited\t2026-11-20 09:00:00 +0100 CET\tstratum.apphost=Shop.AppHost\tshop.apphost-1-postgres-data' \
+      $'cur2\tpostgres-cur2\tpostgres:18\t'"${FAKE_STATE:-running}"$'\t2026-12-04 10:47:15 +0100 CET\tx=1,stratum.apphost=Shop.AppHost\tshop.apphost-1-postgres-data' \
+      $'oth3\tpostgres-oth3\tpostgres:18\trunning\t2026-12-04 11:00:00 +0100 CET\tstratum.apphost=Other.AppHost\tother.apphost-2-postgres-data' ;;
+  inspect) [[ "$4" == cur2 && "${FAKE_STATE:-running}" == running ]] && echo true || echo false ;;
+  exec) [[ "$2" == cur2 ]] && printf 'orders-db\t9000000\n' || { echo "wrong container $2" >&2; exit 1; } ;;
+esac
+DOCKER
+chmod +x "$FD/docker"
+FD_RUNNING="$(PATH="$FD:$PATH" DOTNET_ASPIRE_CONTAINER_RUNTIME=docker "${MSG[@]}" database --path "$SYS" 2>&1)"
+FD_STOPPED="$(PATH="$FD:$PATH" DOTNET_ASPIRE_CONTAINER_RUNTIME=docker FAKE_STATE=exited "${MSG[@]}" database --path "$SYS" 2>&1)"
+[[ "$FD_RUNNING" == *"orders-db"*"postgres-cur2"* && "$FD_STOPPED" == *"orders-db"*"postgres-cur2"* ]] \
+  && pass "database container: the system's by its label, the running or newest of its own (not a leftover, not another system's)" \
+  || fail "database container: $FD_RUNNING / $FD_STOPPED"
 sed -i 's/\(Include="StratumKit.ServiceDefaults" Version="\)[^"]*"/\10.1.0"/' "$GW/Shop.Gateway.csproj"
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
 grep -Eq 'Include="StratumKit.ServiceDefaults" Version="[0-9][^" ]*" />' "$GW/Shop.Gateway.csproj" && ! grep -q 'Version="0.1.0"' "$GW/Shop.Gateway.csproj" \

@@ -791,6 +791,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($hostCode -like '*var systemCache = builder.AddRedis("cache");*' -and ([regex]::Matches($hostCode, 'WithReference\(systemCache\)')).Count -eq 1 `
         -and (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw) -like '*Include="Aspire.Hosting.Redis"*') {
         Pass 'AppHost: a Redis for the services with cache (only they get ConnectionStrings:cache)'
+        if ($hostCode -notlike '*WithContainerRuntimeArgs("--label", "stratum.apphost=Shop.AppHost")*') { Fail 'AppHost: the database server carries the stratum.apphost label' }
     } else { Fail 'AppHost cache' }
     Invoke-Dotnet $StratumDll cache store valkey --path $sys
     $hostProject = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw

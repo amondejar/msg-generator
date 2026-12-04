@@ -53,7 +53,16 @@ public static class ContainerDatabase
     /// <summary>The database Aspire creates for a service ("customers-db").</summary>
     public static string DatabaseName(string service) => ServiceName.ToKebab(service) + "-db";
 
-    /// <summary>Finds the container of the server of <paramref name="provider"/> (preferring the one of this AppHost).</summary>
+    /// <summary>
+    /// The label the AppHost puts on its database servers ("stratum.apphost=Shop.AppHost"): with it Stratum knows which
+    /// container is the system's, whatever else Docker has (stopped leftovers after a restart, other systems...).
+    /// </summary>
+    public const string AppHostLabel = "stratum.apphost";
+
+    /// <summary>A container as "ps" lists it.</summary>
+    internal sealed record ContainerRow(string Id, string Name, string Image, bool Running, DateTimeOffset Created, string? AppHost, string Mounts);
+
+    /// <summary>Finds the container of the server of <paramref name="provider"/> (the one of this AppHost).</summary>
     public static DatabaseLocation Locate(string provider, string database, string? appHost)
     {
         var runtime = Runtime();
@@ -64,38 +73,89 @@ public static class ContainerDatabase
 
         var server = provider == PersistenceSettings.SqlServer ? "sqlserver" : "postgres";
         var image = provider == PersistenceSettings.SqlServer ? "mssql" : "postgres";
-        var listed = Run(runtime, ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Mounts}}"]);
+        var listed = Run(runtime, ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.CreatedAt}}\t{{.Labels}}\t{{.Mounts}}"]);
         if (listed.ExitCode != 0)
         {
             return new(provider, database, null, $"{runtime} no responde ({FirstLine(listed.Output)}): ¿está arrancado?");
         }
 
-        var candidates = listed.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(line => line.Split('\t'))
-            .Where(c => c.Length >= 4
-                        && c[1].TrimStart('/').StartsWith(server + "-", StringComparison.OrdinalIgnoreCase)
-                        && c[2].Contains(image, StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        var (chosen, problem) = Choose(ParseRows(listed.Output), server, image, appHost);
+        return chosen is null
+            ? new(provider, database, null, problem!.Replace("{runtime}", runtime, StringComparison.Ordinal))
+            : new(provider, database, new DatabaseContainer(runtime, chosen.Id, chosen.Name, chosen.Running), null);
+    }
 
-        // Several systems on one machine: the volume of Aspire's server carries the AppHost's name.
-        if (candidates.Count > 1 && appHost is not null)
+    /// <summary>
+    /// The system's container among <paramref name="rows"/>: the ones with its label (else, from before the label, the
+    /// ones whose volume carries the AppHost's name); of several, the running one, else the newest. Null and why when
+    /// it can't be told.
+    /// </summary>
+    internal static (ContainerRow? Container, string? Problem) Choose(IReadOnlyList<ContainerRow> rows, string server, string image, string? appHost)
+    {
+        var candidates = rows
+            .Where(r => r.Name.StartsWith(server + "-", StringComparison.OrdinalIgnoreCase) && r.Image.Contains(image, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (candidates.Count == 0)
         {
-            var mine = candidates.Where(c => c.Length > 4 && c[4].Contains(appHost, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (mine.Count > 0)
+            return (null, $"No hay ningún contenedor de {server} en {{runtime}}: si la base de datos está en otro servidor, bórrala allí.");
+        }
+
+        var ours = false;
+        if (appHost is not null)
+        {
+            var labelled = candidates.Where(r => string.Equals(r.AppHost, appHost, StringComparison.OrdinalIgnoreCase)).ToList();
+            var byVolume = candidates.Where(r => r.AppHost is null && r.Mounts.Contains(appHost, StringComparison.OrdinalIgnoreCase)).ToList();
+            if (labelled.Count > 0 || byVolume.Count > 0)
             {
-                candidates = mine;
+                candidates = labelled.Count > 0 ? labelled : byVolume;
+                ours = true;
+            }
+            else if (candidates.All(r => r.AppHost is not null))
+            {
+                // Every one belongs to another system (its label says so).
+                return (null, $"Ningún contenedor de {server} es de {appHost} ({string.Join(", ", candidates.Select(r => $"{r.Name}: {r.AppHost}"))}): ejecuta el sistema (Ejecutar sistema o aspire run) para que arranque el suyo.");
             }
         }
 
-        return candidates.Count switch
+        if (candidates.Count == 1)
         {
-            0 => new(provider, database, null,
-                $"No hay ningún contenedor de {server} en {runtime}: si la base de datos está en otro servidor, bórrala allí."),
-            1 => new(provider, database, new DatabaseContainer(runtime, candidates[0][0], candidates[0][1].TrimStart('/'),
-                candidates[0][3].Equals("running", StringComparison.OrdinalIgnoreCase)), null),
-            _ => new(provider, database, null,
-                $"Hay varios contenedores de {server} ({string.Join(", ", candidates.Select(c => c[1]))}) y no sé cuál es el de este sistema: bórrala a mano en el suyo."),
-        };
+            return (candidates[0], null);
+        }
+
+        if (ours)
+        {
+            // The same system's: leftovers of earlier runs (after restarting Docker or the machine) next to the one in use.
+            var running = candidates.Where(r => r.Running).ToList();
+            return ((running.Count > 0 ? running : candidates).OrderByDescending(r => r.Created).First(), null);
+        }
+
+        return (null, $"Hay varios contenedores de {server} ({string.Join(", ", candidates.Select(r => r.Name))}) y no sé cuál es el de este sistema. " +
+                      "Ejecuta el sistema una vez con esta versión de Stratum (Ejecutar sistema o aspire run): su contenedor queda marcado y no habrá dudas.");
+    }
+
+    /// <summary>The lines of "ps --format ID\tNames\tImage\tState\tCreatedAt\tLabels\tMounts".</summary>
+    internal static IReadOnlyList<ContainerRow> ParseRows(string output) =>
+        [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(line => line.Split('\t'))
+            .Where(c => c.Length >= 4)
+            .Select(c => new ContainerRow(
+                c[0],
+                c[1].TrimStart('/'),
+                c[2],
+                c[3].Equals("running", StringComparison.OrdinalIgnoreCase),
+                c.Length > 4 ? ParseCreated(c[4]) : DateTimeOffset.MinValue,
+                c.Length > 5 && Regex.Match(c[5], Regex.Escape(AppHostLabel) + "[=:]([^,\\s\\]]+)") is { Success: true } label ? label.Groups[1].Value : null,
+                c.Length > 6 ? c[6] : string.Empty))];
+
+    /// <summary>"2026-12-04 10:47:15 +0100 CET" (Docker; Podman adds fractions of a second): MinValue when unreadable.</summary>
+    internal static DateTimeOffset ParseCreated(string text)
+    {
+        var match = Regex.Match(text, @"^(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?:\.\d+)? ([+-]\d{2})(\d{2})");
+        return match.Success && DateTimeOffset.TryParse(
+                   $"{match.Groups[1].Value}T{match.Groups[2].Value}{match.Groups[3].Value}:{match.Groups[4].Value}",
+                   System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var created)
+            ? created
+            : DateTimeOffset.MinValue;
     }
 
     /// <summary>

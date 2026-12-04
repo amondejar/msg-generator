@@ -417,6 +417,13 @@ Se hace con `docker exec` (psql o sqlcmd dentro del contenedor, con su propia co
 instalado. Un contenedor parado se arranca para la operación y se vuelve a parar. En el Studio: **Sistema → Bases de
 datos** (borrar pide escribir el nombre). Asistentes de IA: `databases`.
 
+**Qué contenedor es el del sistema.** El AppHost arranca sus servidores con la etiqueta
+`stratum.apphost=<Sistema>.AppHost` (`.WithContainerRuntimeArgs("--label", …)`), y Stratum busca por ella: los
+contenedores que quedan parados al reiniciar Docker o la máquina, o los de otros sistemas, no le confunden. Entre
+varios del mismo sistema elige el arrancado y, si no, el más reciente. Los contenedores de antes de la etiqueta se
+reconocen por el nombre del volumen; si aun así hay dudas, ejecuta el sistema una vez (Aspire recrea el contenedor con
+la etiqueta y conserva el volumen con los datos).
+
 **Ver los datos** (Studio, **Sistema → Bases de datos → Ver datos**): las tablas de la base de datos, con cuántas filas
 tienen aproximadamente (primero las del servicio, al final las de control: `__EFMigrationsHistory`,
 `__StratumReplicas`), y al elegir una, sus columnas con su tipo y sus primeras 100 filas (`NULL` se distingue del
@@ -859,7 +866,7 @@ Se elimina el servicio y lo que cuelga de él:
 
 Su base de datos (`orders-db`) se conserva salvo que pidas borrarla con `--drop-database` (en el Studio, la casilla
 *Borrar también la base de datos*). Stratum busca el contenedor del servidor que arranca Aspire (`postgres-…` o
-`sqlserver-…`, en Docker o Podman; con varios sistemas en la máquina, el de este AppHost) y ejecuta `DROP DATABASE`
+`sqlserver-…`, en Docker o Podman; el que lleva la etiqueta `stratum.apphost` de este AppHost) y ejecuta `DROP DATABASE`
 con el cliente del propio contenedor (`psql` o `sqlcmd`), así que no necesita contraseñas. Si el contenedor está parado,
 lo arranca un momento y lo vuelve a parar. El servidor, su volumen y las bases de datos de los demás servicios se quedan.
 Si no encuentra el contenedor (otro servidor, sin Docker), el servicio se elimina igual y te da el SQL para borrarla a

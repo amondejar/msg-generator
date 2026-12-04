@@ -170,7 +170,7 @@
     <section class="stack" aria-labelledby="h-gateway">
         <h2 class="section" id="h-gateway">@L("Gateway (BFF)", "Gateway (BFF)")</h2>
         <span class="hint">@L("Opcional. Un único punto de entrada (YARP) delante de los servicios: el frontend habla solo con él. /api/v1/<entidades> llega al servicio que las tiene, /services/<servicio>/… a cualquiera, y el resto es el frontend (wwwroot o su servidor de desarrollo). Desplegado, es la única dirección pública.", "Optional. A single entry point (YARP) in front of the services: the frontend only talks to it. /api/v1/<entities> reaches the service that has them, /services/<service>/… any of them, and the rest is the frontend (wwwroot or its dev server). Deployed, it's the only public address.")</span>
-        @{ var gatewayMode = State.GatewayMode; var gatewayServices = State.Services.Select(s => new AspireService(s.Directory, s.Definition)).ToList(); }
+        @{ var gatewayMode = State.GatewayMode; var gatewayServices = GatewayGenerator.Behind(State.Services.Select(s => new AspireService(s.Directory, s.Definition))).ToList(); }
         <div class="grid">
             @foreach (var (mode, title, description) in new[]
             {
