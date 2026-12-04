@@ -219,6 +219,7 @@
                                 "editorWidget.background": "#1A202C", "editorWidget.border": "#333C4D",
                             } });
                             snippets(monaco);
+                            intellisense(monaco);
                             resolve(monaco);
                         }, reject);
                     };
@@ -248,9 +249,102 @@
                         },
                     });
                 };
+                // C#'s IntelliSense (Roslyn, run by the Studio: Editor/CodeApi.cs): suggestions with their documentation,
+                // hover, parameters while typing a call, and the file's errors as it's typed ("stratum-live" markers).
+                const isCode = (entry) => !!entry?.path && entry.path.toLowerCase().endsWith(".cs");
+                const entryOf = (model) => Object.values(editors).find(e => e.editor.getModel() === model && isCode(e));
+                const post = async (op, body, token) => {
+                    const controller = new AbortController();
+                    token?.onCancellationRequested?.(() => controller.abort());
+                    try {
+                        const response = await fetch("/_studio/code/" + op, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
+                        return response.status === 200 ? await response.json() : null;
+                    } catch { return null; }
+                };
+                const ask = (op, model, position, token) => {
+                    const entry = entryOf(model);
+                    return entry ? post(op, { file: entry.path, text: model.getValue(), line: position.lineNumber, column: position.column }, token) : Promise.resolve(null);
+                };
+                const intellisense = (monaco) => {
+                    const kinds = monaco.languages.CompletionItemKind;
+                    monaco.languages.registerCompletionItemProvider("csharp", {
+                        triggerCharacters: ["."],
+                        provideCompletionItems: async (model, position, context, token) => {
+                            const result = await ask("complete", model, position, token);
+                            if (!result?.items?.length) return { suggestions: [] };
+                            const word = model.getWordUntilPosition(position);
+                            const range = { startLineNumber: position.lineNumber, endLineNumber: position.lineNumber, startColumn: word.startColumn, endColumn: word.endColumn };
+                            return { suggestions: result.items.map(i => ({
+                                label: i.label, kind: kinds[i.kind] ?? kinds.Text, detail: i.detail || undefined, insertText: i.label, range,
+                                sortText: i.sort + i.label.toLowerCase(), stratum: { id: result.id, index: i.index },
+                            })) };
+                        },
+                        resolveCompletionItem: async (item, token) => {
+                            if (!item.stratum?.id) return item;
+                            const described = await post("resolve", item.stratum, token);
+                            if (described) {
+                                item.detail = described.detail;
+                                if (described.documentation) item.documentation = { value: described.documentation };
+                            }
+                            return item;
+                        },
+                    });
+                    monaco.languages.registerHoverProvider("csharp", {
+                        provideHover: async (model, position, token) => {
+                            const hover = await ask("hover", model, position, token);
+                            if (!hover) return null;
+                            const contents = [{ value: "```csharp\n" + hover.signature + "\n```" }];
+                            if (hover.documentation) contents.push({ value: hover.documentation });
+                            return { range: new monaco.Range(hover.line, hover.column, hover.endLine, hover.endColumn), contents };
+                        },
+                    });
+                    monaco.languages.registerSignatureHelpProvider("csharp", {
+                        signatureHelpTriggerCharacters: ["(", ","],
+                        signatureHelpRetriggerCharacters: [")"],
+                        provideSignatureHelp: async (model, position, token) => {
+                            const help = await ask("signature", model, position, token);
+                            if (!help) return null;
+                            return { dispose() {}, value: {
+                                activeSignature: help.active, activeParameter: help.parameter,
+                                signatures: help.signatures.map(s => ({
+                                    label: s.label, documentation: s.documentation ? { value: s.documentation } : undefined,
+                                    parameters: s.parameters.map(p => ({ label: [p.start, p.end], documentation: p.documentation ? { value: p.documentation } : undefined })),
+                                })),
+                            } };
+                        },
+                    });
+                };
+                // The errors: the last build's ("Compilar", with the analyzers) while the file is as it was built, and the
+                // compiler's live ones as it's typed (a build error that the live check also sees is shown once).
+                const showMarkers = (entry) => {
+                    const monaco = window.monaco, model = entry.editor.getModel();
+                    const live = entry.live || [];
+                    const build = entry.edited ? [] : (entry.build || []).filter(b => !live.some(l => l.line === b.line && l.code === b.code));
+                    monaco.editor.setModelMarkers(model, "stratum-build", build.map(m => ({
+                        startLineNumber: m.line, startColumn: m.column || 1, endLineNumber: m.line, endColumn: m.column ? m.column + 1 : 1000,
+                        message: m.message, severity: m.error ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+                    })));
+                    monaco.editor.setModelMarkers(model, "stratum-live", live.map(p => ({
+                        startLineNumber: p.line, startColumn: p.column, endLineNumber: p.endLine, endColumn: Math.max(p.endColumn, p.line === p.endLine ? p.column + 1 : 1),
+                        message: p.message, code: p.code, source: "C#", severity: p.error ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
+                    })));
+                };
+                const check = async (entry) => {
+                    if (!isCode(entry)) return;
+                    const model = entry.editor.getModel(), version = model.getVersionId(), path = entry.path;
+                    const result = await post("problems", { file: path, text: model.getValue(), line: 1, column: 1 });
+                    if (!result || entry.path !== path || model.getVersionId() !== version || model.isDisposed?.()) return;   // late: there's a newer one
+                    if (!result.ready) {
+                        if (result.error && !entry.warned) { entry.warned = true; console.warn("IntelliSense:", result.error); }
+                        return;
+                    }
+                    entry.live = result.problems;
+                    showMarkers(entry);
+                };
                 return {
                     // "file" tags every change sent back, so a late change of the previous file never lands on the next one.
-                    async create(id, host, value, language, file, dotnet) {
+                    // "path" (the full one) is what IntelliSense compiles.
+                    async create(id, host, value, language, file, dotnet, path) {
                         try {
                             const monaco = await load();
                             editors[id]?.editor.dispose();
@@ -259,27 +353,36 @@
                                 minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: "selection",
                                 bracketPairColorization: { enabled: true }, fixedOverflowWidgets: true,
                             });
-                            const entry = { editor, dotnet, file, timer: null, quiet: false };
+                            const entry = { editor, dotnet, file, path, timer: null, quiet: false, build: [], live: [], edited: false };
+                            editor.updateOptions({ wordBasedSuggestions: language === "csharp" ? "off" : "currentDocument" });
                             editor.onDidChangeModelContent(() => {
                                 if (entry.quiet) return;
                                 clearTimeout(entry.timer);
                                 entry.timer = setTimeout(() => dotnet.invokeMethodAsync("EditorChanged", entry.file, editor.getValue()), 300);
+                                if (!entry.edited) { entry.edited = true; showMarkers(entry); }   // the build's lines no longer match
+                                clearTimeout(entry.checking);
+                                entry.checking = setTimeout(() => check(entry), 600);
                             });
                             editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
                                 clearTimeout(entry.timer);
                                 dotnet.invokeMethodAsync("EditorSave", entry.file, editor.getValue());
                             });
                             editors[id] = entry;
+                            check(entry);   // also loads the project in the background (the first time: seconds)
                             return true;
                         } catch (e) {
                             console.warn("Monaco no se pudo cargar: se usa el editor simple.", e);
                             return false;
                         }
                     },
-                    setValue(id, value, language, file) {
+                    setValue(id, value, language, file, path) {
                         const entry = editors[id]; if (!entry) return;
                         clearTimeout(entry.timer);
+                        clearTimeout(entry.checking);
                         entry.file = file;
+                        entry.path = path;
+                        entry.live = []; entry.build = []; entry.edited = false;
+                        entry.editor.updateOptions({ wordBasedSuggestions: language === "csharp" ? "off" : "currentDocument" });
                         const model = entry.editor.getModel();
                         window.monaco.editor.setModelLanguage(model, language);
                         if (model.getValue() !== value) {
@@ -287,6 +390,8 @@
                             try { entry.editor.setValue(value); } finally { entry.quiet = false; }
                         }
                         window.monaco.editor.setModelMarkers(model, "stratum-build", []);
+                        window.monaco.editor.setModelMarkers(model, "stratum-live", []);
+                        check(entry);
                     },
                     getValue(id) {
                         const entry = editors[id]; if (!entry) return null;
@@ -295,10 +400,9 @@
                     },
                     setMarkers(id, markers) {
                         const entry = editors[id]; if (!entry) return;
-                        window.monaco.editor.setModelMarkers(entry.editor.getModel(), "stratum-build", markers.map(m => ({
-                            startLineNumber: m.line, startColumn: m.column || 1, endLineNumber: m.line, endColumn: m.column ? m.column + 1 : 1000,
-                            message: m.message, severity: m.error ? window.monaco.MarkerSeverity.Error : window.monaco.MarkerSeverity.Warning,
-                        })));
+                        entry.build = markers;
+                        entry.edited = false;   // a build of what's on screen (it's saved before building)
+                        showMarkers(entry);
                     },
                     reveal(id, line, column) {
                         const editor = editors[id]?.editor; if (!editor) return;

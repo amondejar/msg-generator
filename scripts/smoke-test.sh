@@ -1144,6 +1144,41 @@ done
 grep -q "workerMain.js" <(curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/worker.js") || fail "studio: editor worker bootstrap"
 [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/vs/nope.js")" == 404 ]] || fail "studio: unknown editor file is not 404"
 pass "studio serves the code editor (Monaco, embedded)"
+# IntelliSense (Roslyn, in the Studio): a small project of the system (no packages: it restores offline too). The
+# requests carry no text: the file on disk is what's compiled.
+CC="$SYS/code-check"; mkdir -p "$CC"
+cat > "$CC/CodeCheck.csproj" <<'XML'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>
+XML
+cat > "$CC/Program.cs" <<'CS'
+var order = new Order { Quantity = 2 };
+var when = DateTime.Now.AddDays(order.Quantity);
+Console.WriteLine(missing);
+
+/// <summary>An order of the shop.</summary>
+public sealed class Order
+{
+    /// <summary>How many units.</summary>
+    public int Quantity { get; set; }
+}
+CS
+code_ask() { curl -s --max-time 180 -X POST "http://127.0.0.1:$STUDIO_PORT/_studio/code/$1" -H 'Content-Type: application/json' -d "{\"file\":\"$CC/Program.cs\",\"line\":$2,\"column\":$3}"; }
+CC_PROBLEMS="$(code_ask problems 1 1)"
+CC_COMPLETE="$(code_ask complete 2 25)"
+CC_HOVER="$(code_ask hover 1 26)"
+CC_SIGNATURE="$(code_ask signature 2 33)"
+[[ "$CC_PROBLEMS" == *'"ready":true'* && "$CC_PROBLEMS" == *'"line":3,"column":19'*'"code":"CS0103"'* && "$(grep -o '"error":true' <<<"$CC_PROBLEMS" | wc -l)" -eq 1 ]] \
+  && [[ "$CC_COMPLETE" == *'"label":"AddDays"'* && "$CC_COMPLETE" != *'"label":"MaxValue"'* ]] \
+  && [[ "$CC_HOVER" == *'int Order.Quantity { get; set; }'* && "$CC_HOVER" == *'How many units.'* ]] \
+  && [[ "$CC_SIGNATURE" == *'DateTime.AddDays(double value)'* ]] \
+  && pass "studio IntelliSense: errors while typing, members after \".\", hover with the docs, signature help" \
+  || fail "studio IntelliSense: $CC_PROBLEMS | ${CC_COMPLETE:0:300} | $CC_HOVER | ${CC_SIGNATURE:0:300}"
+rm -rf "$CC"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Servidor de cach'*'Valkey'*'arranca en un contenedor para'*'Orders'* ]] \
   && pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" || fail "studio: cache server"

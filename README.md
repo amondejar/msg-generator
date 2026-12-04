@@ -36,7 +36,24 @@ sus saltos de línea y su BOM, y **+ Archivo nuevo** crea uno con el namespace d
 El editor es Monaco, el de VS Code, incluido en el Studio (funciona sin internet): colores por lenguaje (C#, JSON,
 YAML, XML, Razor, SQL, PowerShell…), Ctrl+F para buscar y reemplazar, varios cursores, plegar bloques y Ctrl+S para
 guardar. En un `.cs`, **Compilar** guarda, compila el servicio y marca los errores y avisos en sus líneas (subrayados y
-en una lista: un clic lleva a la línea). Ctrl+Espacio sugiere las plantillas de Stratum, que empiezan por `s`:
+en una lista: un clic lleva a la línea).
+
+Y en los `.cs`, **IntelliSense** (Roslyn, el compilador de C#, dentro del Studio):
+
+- **Sugerencias**: al escribir `.` salen los miembros de lo que hay delante (de tu código, de los otros proyectos del
+  servicio, de .NET y de los paquetes, con los métodos de extensión), y Ctrl+Espacio sugiere lo que se ve desde ahí:
+  variables, miembros, tipos y palabras clave; también dentro de `new Pedido { … }` (lo que falta por dar),
+  `[Atributo]` y `using`. Con su firma y su documentación al lado.
+- **Ratón encima**: la firma y la documentación (`<summary>`, lo que devuelve, las excepciones).
+- **Parámetros**: al abrir `(` en una llamada, las sobrecargas con el parámetro en el que estás.
+- **Errores mientras escribes**: los del compilador, subrayados al momento, sin guardar ni compilar. Los de los
+  analizadores (CA…) siguen viniendo de **Compilar**.
+
+Lee el proyecto como lo compila `dotnet build` (sus referencias, sus `using` implícitos, sus generadores de código
+como `[LoggerMessage]` o `[GeneratedRegex]`): la primera vez tarda unos segundos en prepararlo (`dotnet msbuild`,
+sin compilar), y después responde al momento. Si el proyecto no se ha restaurado nunca, lo restaura.
+
+Ctrl+Espacio también sugiere las plantillas de Stratum, que empiezan por `s`:
 
 | Plantilla | Escribe |
 |---|---|
@@ -48,8 +65,8 @@ en una lista: un clic lleva a la línea). Ctrl+Espacio sugiere las plantillas de
 | `sfind` | buscar por id y devolver 404 si no está |
 | `snotfound`, `sproblem` | devolver 404, o 400 con el motivo |
 
-Aún no completa los tipos y miembros de tu código (eso es IntelliSense con Roslyn, en el roadmap); para eso, el botón
-de abrir en tu IDE sigue al lado. Si el navegador no puede cargar el editor, sale el cuadro de texto simple de antes.
+Para refactorizar, depurar o navegar por todo el código, el botón de abrir en tu IDE sigue al lado. Si el navegador no
+puede cargar el editor, sale el cuadro de texto simple de antes.
 
 ```bash
 stratum new Orders                 # servicio completo (vertical slice)
@@ -1438,6 +1455,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 50. ✅ Ver los datos de las bases de datos del sistema desde el Studio (Bases de datos → Ver datos: tablas y primeras filas, solo lectura).
 51. ✅ Editor de código en el Studio (Monaco, el de VS Code): colores, buscar, errores de compilación en sus líneas y plantillas de Stratum.
 52. ✅ Caché de lecturas (`stratum cache`): HybridCache con Redis, Valkey o Garnet en Aspire, olvidada sola al guardar las entidades.
-53. ⏳ IntelliSense en el editor del Studio (Roslyn: tipos y miembros de tu código, errores mientras escribes).
+53. ✅ IntelliSense en el editor del Studio (Roslyn: sugerencias de tipos y miembros, documentación, parámetros y errores mientras escribes).
 54. ⏳ Caché, fases 2 y 3: tareas programadas en una sola instancia (bloqueo en Redis), sesión del gateway BFF compartida y caché de salida en el gateway.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

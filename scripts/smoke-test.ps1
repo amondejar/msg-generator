@@ -1178,6 +1178,29 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $studioHttp.Dispose()
     Pass 'studio pages render and blazor.web.js is served (interactive UI)'
     Pass 'studio serves the code editor (Monaco, embedded)'
+    # IntelliSense (Roslyn, in the Studio) over a real service: what the editor has (not saved) plus a mistake on purpose.
+    $codeFile = Join-Path $sys 'orders\src\Orders.Api\Program.cs'
+    $codeText = (Get-Content $codeFile -Raw).TrimEnd() + "`nvar zzWhen = DateTime.Now.AddDays(missingThing);`n"
+    $codeLine = ($codeText.TrimEnd() -split "`n").Count
+    $codeHttp = New-Object System.Net.Http.HttpClient
+    $codeHttp.Timeout = [TimeSpan]::FromSeconds(240)   # the first request loads the project (msbuild): seconds
+    function Invoke-Code([string]$op, [int]$line, [int]$column) {
+        $json = @{ file = $codeFile; text = $codeText; line = $line; column = $column } | ConvertTo-Json -Compress
+        $content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
+        $codeHttp.PostAsync("$studioBase/_studio/code/$op", $content).GetAwaiter().GetResult().Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    }
+    $codeProblems = Invoke-Code 'problems' 1 1
+    $codeComplete = Invoke-Code 'complete' $codeLine 27
+    $codeHover = Invoke-Code 'hover' $codeLine 28
+    $codeSignature = Invoke-Code 'signature' $codeLine 35
+    $codeHttp.Dispose()
+    $codeErrors = ([regex]::Matches($codeProblems, '"error":true')).Count
+    $codeAt = '"line":' + $codeLine + ',"column":35'
+    if ($codeProblems.Contains('"ready":true') -and $codeProblems.Contains($codeAt) -and $codeProblems.Contains('"code":"CS0103"') `
+        -and $codeComplete.Contains('"label":"AddDays"') -and $codeHover.Contains('DateTime.AddDays(double value)') -and $codeSignature.Contains('double value')) {
+        Pass 'studio IntelliSense on a service: errors while typing, members after the dot, hover with the docs, signature help'
+        if ($codeErrors -ne 1) { Write-Host "  (IntelliSense sees $codeErrors errors in Program.cs, 1 expected: $codeProblems)" -ForegroundColor Yellow }
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio IntelliSense: $codeProblems | $codeHover | $codeSignature" }
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: event map' }
 

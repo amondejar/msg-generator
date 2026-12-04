@@ -23,4 +23,14 @@
     <ProjectReference Include="..\Stratum.Core\Stratum.Core.csproj" />
   </ItemGroup>
 
+  <!-- The editor's IntelliSense (Editor/Code*.cs): the C# compiler's API (Roslyn), without MSBuild or Visual Studio. -->
+  <ItemGroup Condition="'$(StratumRoslynFromSdk)' != 'true'">
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
+  </ItemGroup>
+  <!-- Building without nuget.org (StratumRoslynFromSdk=true): the same API from the compiler the SDK brings. -->
+  <ItemGroup Condition="'$(StratumRoslynFromSdk)' == 'true'">
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="$(RoslynTargetsPath)\bincore\Microsoft.CodeAnalysis.dll" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="$(RoslynTargetsPath)\bincore\Microsoft.CodeAnalysis.CSharp.dll" />
+  </ItemGroup>
+
 </Project>

@@ -70,6 +70,22 @@ public static class ToolLocator
     /// <summary>Where the installers put each tool (winget, the official installers, Homebrew).</summary>
     internal static IEnumerable<string> KnownFolders(string name)
     {
+        if (name == "dotnet")
+        {
+            if (Environment.GetEnvironmentVariable("DOTNET_ROOT") is { Length: > 0 } root)
+            {
+                yield return root;
+            }
+
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet");
+            if (!OperatingSystem.IsWindows())
+            {
+                yield return "/usr/local/share/dotnet";
+                yield return "/usr/share/dotnet";
+                yield return "/usr/lib/dotnet";
+            }
+        }
+
         if (OperatingSystem.IsWindows())
         {
             var programFiles = new[]
@@ -84,6 +100,7 @@ public static class ToolLocator
                 "gh" => new[] { "GitHub CLI" },
                 "docker" => new[] { @"Docker\Docker\resources\bin" },
                 "podman" => new[] { @"RedHat\Podman" },
+                "dotnet" => new[] { "dotnet" },
                 _ => [],
             };
             foreach (var root in programFiles)

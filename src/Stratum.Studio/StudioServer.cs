@@ -36,6 +36,7 @@ public static class StudioServer
         builder.Services.AddSingleton<MigrationAssistant>();
         builder.Services.AddSingleton<EditorLauncher>();
         builder.Services.AddSingleton<BuildRunner>();
+        builder.Services.AddSingleton<CodeWorkspace>();   // the editor's IntelliSense (Roslyn)
         builder.Services.AddRazorComponents().AddInteractiveServerComponents()
             .AddHubOptions(hub => hub.MaximumReceiveMessageSize = 1024 * 1024);   // the editor of "Your code" sends whole files
 
@@ -43,6 +44,7 @@ public static class StudioServer
         app.UseAntiforgery();
         app.MapStaticAssets();
         app.MapMonaco();
+        app.MapCode();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
         DesignerApi.Map(app, options);
         EntityDesignerApi.Map(app, options);

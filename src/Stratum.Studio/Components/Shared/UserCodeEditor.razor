@@ -76,8 +76,8 @@
             }
             <span class="hint">
                 @(monacoReady
-                    ? L("Ctrl+S guarda · Ctrl+F busca · Ctrl+Espacio sugiere (las plantillas de Stratum empiezan por «s»: sendpoint, shandler, sjob, slog, sfind…). Se respetan los saltos de línea y el BOM del archivo.",
-                        "Ctrl+S saves · Ctrl+F finds · Ctrl+Space suggests (Stratum's snippets start with \"s\": sendpoint, shandler, sjob, slog, sfind…). The file's line endings and BOM are kept.")
+                    ? L("Ctrl+S guarda · Ctrl+F busca · Ctrl+Espacio sugiere tipos y miembros de tu código y de .NET (y las plantillas de Stratum, que empiezan por «s»: sendpoint, shandler, sjob, slog, sfind…) · el ratón encima explica · los errores aparecen mientras escribes (la primera vez tarda unos segundos en preparar el proyecto). Se respetan los saltos de línea y el BOM del archivo.",
+                        "Ctrl+S saves · Ctrl+F finds · Ctrl+Space suggests types and members of your code and of .NET (and Stratum's snippets, which start with \"s\": sendpoint, shandler, sjob, slog, sfind…) · hovering explains · errors show up as you type (the first time it takes a few seconds to prepare the project). The file's line endings and BOM are kept.")
                     : L("Ctrl+S guarda; Tab sangra. Se respetan los saltos de línea y el BOM del archivo.", "Ctrl+S saves; Tab indents. The file's line endings and BOM are kept."))
             </span>
         }
@@ -129,7 +129,7 @@
         if (!monacoReady)
         {
             self ??= DotNetObjectReference.Create(this);
-            monacoReady = await JS.InvokeAsync<bool>("stratumCode.create", editorId, host, content, Language(selected), selected, self);
+            monacoReady = await JS.InvokeAsync<bool>("stratumCode.create", editorId, host, content, Language(selected), selected, self, FullPath(selected));
             monacoFailed = !monacoReady;
             shownInEditor = ShownKey;
             await ShowMarkersAsync();
@@ -140,10 +140,13 @@
         if (shownInEditor != ShownKey)
         {
             shownInEditor = ShownKey;
-            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected), selected);
+            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected), selected, FullPath(selected));
             await ShowMarkersAsync();
         }
     }
+
+    /// <summary>The file's full path: what the editor's IntelliSense compiles (with its project).</summary>
+    private string FullPath(string path) => Path.GetFullPath(Path.Combine(Root, path));
 
     [JSInvokable]
     public Task EditorChanged(string file, string value) => InvokeAsync(() =>
@@ -366,7 +369,7 @@
         message = null;
         if (monacoReady)
         {
-            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected ?? string.Empty), selected);
+            await JS.InvokeVoidAsync("stratumCode.setValue", editorId, content, Language(selected ?? string.Empty), selected, selected is null ? null : FullPath(selected));
         }
     }
 
