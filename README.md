@@ -28,15 +28,34 @@ base de datos). Y si una base de datos se creó así en una ejecución anterior 
 **Código del sistema** (menú Sistema) hace lo mismo con el AppHost (`AppHost.cs`, el realm de Keycloak) y el gateway
 (`Program.cs`, `appsettings.json` con su proveedor de identidad o CORS, `wwwroot`).
 
-**Tu código** edita en el navegador los archivos tuyos del servicio (handlers, endpoints propios, reglas de las
-operaciones, appsettings, `.http`…), también con el Studio en otra máquina: Guardar (o Ctrl+S) los escribe respetando
-sus saltos de línea y su BOM, y **+ Archivo nuevo** crea uno con el namespace de su carpeta. No salen los `*.g.cs`, el
-`stratum.json` ni `bin`/`obj`: lo de Stratum se cambia con el modelo. Después, **Compilar y probar** dice si compila.
+**Tu código** es un explorador como el de Visual Studio, también con el Studio en otra máquina:
+
+- **Árbol**: los proyectos (cada carpeta con su `.csproj`), sus carpetas y archivos, con un icono por tipo. Los `*.g.cs`
+  de Stratum salen dentro de su mitad (`Order.cs` › `Order.g.cs`) y, los sueltos, con el botón **Mostrar los archivos
+  de Stratum**; se abren solo para leer (🔒), igual que el `stratum.json`. `bin`/`obj` no salen. Arriba, un buscador
+  que abre las carpetas donde hay coincidencias.
+- **Acciones** (barra, clic derecho o `⋯`): archivo nuevo, carpeta nueva, compilar, ejecutar las pruebas (en un proyecto
+  de pruebas), renombrar (F2), duplicar, eliminar (Supr), copiar la ruta, abrir en el IDE, editar el `.csproj`.
+- **Archivo nuevo** con plantilla: clase, interfaz, record, enum, handler de un evento, endpoints, peticiones `.http`,
+  JSON o vacío; con el namespace de su proyecto y carpeta, y una vista previa antes de crearlo.
+- **Pestañas** sobre el editor: un clic abre en vista previa (cursiva, la reemplaza el siguiente), doble clic o Intro
+  la deja abierta; ● si tiene cambios sin guardar, y al cerrarla pregunta si guardarlos. Si sales de la página con
+  cambios, se recuperan al volver.
+- **Errores**: los de la última compilación y los de IntelliSense, con el número en cada archivo, carpeta y proyecto, y
+  la **Lista de errores** debajo del editor (de este archivo o de todos; un clic lleva a la línea).
+- **Teclado**: flechas (← → pliegan y despliegan), Intro abre, Espacio la vista previa, F2, Supr, Mayús+F10 el menú, y
+  escribir salta al archivo que empieza así.
+- **Protecciones**: lo de Stratum (`*.g.cs`, `stratum.json`) no se renombra ni se borra, ni una carpeta que lo tenga,
+  ni un proyecto (la solución lo incluye: desde tu IDE), ni nada fuera de la carpeta del servicio. Tu mitad de una
+  clase generada (`Order.cs`) pide confirmación: Stratum la busca con ese nombre. Borrar siempre pregunta.
+
+Guardar (o Ctrl+S) escribe el archivo respetando sus saltos de línea y su BOM. Compilar guarda antes lo que tengas sin
+guardar. Si cambias un archivo en tu IDE, al volver al Studio se ve como está (si no tenías cambios en él).
 
 El editor es Monaco, el de VS Code, incluido en el Studio (funciona sin internet): colores por lenguaje (C#, JSON,
 YAML, XML, Razor, SQL, PowerShell…), Ctrl+F para buscar y reemplazar, varios cursores, plegar bloques y Ctrl+S para
-guardar. En un `.cs`, **Compilar** guarda, compila el servicio y marca los errores y avisos en sus líneas (subrayados y
-en una lista: un clic lleva a la línea).
+guardar; cada pestaña conserva su deshacer y su posición. **Compilar** marca los errores y avisos de la compilación en
+sus líneas (subrayados y en la Lista de errores).
 
 Y en los `.cs`, **IntelliSense** (Roslyn, el compilador de C#, dentro del Studio):
 
@@ -1479,4 +1498,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 54. ⏳ Caché, fases 2 y 3: tareas programadas en una sola instancia (bloqueo en Redis), sesión del gateway BFF compartida y caché de salida en el gateway.
 55. ✅ Asistente en el Studio, fase A: chat lateral con Claude, las herramientas del MCP y las del Studio, contexto de la página y planes que aplicas tú.
 56. ⏳ Asistente, fases B y C: editar código con diff y comprobación de Roslyn, «Explicar este error», Copilot (Copilot SDK) y modelos locales (Ollama), historial por sistema.
+57. ✅ Explorador de archivos en Tu código, como el de Visual Studio: árbol de proyectos, pestañas, menús contextuales, plantillas, errores por archivo y protecciones.
+58. ⏳ Explorador, fase B: arrastrar y soltar (con el namespace), renombrar una clase con Roslyn en todo el código, Ctrl+P para abrir por nombre.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

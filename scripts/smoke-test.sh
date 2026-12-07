@@ -1260,6 +1260,46 @@ CC_NEXT="$(curl -s --max-time 60 -X POST "http://127.0.0.1:$STUDIO_PORT/_studio/
   && [[ "$CC_SIGNATURE" == *'DateTime.AddDays(double value)'* && "$CC_NEXT" == *'"label":"Quantity"'* ]] \
   && pass "studio IntelliSense: errors while typing, members after \".\", hover with the docs, signature help" \
   || fail "studio IntelliSense: $CC_PROBLEMS | ${CC_COMPLETE:0:300} | $CC_HOVER | ${CC_SIGNATURE:0:300} | ${CC_NEXT:0:300}"
+# The explorer of "Your code" (Editor/files.js + /_studio/files): the tree with Stratum's files marked, the file
+# operations with their guards, and a build that tells each file's errors.
+F="http://127.0.0.1:$STUDIO_PORT/_studio/files"
+fpost() { curl -s --max-time 180 -X POST "$F/$1" -H 'Content-Type: application/json' -d "$2"; }
+FILES_PAGE="$(curl -s "http://127.0.0.1:$STUDIO_PORT/service/files?open=orders")"
+FTREE="$(curl -s "$F/tree?root=$SYS/orders")"
+FPAIR="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(f["path"] for f in d["files"] if f["pair"]))' <<<"$FTREE" 2>/dev/null)"
+[[ "$FILES_PAGE" == *'data-stratum-files data-root="'"$SYS/orders"'"'* && "$HOME_HTML" == *'<script src="/_studio/files.js">'* ]] \
+  && grep -q "window.stratumFiles" <(curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/files.js") \
+  && [[ "$FTREE" == *'"path":"stratum.json"'*'"kind":"model"'* && "$FTREE" == *'.g.cs","length":'*'"kind":"generated"'* && -n "$FPAIR" ]] \
+  && pass "studio explorer: page, script and tree (projects, Stratum's files read-only, *.g.cs paired with their half)" \
+  || fail "studio explorer tree: ${FTREE:0:400} | pair=$FPAIR"
+FX="src/Orders.Api/Features/Explorer"
+FOLDER="$(fpost folder '{"root":"'"$SYS/orders"'","path":"'"$FX"'"}')"
+FNEW="$(fpost create '{"root":"'"$SYS/orders"'","path":"'"$FX"'/PriceRules.cs","template":"Record"}')"
+FDUP="$(fpost duplicate '{"root":"'"$SYS/orders"'","path":"'"$FX"'/PriceRules.cs"}')"
+FREN="$(fpost rename '{"root":"'"$SYS/orders"'","path":"'"$FX"'/PriceRulesCopy.cs","newPath":"'"$FX"'/Sub/Discounts.cs"}')"
+[[ "$FOLDER" == *'"path":"'"$FX"'"'* && "$FNEW" == *'namespace Orders.Api.Features.Explorer;'*'public sealed record PriceRules();'* ]] \
+  && grep -q "public sealed record PriceRulesCopy();" "$SYS/orders/$FX/Sub/Discounts.cs" && [[ "$FDUP" == *PriceRulesCopy.cs* && "$FREN" == *Sub/Discounts.cs* ]] \
+  && pass "studio explorer: new folder, new file from a template (namespace of its folder), duplicate, move" \
+  || fail "studio explorer operations: $FOLDER | $FNEW | $FDUP | $FREN"
+G_GEN="$(fpost delete '{"root":"'"$SYS/orders"'","path":"src/Orders.Api/StratumWiring.g.cs"}')"
+G_MODEL="$(fpost rename '{"root":"'"$SYS/orders"'","path":"stratum.json","newPath":"x.json"}')"
+G_PROJECT="$(fpost rename '{"root":"'"$SYS/orders"'","path":"src/Orders.Api","newPath":"src/Api"}')"
+G_PAIR="$(fpost delete '{"root":"'"$SYS/orders"'","path":"'"$FPAIR"'"}')"
+G_OUT="$(fpost delete '{"root":"'"$SYS/orders"'","path":"../billing/stratum.json"}')"
+G_ROOT="$(fpost delete '{"root":"'"$WORK"'","path":"x"}')"
+G_ORIGIN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$F/delete" -H 'Content-Type: application/json' -H 'Origin: http://evil.example' -d '{"root":"'"$SYS/orders"'","path":"'"$FX"'"}')"
+[[ "$G_GEN" == *'es de Stratum'* && "$G_MODEL" == *'es el modelo del servicio'* && "$G_PROJECT" == *'tiene archivos de Stratum'* \
+   && "$G_PAIR" == *'es tu mitad de'* && "$G_OUT" == *'fuera de la carpeta'* && "$G_ROOT" == *'no es del sistema'* && "$G_ORIGIN" == 403 ]] \
+  && [[ -f "$SYS/orders/src/Orders.Api/StratumWiring.g.cs" && -f "$SYS/orders/$FPAIR" && -d "$SYS/orders/$FX" ]] \
+  && pass "studio explorer guards: Stratum's files, the model, projects, a generated class's half, outside the folder, other sites" \
+  || fail "studio explorer guards: $G_GEN | $G_MODEL | $G_PROJECT | $G_PAIR | $G_OUT | $G_ROOT | $G_ORIGIN"
+FDEL="$(fpost delete '{"root":"'"$SYS/orders"'","path":"'"$FX"'"}')"
+FBUILD="$(fpost build '{"root":"'"$CC"'"}')"
+FISSUES="$(curl -s "$F/issues?root=$CC")"
+[[ "$FDEL" == *'"path"'* && ! -e "$SYS/orders/$FX" ]] \
+  && [[ "$FBUILD" == *'"ok":false'* && "$FBUILD" == *'"file":"Program.cs","line":3'*'"code":"CS0103"'* && "$FISSUES" == *'"code":"CS0103"'* ]] \
+  && pass "studio explorer: delete a folder; build tells each file's errors (and keeps them for the page)" \
+  || fail "studio explorer delete/build: $FDEL | ${FBUILD:0:500} | ${FISSUES:0:200}"
 rm -rf "$CC"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
 [[ "$RUN_HTML" == *'Servidor de cach'*'Valkey'*'arranca en un contenedor para'*'Orders'* ]] \

@@ -17,6 +17,7 @@
     <EmbeddedResource Include="Designer\traces.html" LogicalName="Stratum.Studio.Designer.traces.html" />
     <!-- The code editor (Monaco, MIT): a trimmed build, served by Editor/MonacoAssets.cs. -->
     <EmbeddedResource Include="Editor\monaco.zip" LogicalName="Stratum.Studio.Editor.monaco.zip" />
+    <EmbeddedResource Include="Editor\files.js" LogicalName="Stratum.Studio.Editor.files.js" />
   </ItemGroup>
 
   <ItemGroup>

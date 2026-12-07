@@ -1207,6 +1207,35 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         Pass 'studio IntelliSense on a service: errors while typing, members after the dot, hover with the docs, signature help'
         if ($codeErrors -ne 1) { Write-Host "  (IntelliSense sees $codeErrors errors in Program.cs, 1 expected: $codeProblems)" -ForegroundColor Yellow }
     } else { Stop-Process -Id $studio.Id -Force; Fail "studio IntelliSense: $codeProblems | $codeHover | $codeSignature | $codeNext" }
+    # The explorer of "Your code" (/_studio/files): the tree, file operations from templates, and their guards.
+    $filesHttp = New-Object System.Net.Http.HttpClient
+    $filesRoot = Join-Path $sys 'orders'
+    function Invoke-Files([string]$op, $body, [string]$origin) {
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, "$studioBase/_studio/files/$op")
+        $request.Content = New-Object System.Net.Http.StringContent(($body | ConvertTo-Json -Compress), [Text.Encoding]::UTF8, 'application/json')
+        if ($origin) { $null = $request.Headers.TryAddWithoutValidation('Origin', $origin) }
+        $response = $filesHttp.SendAsync($request).GetAwaiter().GetResult()
+        if ($origin) { return [string][int]$response.StatusCode }
+        $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+    }
+    $filesTree = $filesHttp.GetStringAsync("$studioBase/_studio/files/tree?root=$([uri]::EscapeDataString($filesRoot))").GetAwaiter().GetResult()
+    $filesScript = $filesHttp.GetStringAsync("$studioBase/_studio/files.js").GetAwaiter().GetResult()
+    $fx = 'src/Orders.Api/Features/Explorer'
+    $fNew = Invoke-Files 'create' @{ root = $filesRoot; path = "$fx/PriceRules.cs"; template = 'Record' }
+    $fDup = Invoke-Files 'duplicate' @{ root = $filesRoot; path = "$fx/PriceRules.cs" }
+    $fRen = Invoke-Files 'rename' @{ root = $filesRoot; path = "$fx/PriceRulesCopy.cs"; newPath = "$fx/Sub/Discounts.cs" }
+    $gGen = Invoke-Files 'delete' @{ root = $filesRoot; path = 'src/Orders.Api/StratumWiring.g.cs' }
+    $gModel = Invoke-Files 'rename' @{ root = $filesRoot; path = 'stratum.json'; newPath = 'x.json' }
+    $gOut = Invoke-Files 'delete' @{ root = $filesRoot; path = '../billing/stratum.json' }
+    $gOrigin = Invoke-Files 'delete' @{ root = $filesRoot; path = $fx } 'http://evil.example'
+    $fDel = Invoke-Files 'delete' @{ root = $filesRoot; path = $fx }
+    $filesHttp.Dispose()
+    if ($filesScript.Contains('window.stratumFiles') -and $filesTree.Contains('"path":"stratum.json"') -and $filesTree.Contains('"kind":"generated"') -and $filesTree.Contains('"pair":"') `
+        -and $fNew.Contains('namespace Orders.Api.Features.Explorer;') -and $fNew.Contains('public sealed record PriceRules();') -and $fDup.Contains('PriceRulesCopy.cs') -and $fRen.Contains('Sub/Discounts.cs') `
+        -and $gGen.Contains('es de Stratum') -and $gModel.Contains('es el modelo del servicio') -and $gOut.Contains('fuera de la carpeta') -and $gOrigin -eq '403' `
+        -and (Test-Path (Join-Path $filesRoot 'src\Orders.Api\StratumWiring.g.cs')) -and -not (Test-Path (Join-Path $filesRoot 'src\Orders.Api\Features\Explorer'))) {
+        Pass "studio explorer: tree, new file from a template, duplicate, move, delete; Stratum's files, the model, outside the folder and other sites refused"
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio explorer: $($filesTree.Substring(0, [Math]::Min(300, $filesTree.Length))) | $fNew | $fDup | $fRen | $gGen | $gModel | $gOut | $gOrigin | $fDel" }
     # The assistant (side panel, Claude): without a key it asks for one; the key is kept encrypted; other sites are refused.
     $asHttp = New-Object System.Net.Http.HttpClient
     function Invoke-Assistant([string]$op, [string]$json, [string]$origin) {

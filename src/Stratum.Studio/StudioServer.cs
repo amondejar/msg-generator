@@ -67,6 +67,7 @@ public static class StudioServer
         app.MapMonaco();
         app.MapCode();
         app.MapAssistant();
+        app.MapFiles();
         app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
         DesignerApi.Map(app, options);
         EntityDesignerApi.Map(app, options);

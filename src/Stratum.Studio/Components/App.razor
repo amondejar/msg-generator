@@ -314,8 +314,9 @@
                 };
                 // C#'s IntelliSense (Roslyn, run by the Studio: Editor/CodeApi.cs): suggestions with their documentation,
                 // hover, parameters while typing a call, and the file's errors as it's typed ("stratum-live" markers).
-                const isCode = (entry) => !!entry?.path && entry.path.toLowerCase().endsWith(".cs");
-                const entryOf = (model) => Object.values(editors).find(e => e.editor.getModel() === model && isCode(e));
+                // One editor per explorer, a model per open file (each with its undo and its place): the active one is entry.doc.
+                const isCode = (doc) => !!doc?.path && doc.path.toLowerCase().endsWith(".cs");
+                const entryOf = (model) => { for (const e of Object.values(editors)) if (e.doc?.model === model && isCode(e.doc)) return e.doc; return null; };
                 const post = async (op, body, token) => {
                     const controller = new AbortController();
                     token?.onCancellationRequested?.(() => controller.abort());
@@ -379,10 +380,11 @@
                 };
                 // The errors: the last build's ("Compilar", with the analyzers) while the file is as it was built, and the
                 // compiler's live ones as it's typed (a build error that the live check also sees is shown once).
-                const showMarkers = (entry) => {
-                    const monaco = window.monaco, model = entry.editor.getModel();
-                    const live = entry.live || [];
-                    const build = entry.edited ? [] : (entry.build || []).filter(b => !live.some(l => l.line === b.line && l.code === b.code));
+                const showMarkers = (doc) => {
+                    const monaco = window.monaco, model = doc.model;
+                    if (model.isDisposed?.()) return;
+                    const live = doc.live || [];
+                    const build = doc.edited ? [] : (doc.build || []).filter(b => !live.some(l => l.line === b.line && l.code === b.code));
                     monaco.editor.setModelMarkers(model, "stratum-build", build.map(m => ({
                         startLineNumber: m.line, startColumn: m.column || 1, endLineNumber: m.line, endColumn: m.column ? m.column + 1 : 1000,
                         message: m.message, severity: m.error ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
@@ -392,85 +394,113 @@
                         message: p.message, code: p.code, source: "C#", severity: p.error ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning,
                     })));
                 };
-                const check = async (entry) => {
-                    if (!isCode(entry)) return;
-                    const model = entry.editor.getModel(), version = model.getVersionId(), path = entry.path;
+                const check = async (entry, doc) => {
+                    if (!isCode(doc)) return;
+                    const model = doc.model, version = model.getVersionId(), path = doc.path;
                     const result = await post("problems", { file: path, text: model.getValue(), line: 1, column: 1 });
-                    if (!result || entry.path !== path || model.getVersionId() !== version || model.isDisposed?.()) return;   // late: there's a newer one
+                    if (!result || doc.path !== path || model.isDisposed?.() || model.getVersionId() !== version) return;   // late: there's a newer one
                     if (!result.ready) {
                         if (result.error && !entry.warned) { entry.warned = true; console.warn("IntelliSense:", result.error); }
                         return;
                     }
-                    entry.live = result.problems;
-                    showMarkers(entry);
+                    doc.live = result.problems;
+                    showMarkers(doc);
+                    entry.on.problems?.(doc.file, doc.live);
                 };
+                const docOf = (id, file) => editors[id]?.docs[file];
                 return {
-                    // "file" tags every change sent back, so a late change of the previous file never lands on the next one.
-                    // "path" (the full one) is what IntelliSense compiles.
-                    async create(id, host, value, language, file, dotnet, path) {
+                    // An editor in "host" for the explorer of "Your code" (Editor/files.js). "on" is told of the active
+                    // file's changes (change), Ctrl+S (save) and its errors while typing (problems).
+                    async mount(id, host, on) {
                         try {
                             const monaco = await load();
                             editors[id]?.editor.dispose();
                             const editor = monaco.editor.create(host, {
-                                value, language, theme: "stratum", automaticLayout: true, fontSize: 13, tabSize: 4, insertSpaces: true,
+                                model: null, theme: "stratum", automaticLayout: true, fontSize: 13, tabSize: 4, insertSpaces: true,
                                 minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: "selection",
                                 bracketPairColorization: { enabled: true }, fixedOverflowWidgets: true,
                             });
-                            const entry = { editor, dotnet, file, path, timer: null, quiet: false, build: [], live: [], edited: false };
-                            editor.updateOptions({ wordBasedSuggestions: language === "csharp" ? "off" : "currentDocument" });
+                            const entry = { editor, on: on || {}, docs: {}, doc: null };
                             editor.onDidChangeModelContent(() => {
-                                if (entry.quiet) return;
-                                clearTimeout(entry.timer);
-                                entry.timer = setTimeout(() => dotnet.invokeMethodAsync("EditorChanged", entry.file, editor.getValue()), 300);
-                                if (!entry.edited) { entry.edited = true; showMarkers(entry); }   // the build's lines no longer match
-                                clearTimeout(entry.checking);
-                                entry.checking = setTimeout(() => check(entry), 600);
+                                const doc = entry.doc; if (!doc || doc.quiet) return;
+                                if (!doc.edited) { doc.edited = true; showMarkers(doc); }   // the build's lines no longer match
+                                clearTimeout(doc.checking);
+                                doc.checking = setTimeout(() => check(entry, doc), 600);
+                                entry.on.change?.(doc.file);
                             });
-                            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-                                clearTimeout(entry.timer);
-                                dotnet.invokeMethodAsync("EditorSave", entry.file, editor.getValue());
-                            });
+                            editor.onDidChangeCursorPosition((e) => entry.on.cursor?.(entry.doc?.file, e.position.lineNumber, e.position.column));
+                            editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (entry.doc) entry.on.save?.(entry.doc.file); });
                             editors[id] = entry;
-                            check(entry);   // also loads the project in the background (the first time: seconds)
                             return true;
                         } catch (e) {
                             console.warn("Monaco no se pudo cargar: se usa el editor simple.", e);
                             return false;
                         }
                     },
-                    setValue(id, value, language, file, path) {
+                    // Shows a file (its model is made the first time; "file" is its path from the folder, "path" the full one).
+                    open(id, file, path, value, language, readOnly) {
                         const entry = editors[id]; if (!entry) return;
-                        clearTimeout(entry.timer);
-                        clearTimeout(entry.checking);
-                        entry.file = file;
-                        entry.path = path;
-                        entry.live = []; entry.build = []; entry.edited = false;
-                        entry.editor.updateOptions({ wordBasedSuggestions: language === "csharp" ? "off" : "currentDocument" });
-                        const model = entry.editor.getModel();
-                        window.monaco.editor.setModelLanguage(model, language);
-                        if (model.getValue() !== value) {
-                            entry.quiet = true;
-                            try { entry.editor.setValue(value); } finally { entry.quiet = false; }
+                        const monaco = window.monaco;
+                        if (entry.doc && entry.doc.file !== file) entry.doc.view = entry.editor.saveViewState();
+                        let doc = entry.docs[file];
+                        if (!doc) {
+                            doc = entry.docs[file] = { file, path, model: monaco.editor.createModel(value, language), build: [], live: [], edited: false, readOnly: !!readOnly };
+                            doc.saved = doc.model.getAlternativeVersionId();
                         }
-                        window.monaco.editor.setModelMarkers(model, "stratum-build", []);
-                        window.monaco.editor.setModelMarkers(model, "stratum-live", []);
-                        check(entry);
+                        if (entry.doc === doc && entry.editor.getModel() === doc.model) return;   // already shown
+                        entry.doc = doc;
+                        entry.editor.setModel(doc.model);
+                        entry.editor.updateOptions({ readOnly: doc.readOnly, wordBasedSuggestions: language === "csharp" ? "off" : "currentDocument" });
+                        if (doc.view) entry.editor.restoreViewState(doc.view);
+                        showMarkers(doc);
+                        check(entry, doc);   // also loads the project in the background (the first time: seconds)
                     },
-                    getValue(id) {
-                        const entry = editors[id]; if (!entry) return null;
-                        clearTimeout(entry.timer);   // the caller takes the value now
-                        return entry.editor.getValue();
+                    // Puts a text in a file as an edit (it can be undone, and it's a change not saved: a recovered draft).
+                    replace(id, file, value) {
+                        const doc = docOf(id, file); if (!doc) return;
+                        doc.model.pushEditOperations([], [{ range: doc.model.getFullModelRange(), text: value }], () => null);
+                    },
+                    // What a file has now (saved or not), and whether it differs from what was saved (undo back to it counts).
+                    text(id, file) { return docOf(id, file)?.model.getValue() ?? null; },
+                    dirty(id, file) { const doc = docOf(id, file); return !!doc && doc.model.getAlternativeVersionId() !== doc.saved; },
+                    // Saved as it is now; with "value", the file on disk changed (it's put in the editor, as one undo step).
+                    saved(id, file, value) {
+                        const doc = docOf(id, file); if (!doc) return;
+                        if (typeof value === "string" && value !== doc.model.getValue()) {
+                            doc.quiet = true;
+                            try { doc.model.pushEditOperations([], [{ range: doc.model.getFullModelRange(), text: value }], () => null); } finally { doc.quiet = false; }
+                            doc.edited = true; showMarkers(doc);   // another text: its errors are checked again
+                            clearTimeout(doc.checking);
+                            doc.checking = setTimeout(() => check(editors[id], doc), 50);
+                        }
+                        doc.saved = doc.model.getAlternativeVersionId();
+                    },
+                    // Another name or place (renamed or moved in the explorer): the model, its undo and its errors stay.
+                    rename(id, file, newFile, newPath, language) {
+                        const entry = editors[id], doc = entry?.docs[file]; if (!doc) return;
+                        delete entry.docs[file];
+                        doc.file = newFile; doc.path = newPath;
+                        entry.docs[newFile] = doc;
+                        if (language) window.monaco.editor.setModelLanguage(doc.model, language);
+                    },
+                    close(id, file) {
+                        const entry = editors[id], doc = entry?.docs[file]; if (!doc) return;
+                        clearTimeout(doc.checking);
+                        if (entry.doc === doc) { entry.doc = null; entry.editor.setModel(null); }
+                        doc.model.dispose();
+                        delete entry.docs[file];
                     },
                     // What's open in the editor now (the assistant's context): its full path and what it has, saved or not.
                     current() {
-                        const entry = Object.values(editors).find(e => e.path && e.editor.getDomNode()?.isConnected);
-                        return entry ? { path: entry.path, text: entry.editor.getValue() } : null;
+                        const entry = Object.values(editors).find(e => e.doc && e.editor.getDomNode()?.isConnected);
+                        return entry ? { path: entry.doc.path, text: entry.doc.model.getValue() } : null;
                     },
-                    setMarkers(id, markers) {
-                        const entry = editors[id]; if (!entry) return;
-                        entry.build = markers;
-                        entry.edited = false;   // a build of what's on screen (it's saved before building)
-                        showMarkers(entry);
+                    // The last build's errors of a file (shown while it's as it was built).
+                    setMarkers(id, file, markers) {
+                        const doc = docOf(id, file); if (!doc) return;
+                        doc.build = markers;
+                        doc.edited = false;   // a build of what's on screen (it's saved before building)
+                        showMarkers(doc);
                     },
                     reveal(id, line, column) {
                         const editor = editors[id]?.editor; if (!editor) return;
@@ -478,7 +508,14 @@
                         editor.setPosition({ lineNumber: line, column: column || 1 });
                         editor.focus();
                     },
-                    dispose(id) { editors[id]?.editor.dispose(); delete editors[id]; },
+                    focus(id) { editors[id]?.editor.focus(); },
+                    layout(id) { editors[id]?.editor.layout(); },
+                    dispose(id) {
+                        const entry = editors[id]; if (!entry) return;
+                        Object.values(entry.docs).forEach(d => { clearTimeout(d.checking); d.model.dispose(); });
+                        entry.editor.dispose();
+                        delete editors[id];
+                    },
                 };
             })();
             // The editor of "Your code" (FilesPage): Tab indents, Ctrl+S saves (the change first, so the server has it).
@@ -509,6 +546,7 @@
             }).observe(document.body, { childList: true, subtree: true });
         })();
     </script>
+    <script src="/_studio/files.js"></script>
     <script>
         // The assistant (Claude) in a side panel: plain DOM talking to /_studio/assistant (Assistant/AssistantApi.cs).
         // The conversation lives in the Studio (its id in this tab's sessionStorage); what's shown is kept here too, so

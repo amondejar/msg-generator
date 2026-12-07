@@ -41,7 +41,7 @@ public sealed class AssistantConversation(string id)
 /// The Studio's assistant: Claude with Stratum's tools (the MCP's, run here) and the Studio's (code, errors).
 /// Everything that changes the system becomes a plan the person applies with a button: the model never applies.
 /// </summary>
-public sealed class AssistantChat(
+public sealed partial class AssistantChat(
     ClaudeClient claude,
     AssistantSettings settings,
     StudioTools studioTools,
@@ -261,7 +261,8 @@ public sealed class AssistantChat(
                 {
                     // Only the plan: the Studio shows it with an "Apply" button.
                     arguments["apply"] = false;
-                    var plan = await Task.Run(() => stratum.Call(name, arguments), cancellationToken).ConfigureAwait(false);
+                    // Without the CLI's "(Plan: … repeat with "apply": true)": here the person applies, with the button.
+                    var plan = PlanNote().Replace(await Task.Run(() => stratum.Call(name, arguments), cancellationToken).ConfigureAwait(false), string.Empty).TrimEnd();
                     arguments.Remove("apply");
                     var planId = Guid.NewGuid().ToString("N");
                     conversation.Plans[planId] = new AssistantPlan(name, tool.Title, arguments, tool.Destructive);
@@ -501,6 +502,9 @@ public sealed class AssistantChat(
     }
 
     private static string L(string es, string en) => I18n.IsEnglish ? en : es;
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"\s*\(Plan:[^\n]*\)\s*$")]
+    private static partial System.Text.RegularExpressions.Regex PlanNote();
 
     private sealed class Block
     {
