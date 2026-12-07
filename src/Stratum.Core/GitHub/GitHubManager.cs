@@ -38,11 +38,26 @@ public sealed record RepositoryStatus(
 public sealed record PublishPlan(string Root, GitHubSettings Settings, bool Private, IReadOnlyList<PublishTarget> Targets,
     IReadOnlyList<string> Workflows, IReadOnlyList<string> Problems);
 
-public sealed record PublishTarget(string Directory, string RelativeDirectory, string Repository, IReadOnlyList<string> Services, string? ExistingRemote);
+/// <param name="Action">What publishing does with it: <see cref="PublishActions"/>.</param>
+public sealed record PublishTarget(string Directory, string RelativeDirectory, string Repository, IReadOnlyList<string> Services, string? ExistingRemote, string Action = PublishActions.Create);
+
+/// <summary>What publishing does with each repository: only what's missing.</summary>
+public static class PublishActions
+{
+    /// <summary>It doesn't exist on GitHub: it's created (and main protected).</summary>
+    public const string Create = "create";
+
+    /// <summary>It exists on GitHub and is empty: the folder goes up there.</summary>
+    public const string Fill = "fill";
+
+    /// <summary>The folder already points to it (origin): its commits are pushed, nothing is created.</summary>
+    public const string Use = "use";
+}
 
 /// <summary>
 /// The system on GitHub: one repository for the whole system (default) or one per service, recorded in
-/// stratum.workspace.json ("github"). Publishes it (git init, first commit, gh repo create, branch protection), shows
+/// stratum.workspace.json ("github"). Works with the repositories that already exist (Detect, Connect, Link: nothing is
+/// created that's already there), publishes what's missing (git init, first commit, gh repo create, branch protection), shows
 /// how each repository and service is (changes, commits to push or pull, CI, pull requests), saves changes as a branch
 /// with a pull request (several, linked, when they touch several repositories) and updates the local copy.
 /// With one repository, GitHub only runs the workflows of its root: each service gets one there
@@ -110,7 +125,8 @@ public static partial class GitHubManager
         || !WorkspaceFile.IsInside(root, Path.Combine(root, service.RelativeDirectory));   // outside the system's folder
 
     /// <summary>What publishing would do (nothing is written).</summary>
-    public static PublishPlan PlanPublish(string root, string layout, string owner, bool isPrivate = true, string? name = null)
+    /// <param name="withWorkflows">Whether Stratum keeps its CI workflows in the system's repository.</param>
+    public static PublishPlan PlanPublish(string root, string layout, string owner, bool isPrivate = true, string? name = null, bool withWorkflows = true)
     {
         var full = Path.GetFullPath(root);
         var problems = new List<string>();
@@ -131,17 +147,24 @@ public static partial class GitHubManager
                          $"({existing.Repository}). Cambiarlo no lo hace Stratum: crea los repositorios nuevos a mano y quita \"github\" de stratum.workspace.json.");
         }
 
+        // What's already there is used as it is: the repository the folder points to, and the services that are already
+        // repositories of their own on GitHub (in a repository for the whole system too: they stay out of it).
         var systemName = name is { Length: > 0 } ? RepositoryName(name) : SystemName(full);
+        var found = Inspect(full, string.Empty);
         var settings = new GitHubSettings
         {
             Layout = layout,
-            Repository = existing?.Repository is { Length: > 0 } known ? known : $"{owner}/{systemName}",
+            Repository = existing?.Repository is { Length: > 0 } known ? known : found.IsRepository && found.GitHubRepository is { } there ? there : $"{owner}/{systemName}",
+            Workflows = existing is not null ? existing.Workflows : withWorkflows ? null : false,
         };
         foreach (var service in AspireGenerator.Discover(full, 3))
         {
-            if (layout == GitHubLayouts.Service || !WorkspaceFile.IsInside(full, Path.Combine(full, service.RelativeDirectory)))
+            var folder = Path.Combine(full, service.RelativeDirectory);
+            var own = Inspect(folder, service.RelativeDirectory);
+            if (layout == GitHubLayouts.Service || !WorkspaceFile.IsInside(full, folder) || (own.IsRepository && own.GitHubRepository is not null))
             {
                 settings.Services[service.RelativeDirectory] = existing?.Services.GetValueOrDefault(service.RelativeDirectory)
+                                                               ?? (own.IsRepository ? own.GitHubRepository : null)
                                                                ?? $"{owner}/{systemName}-{service.ResourceName}";
             }
         }
@@ -169,11 +192,27 @@ public static partial class GitHubManager
             }
 
             var remote = top.Ok && SamePath(top.Output, repository.Directory) ? GitHubTools.Git(repository.Directory, "remote", "get-url", "origin") : null;
+            var action = PublishActions.Use;
+            if (remote is not { Ok: true })
+            {
+                // Only what doesn't exist is created: a repository of that name on GitHub is used if it's empty.
+                var onGitHub = Remote(repository.Repository!);
+                action = onGitHub is null ? PublishActions.Create : onGitHub.Empty ? PublishActions.Fill : action;
+                if (onGitHub is { Empty: false })
+                {
+                    problems.Add($"{repository.Repository} ya existe en GitHub y tiene contenido: elige otro nombre (--name), o tráelo a otra carpeta (stratum github clone {repository.Repository}).");
+                }
+            }
+            else if (ParseRemote(remote.Output) is { } pointed && !string.Equals(pointed, repository.Repository, StringComparison.OrdinalIgnoreCase))
+            {
+                problems.Add($"{repository.Label} ya apunta a {pointed}, no a {repository.Repository}: conéctalo como está (stratum github connect).");
+            }
+
             targets.Add(new PublishTarget(repository.Directory, repository.RelativeDirectory, repository.Repository!,
-                [.. repository.Services.Select(s => s.ResourceName)], remote is { Ok: true } ? remote.Output : null));
+                [.. repository.Services.Select(s => s.ResourceName)], remote is { Ok: true } ? remote.Output : null, action));
         }
 
-        var workflows = layout == GitHubLayouts.System ? Workflows(full, repositories[0]).Select(w => w.Path).ToList() : [];
+        var workflows = layout == GitHubLayouts.System && settings.ManagesFiles ? Workflows(full, repositories[0]).Select(w => w.Path).ToList() : [];
         return new PublishPlan(full, settings, isPrivate, targets, workflows, problems);
     }
 
@@ -226,7 +265,16 @@ public static partial class GitHubManager
             }
         }
 
-        if (target.ExistingRemote is null && !GitHubTools.Git(target.Directory, "remote", "get-url", "origin").Ok)
+        if (target.Action == PublishActions.Fill && !GitHubTools.Git(target.Directory, "remote", "get-url", "origin").Ok)
+        {
+            var url = $"https://github.com/{target.Repository}.git";
+            if (Step(progress, label, $"origin → {url} (ya existía, vacío)", GitHubTools.Git(target.Directory, "remote", "add", "origin", url)) is false)
+            {
+                return false;
+            }
+        }
+
+        if (target.Action == PublishActions.Create && !GitHubTools.Git(target.Directory, "remote", "get-url", "origin").Ok)
         {
             var created = GitHubTools.Gh(target.Directory, "repo", "create", target.Repository, isPrivate ? "--private" : "--public",
                 "--source", ".", "--remote", "origin", "--push", "--description", $"Generado con Stratum ({label})");
@@ -242,6 +290,11 @@ public static partial class GitHubManager
             {
                 return false;
             }
+        }
+
+        if (target.Action != PublishActions.Create)
+        {
+            return true;   // a repository that already existed keeps its own rules
         }
 
         // main only through pull requests (the owner can still push: enforce_admins false). Free plans don't have it for private repositories.
@@ -267,7 +320,7 @@ public static partial class GitHubManager
             {
                 statuses.Add(new RepositoryStatus(repository, false, null, "main", 0, 0, 0, false, [],
                     [.. repository.Services.Select(s => new ServiceStatus(s.Definition.Service.Name, s.RelativeDirectory, 0, null))],
-                    [repository.Repository is null ? "sin publicar: stratum github publish" : $"no está en esta carpeta: stratum github clone {repository.Repository}"]));
+                    [repository.Repository is null ? "sin repositorio: stratum github publish" : $"no está en esta carpeta: stratum github clone {repository.Repository}"]));
                 continue;
             }
 
@@ -604,6 +657,11 @@ public static partial class GitHubManager
     /// </summary>
     private static void PrepareSystemFiles(string root, GitHubSettings settings, IReadOnlyList<SystemRepository> repositories)
     {
+        if (!settings.ManagesFiles)
+        {
+            return;   // a repository that already existed: Stratum only uses it
+        }
+
         var system = repositories[0];
         var folder = Path.Combine(root, ".github", "workflows");
         var wanted = settings.Layout == GitHubLayouts.System ? Workflows(root, system) : [];
@@ -730,10 +788,6 @@ public static partial class GitHubManager
         slug = Regex.Replace(slug, "[^a-z0-9]+", "-").Trim('-');
         return (slug.Length > 40 ? slug[..40].TrimEnd('-') : slug) is { Length: > 0 } s ? s : "cambios";
     }
-
-    private static bool SamePath(string a, string b) =>
-        string.Equals(Path.GetFullPath(a).TrimEnd('/', '\\'), Path.GetFullPath(b).TrimEnd('/', '\\'),
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     private static string FirstLine(string text) => text.Split('\n')[0].Trim();
 

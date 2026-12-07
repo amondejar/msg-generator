@@ -929,7 +929,8 @@ En el Studio, **Nuevo servicio → Ubicación** (con un explorador de carpetas) 
 
 ## El sistema en GitHub (`stratum github`)
 
-Publica el sistema en GitHub y lo mantiene: qué ha cambiado en cada servicio, su CI y sus pull requests. Usa **git** y
+Trabaja con el repositorio que ya tengas (o crea uno, o usa uno de tu cuenta) y lo mantiene: qué ha cambiado en cada
+servicio, su CI y sus pull requests. Usa **git** y
 **gh** (la herramienta oficial de GitHub: `winget install GitHub.cli` y después `gh auth login`, una vez); Stratum no guarda
 ninguna contraseña ni token. Si no están en el PATH del Studio o del MCP (instalados después de abrirlos, o una carpeta
 que no llegó al PATH), Stratum los busca en el PATH actual de Windows y donde los dejan sus instaladores
@@ -937,7 +938,11 @@ que no llegó al PATH), Stratum los busca en el PATH actual de Windows y donde l
 
 ```bash
 stratum github check                                   # git, gh y con qué cuenta de GitHub
-stratum github publish --path C:/servicios             # enseña qué repositorios creará; con --yes los crea y sube el sistema
+stratum github detect                                  # qué tiene ya la carpeta: su repositorio, su remoto, servicios con el suyo
+stratum github connect                                 # trabajar con ese repositorio tal como está (no crea ni sube nada)
+stratum github repos [--owner acme]                    # los repositorios de tu cuenta (o de una organización)
+stratum github link acme/shop                          # usar uno de tu cuenta: si está vacío, el sistema se sube ahí
+stratum github publish --path C:/servicios             # enseña qué hará; con --yes crea lo que falte y sube el sistema
 stratum github publish --layout service --yes          # un repositorio por microservicio (más el del sistema)
 stratum github status                                  # por repositorio y servicio: cambios, commits por subir/bajar, CI y PRs
 stratum github save "Renombrar Name a Title"           # rama + commit + push + pull request (enlazados si son varios)
@@ -947,6 +952,13 @@ stratum github update                                  # tras fusionar: vuelve a
 stratum github clone acme/shop                         # baja el sistema entero (y los repositorios de sus servicios)
 ```
 
+- **Lo que ya existe se usa, no se crea otra vez.** Si la carpeta ya es un repositorio con su remoto en GitHub,
+  `status` lo dice y `connect` lo anota en `stratum.workspace.json`: ni repositorio nuevo, ni commit, ni push, ni
+  workflows (`stratum github workflows on` si los quieres). Los servicios que ya son un repositorio propio en GitHub
+  siguen siéndolo, también en un repositorio para todo el sistema. `publish` solo crea lo que falta: si ya hay un
+  repositorio vacío con ese nombre lo usa, y si tiene contenido no lo pisa (elige otro con `--name`). `link` usa uno
+  de tu cuenta: vacío, sube el sistema; con contenido, solo si la carpeta está vacía (lo trae ahí). Para dejar de
+  usar GitHub en el sistema sin tocar git ni GitHub: `stratum github disconnect`.
 - **Un repositorio para todo el sistema** (por defecto, `--layout system`): un cambio que toca varios servicios es un solo
   pull request, y Aspire, el gateway y el monolito modular funcionan tal cual. GitHub solo lee los workflows de la raíz:
   Stratum escribe uno por servicio (`.github/workflows/orders.yml`, que solo se ejecuta si cambia `orders/`) y otro que
@@ -957,10 +969,14 @@ stratum github clone acme/shop                         # baja el sistema entero 
   Un servicio que vive fuera de la carpeta del sistema tiene siempre su propio repositorio.
 - Los repositorios son privados (`--public` para públicos), van en tu cuenta o en `--owner <organización>` y quedan
   apuntados en `stratum.workspace.json` (`"github"`), para que `stratum github clone` lo baje todo.
-- `main` queda protegida (los cambios entran por pull request; tú, como administrador, puedes saltártelo). En los planes
-  gratuitos de GitHub no se puede en repositorios privados: Stratum lo dice y sigue.
-- En el Studio: **Sistema → GitHub** (publicar, estado con el CI de cada servicio, subir cambios marcando servicios, bajar
-  cambios). Asistentes de IA: `github_status` y `github_save`.
+- En los repositorios que crea, `main` queda protegida (los cambios entran por pull request; tú, como administrador,
+  puedes saltártelo). En los planes gratuitos de GitHub no se puede en repositorios privados: Stratum lo dice y sigue.
+  Los que ya existían conservan sus reglas.
+- En el Studio: **Sistema → GitHub**. Si la carpeta ya está en GitHub, **Trabajar con estos repositorios**; si no,
+  **Crear un repositorio nuevo** (dónde: tu cuenta o una organización; nombre; público o privado; con o sin workflows)
+  o **Usar uno de tu cuenta** (la lista de tus repositorios, con buscador: usarlo con este sistema o traerlo a otra
+  carpeta). Después, el estado con el CI de cada servicio, subir cambios marcando servicios y bajar cambios. Asistentes
+  de IA: `github_status`, `github_repos`, `github_connect` y `github_save`.
 
 ## Mensajería entre servicios (Kafka o Azure Service Bus)
 
@@ -1509,4 +1525,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 57. ✅ Explorador de archivos en Tu código, como el de Visual Studio: árbol de proyectos, pestañas, menús contextuales, plantillas, errores por archivo y protecciones.
 58. ⏳ Explorador, fase B: arrastrar y soltar (con el namespace), renombrar una clase con Roslyn en todo el código, Ctrl+P para abrir por nombre.
 59. ✅ GitHub Copilot en el asistente del Studio (Copilot SDK con la Copilot CLI de la persona), con las mismas herramientas y planes que Claude.
+60. ✅ GitHub, lo que ya existe: detectar el repositorio de la carpeta y trabajar con él sin crear nada, los repositorios de la cuenta (usar uno vacío, traer uno a otra carpeta) y crear solo lo que falta.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

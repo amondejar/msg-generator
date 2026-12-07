@@ -6,8 +6,8 @@
 <main class="content" style="flex-basis: 100%; gap: 16px">
     <div>
         <h1>GitHub</h1>
-        <p class="lead">@L("Sube el sistema a GitHub y mantenlo: qué ha cambiado en cada servicio, su CI y sus pull requests. Los cambios se suben en una rama con su pull request; si tocan varios repositorios, los pull requests van enlazados.",
-                             "Put the system on GitHub and keep it there: what changed in each service, its CI and its pull requests. Changes go up on a branch with its pull request; when they touch several repositories, the pull requests are linked.")</p>
+        <p class="lead">@L("Trabaja con el repositorio que ya tengas (o crea uno, o usa uno de tu cuenta) y mantenlo: qué ha cambiado en cada servicio, su CI y sus pull requests. Los cambios se suben en una rama con su pull request; si tocan varios repositorios, los pull requests van enlazados.",
+                             "Work with the repository you already have (or create one, or use one of your account) and keep it: what changed in each service, its CI and its pull requests. Changes go up on a branch with its pull request; when they touch several repositories, the pull requests are linked.")</p>
     </div>
 
     @if (check is null)
@@ -30,55 +30,116 @@
             {
                 <button type="button" class="btn" disabled="@busy" @onclick="() => StatusAsync(true)">@(busy ? L("Consultando…", "Looking…") : L("Volver a consultar", "Look again"))</button>
                 <button type="button" class="btn" disabled="@busy" @onclick="UpdateAsync">@L("Bajar cambios", "Pull changes")</button>
+                <label class="row hint" style="gap: 6px; align-items: center" title="@L("Un workflow por servicio en .github/workflows (con la marca de Stratum): se escriben con la próxima subida. Los tuyos (sin la marca) no se tocan.", "One workflow per service in .github/workflows (with Stratum's mark): written with the next push. Yours (without the mark) aren't touched.")">
+                    <input type="checkbox" checked="@settings.ManagesFiles" disabled="@busy" @onchange="e => WorkflowsAsync((bool)e.Value!)" /> @L("Stratum mantiene los workflows de CI", "Stratum keeps the CI workflows")
+                </label>
+                <button type="button" class="btn" disabled="@busy" @onclick="DisconnectAsync" title="@L("Stratum olvida los repositorios de este sistema (stratum.workspace.json); git y GitHub se quedan como están.", "Stratum forgets this system's repositories (stratum.workspace.json); git and GitHub stay as they are.")">@L("Dejar de usar GitHub aquí", "Stop using GitHub here")</button>
             }
         </div>
 
         @if (settings is null)
         {
-            <section class="card stack" style="gap: 10px">
-                <h2 class="section">@L("Publicar el sistema", "Publish the system")</h2>
-                <label class="row" style="gap: 8px; align-items: center">
-                    <input type="radio" name="layout" checked="@(layout == GitHubLayouts.System)" @onchange="() => { layout = GitHubLayouts.System; plan = null; }" />
-                    <span><b>@L("Un repositorio para todo el sistema", "One repository for the whole system")</b> <span class="hint">@L("(recomendado: un cambio que toca varios servicios es un solo pull request)", "(recommended: a change across services is one pull request)")</span></span>
-                </label>
-                <label class="row" style="gap: 8px; align-items: center">
-                    <input type="radio" name="layout" checked="@(layout == GitHubLayouts.Service)" @onchange="() => { layout = GitHubLayouts.Service; plan = null; }" />
-                    <span><b>@L("Un repositorio por microservicio", "One repository per microservice")</b> <span class="hint">@L("(más el del sistema, con el AppHost y el gateway)", "(plus the system's, with the AppHost and the gateway)")</span></span>
-                </label>
-                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
-                    <label>@L("Usuario u organización", "User or organization") <input class="input" @bind="owner" @bind:after="() => plan = null" style="width: 200px" /></label>
-                    <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" @bind="isPublic" @bind:after="() => plan = null" /> @L("Público", "Public")</label>
-                    <button type="button" class="btn" disabled="@busy" @onclick="PlanAsync">@L("Ver qué se creará", "See what will be created")</button>
-                </div>
-                @if (plan is { } p)
-                {
+            @if (detection is null)
+            {
+                <div class="card"><span class="hint">@L("Mirando qué tiene ya la carpeta en git y GitHub…", "Looking at what the folder already has on git and GitHub…")</span></div>
+            }
+            else if (detection.Proposal is { } found)
+            {
+                <section class="card stack" style="gap: 10px">
+                    <h2 class="section">@L("Ya está en GitHub", "It's already on GitHub")</h2>
+                    <span class="hint">@L("Estos repositorios ya existen: Stratum puede trabajar con ellos tal como están. No se crea, no se sube ni se añade nada; solo se anota en stratum.workspace.json.",
+                                          "These repositories already exist: Stratum can work with them as they are. Nothing is created, pushed or added; it's only noted in stratum.workspace.json.")</span>
                     <ul style="margin: 0">
-                        @foreach (var target in p.Targets)
+                        @if (found.Repository.Length > 0)
                         {
-                            <li><span class="mono">@target.Repository</span> ← @(target.RelativeDirectory.Length == 0 ? L("la carpeta del sistema", "the system's folder") : target.RelativeDirectory)
-                                @if (target.ExistingRemote is { } remote) { <span class="hint"> · @L($"ya tiene remoto: {remote}", $"already has a remote: {remote}")</span> }</li>
+                            <li><a class="mono" href="https://github.com/@found.Repository" target="_blank" rel="noopener">@found.Repository</a> ← @L("la carpeta del sistema", "the system's folder")
+                                @if (detection.System.Branch is { } branch) { <span class="hint"> · @L("rama", "branch") <span class="mono">@branch</span></span> }</li>
                         }
-                        @foreach (var workflow in p.Workflows)
+                        @foreach (var (folder, repository) in found.Services)
                         {
-                            <li class="hint">+ @workflow</li>
+                            <li><a class="mono" href="https://github.com/@repository" target="_blank" rel="noopener">@repository</a> ← @folder <span class="hint">@L("(repositorio propio del servicio)", "(the service's own repository)")</span></li>
                         }
                     </ul>
-                    @foreach (var problem in p.Problems)
+                    @foreach (var problem in detection.Problems)
                     {
                         <div class="msg err" role="alert">@problem</div>
                     }
-                    <div>
-                        <button type="button" class="btn btn-primary" disabled="@(busy || p.Problems.Count > 0)" @onclick="PublishAsync">@(busy ? L("Publicando…", "Publishing…") : L("Publicar", "Publish"))</button>
-                    </div>
+                    <div><button type="button" class="btn btn-primary" disabled="@(busy || detection.Problems.Count > 0)" @onclick="ConnectAsync">@L("Trabajar con estos repositorios", "Work with these repositories")</button></div>
+                </section>
+            }
+            else
+            {
+                <div class="hint">@WhatTheFolderHas(detection.System)</div>
+                @foreach (var problem in detection.Problems)
+                {
+                    <div class="msg err" role="alert">@problem</div>
                 }
-            </section>
+                <div class="row" role="tablist" style="gap: 8px">
+                    <button type="button" role="tab" class="@(mode == "create" ? "btn btn-primary" : "btn")" aria-selected="@(mode == "create")" @onclick='() => mode = "create"'>@L("Crear un repositorio nuevo", "Create a new repository")</button>
+                    <button type="button" role="tab" class="@(mode == "account" ? "btn btn-primary" : "btn")" aria-selected="@(mode == "account")" @onclick="ShowAccountAsync">@L("Usar uno de tu cuenta", "Use one of your account")</button>
+                </div>
+                @if (mode == "create")
+                {
+                    <section class="card stack" style="gap: 10px">
+                        <h2 class="section">@L("Crear su repositorio en GitHub", "Create its repository on GitHub")</h2>
+                        <label class="row" style="gap: 8px; align-items: center">
+                            <input type="radio" name="layout" checked="@(layout == GitHubLayouts.System)" @onchange="() => { layout = GitHubLayouts.System; plan = null; }" />
+                            <span><b>@L("Un repositorio para todo el sistema", "One repository for the whole system")</b> <span class="hint">@L("(recomendado: un cambio que toca varios servicios es un solo pull request)", "(recommended: a change across services is one pull request)")</span></span>
+                        </label>
+                        <label class="row" style="gap: 8px; align-items: center">
+                            <input type="radio" name="layout" checked="@(layout == GitHubLayouts.Service)" @onchange="() => { layout = GitHubLayouts.Service; plan = null; }" />
+                            <span><b>@L("Un repositorio por microservicio", "One repository per microservice")</b> <span class="hint">@L("(más el del sistema, con el AppHost y el gateway)", "(plus the system's, with the AppHost and the gateway)")</span></span>
+                        </label>
+                        <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                            <label>@L("Dónde", "Where")
+                                <select class="input" @bind="owner" @bind:after="() => plan = null" style="width: 200px">
+                                    @foreach (var candidate in Owners)
+                                    {
+                                        <option value="@candidate">@candidate</option>
+                                    }
+                                </select>
+                            </label>
+                            <label>@L("Nombre", "Name") <input type="text" class="input mono" @bind="repositoryName" @bind:after="() => plan = null" style="width: 200px" /></label>
+                            <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" @bind="isPublic" @bind:after="() => plan = null" /> @L("Público", "Public")</label>
+                            <label class="row" style="gap: 6px; align-items: center" title="@L("Un workflow por servicio en .github/workflows: compila (y prueba) solo lo que cambió.", "One workflow per service in .github/workflows: builds (and tests) only what changed.")"><input type="checkbox" @bind="withWorkflows" @bind:after="() => plan = null" /> @L("Con workflows de CI", "With CI workflows")</label>
+                            <button type="button" class="btn" disabled="@busy" @onclick="PlanAsync">@L("Ver qué se hará", "See what will be done")</button>
+                        </div>
+                        @if (plan is { } p)
+                        {
+                            <ul style="margin: 0">
+                                @foreach (var target in p.Targets)
+                                {
+                                    <li><span class="mono">@target.Repository</span> ← @(target.RelativeDirectory.Length == 0 ? L("la carpeta del sistema", "the system's folder") : target.RelativeDirectory)
+                                        <span class="hint"> · @(target.Action switch
+                                        {
+                                            PublishActions.Use => L($"ya apunta ahí ({target.ExistingRemote}): solo se suben sus commits", $"it already points there ({target.ExistingRemote}): only its commits are pushed"),
+                                            PublishActions.Fill => L("ya existe en GitHub, vacío: se sube ahí", "it already exists on GitHub, empty: it goes up there"),
+                                            _ => L("se crea", "it's created"),
+                                        })</span></li>
+                                }
+                                @foreach (var workflow in p.Workflows)
+                                {
+                                    <li class="hint">+ @workflow</li>
+                                }
+                            </ul>
+                            @foreach (var problem in p.Problems)
+                            {
+                                <div class="msg err" role="alert">@problem</div>
+                            }
+                            <div>
+                                <button type="button" class="btn btn-primary" disabled="@(busy || p.Problems.Count > 0)" @onclick="PublishAsync">@(busy ? L("Publicando…", "Publishing…") : L("Publicar", "Publish"))</button>
+                            </div>
+                        }
+                    </section>
+                }
+            }
         }
         else
         {
             <section class="card stack" style="gap: 8px">
                 <h2 class="section">@L("Subir los cambios", "Push the changes")</h2>
                 <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
-                    <input class="input" @bind="message" @bind:event="oninput" placeholder="@L("Qué has cambiado", "What you changed")" style="flex: 1; min-width: 260px" />
+                    <input type="text" class="input" @bind="message" @bind:event="oninput" placeholder="@L("Qué has cambiado", "What you changed")" style="flex: 1; min-width: 260px" />
                     <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" @bind="direct" /> @L("Sin pull request (directo a la rama actual)", "Without a pull request (straight to the current branch)")</label>
                     <button type="button" class="btn btn-primary" disabled="@(busy || string.IsNullOrWhiteSpace(message))" @onclick="SaveAsync">@(busy ? L("Subiendo…", "Pushing…") : L("Subir cambios", "Push changes"))</button>
                 </div>
@@ -141,6 +202,87 @@
             }
         }
 
+        @if ((settings is null && detection is { Proposal: null } && mode == "account") || settings is not null)
+        {
+            <details class="card stack" style="gap: 10px" open="@(settings is null)" @ontoggle="ShowAccountAsync">
+                <summary><h2 class="section" style="display: inline">@L("Tus repositorios en GitHub", "Your repositories on GitHub")</h2></summary>
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px">
+                    <select class="input" @bind="listOwner" @bind:after="LoadAccountAsync" style="width: 200px" aria-label="@L("De quién", "Whose")">
+                        @foreach (var candidate in Owners)
+                        {
+                            <option value="@candidate">@candidate</option>
+                        }
+                    </select>
+                    <input class="input" type="search" @bind="search" @bind:event="oninput" placeholder="@L("Buscar", "Search")" style="flex: 1; min-width: 200px" />
+                    <button type="button" class="btn" disabled="@busy" @onclick="LoadAccountAsync">@L("Actualizar", "Refresh")</button>
+                </div>
+                @if (settings is null)
+                {
+                    <span class="hint">@L("«Usar con este sistema»: si está vacío, el sistema se sube ahí; si tiene contenido, solo se puede si esta carpeta está vacía (se trae aquí). «Traer a otra carpeta» lo clona al lado, para abrirlo con otro Studio.",
+                                          "\"Use with this system\": if it's empty, the system goes up there; if it has content, only when this folder is empty (it's brought here). \"Bring to another folder\" clones it alongside, to open it with another Studio.")</span>
+                }
+                @if (accountError is not null)
+                {
+                    <div class="msg err" role="alert">@accountError</div>
+                }
+                else if (account is null)
+                {
+                    <span class="hint">@L("Leyendo tus repositorios…", "Reading your repositories…")</span>
+                }
+                else
+                {
+                    var shown = account.Where(r => string.IsNullOrWhiteSpace(search) || r.Repository.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)
+                                                   || (r.Description?.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ?? false)).Take(100).ToList();
+                    <div class="table">
+                        @foreach (var repository in shown)
+                        {
+                            <div class="tr" style="grid-template-columns: 2fr 1fr auto; min-width: 560px">
+                                <div class="stack" style="gap: 2px">
+                                    <a class="mono" href="@repository.Url" target="_blank" rel="noopener">@repository.Repository</a>
+                                    <span class="hint">@(repository.Description ?? string.Empty)</span>
+                                </div>
+                                <span class="hint">
+                                    @(repository.Private ? L("privado", "private") : L("público", "public"))
+                                    @(repository.Empty ? " · " + L("vacío", "empty") : repository.Updated is { } updated ? " · " + updated.ToLocalTime().ToString("d", System.Globalization.CultureInfo.CurrentCulture) : string.Empty)
+                                    @(repository.Archived ? " · " + L("archivado", "archived") : string.Empty)
+                                </span>
+                                <div class="row" style="gap: 6px; justify-content: flex-end">
+                                    @if (settings is null)
+                                    {
+                                        <button type="button" class="btn" disabled="@(busy || !CanLink(repository))" title="@(CanLink(repository) ? string.Empty : L("Tiene contenido y esta carpeta también: tráelo a otra carpeta.", "It has content and so does this folder: bring it to another folder."))" @onclick="() => LinkAsync(repository)">@L("Usar con este sistema", "Use with this system")</button>
+                                    }
+                                    @if (!repository.Empty)
+                                    {
+                                        <button type="button" class="btn" disabled="@busy" @onclick="() => AskClone(repository)">@L("Traer a otra carpeta", "Bring to another folder")</button>
+                                    }
+                                </div>
+                            </div>
+                            @if (cloning?.Repository == repository.Repository)
+                            {
+                                <div class="row" style="gap: 8px; align-items: center; padding: 8px 16px; flex-wrap: wrap">
+                                    <label style="flex: 1">@L("Carpeta", "Folder") <input type="text" class="input mono" @bind="cloneFolder" style="width: 100%" /></label>
+                                    <button type="button" class="btn btn-primary" disabled="@busy" @onclick="CloneAsync">@L("Traer", "Bring")</button>
+                                    <button type="button" class="btn" @onclick="() => cloning = null">@L("Cancelar", "Cancel")</button>
+                                </div>
+                            }
+                        }
+                        @if (shown.Count == 0)
+                        {
+                            <div class="tr hint" style="grid-template-columns: 1fr">@L("Ninguno.", "None.")</div>
+                        }
+                    </div>
+                }
+            </details>
+        }
+
+        @if (cloned is not null)
+        {
+            <div class="msg ok" role="status">
+                @L($"Traído a {cloned}. Ábrelo con otro Studio:", $"Brought to {cloned}. Open it with another Studio:")
+                <pre class="mono" style="margin: 6px 0 0; white-space: pre-wrap">stratum studio --path "@cloned"</pre>
+            </div>
+        }
+
         @if (log.Count > 0)
         {
             <pre class="card mono" style="white-space: pre-wrap; margin: 0">@string.Join("\n", log)</pre>
@@ -155,6 +297,20 @@
 @code {
     private GitHubCheck? check;
     private GitHubSettings? settings;
+    private GitHubDetection? detection;
+    private string mode = "create";
+    private string repositoryName = string.Empty;
+    private bool withWorkflows = true;
+    private IReadOnlyList<string>? owners;
+    private IReadOnlyList<AccountRepository>? account;
+    private string? accountError;
+    private string listOwner = string.Empty;
+    private string search = string.Empty;
+    private AccountRepository? cloning;
+    private string cloneFolder = string.Empty;
+    private string? cloned;
+
+    private IReadOnlyList<string> Owners => owners ?? (check?.Account is { } me ? [me] : []);
     private IReadOnlyList<RepositoryStatus>? statuses;
     private PublishPlan? plan;
     private string layout = GitHubLayouts.System;
@@ -174,10 +330,124 @@
         check = null;
         check = await Task.Run(GitHubManager.Check);
         owner = check.Account ?? owner;
+        listOwner = check.Account ?? listOwner;
+        repositoryName = GitHubManager.SystemName(State.Workspace);
         settings = WorkspaceFile.Load(State.Workspace).GitHub;
-        if (check.Ready && settings is not null)
+        detection = null;
+        if (!check.Ready)
+        {
+            return;
+        }
+
+        if (settings is not null)
         {
             await StatusAsync(true);
+        }
+        else
+        {
+            detection = await Task.Run(() => GitHubManager.Detect(State.Workspace));
+        }
+
+        try
+        {
+            owners = await Task.Run(GitHubManager.Owners);
+        }
+        catch (StratumException)
+        {
+            // Only the signed-in account is offered.
+        }
+    }
+
+    private string WhatTheFolderHas(FoundRepository system) =>
+        system.IsRepository
+            ? system.Remote is { } remote
+                ? L($"Esta carpeta es un repositorio de git con un remoto que no es de GitHub ({remote}).", $"This folder is a git repository with a remote that isn't GitHub ({remote}).")
+                : L($"Esta carpeta ya es un repositorio de git (rama {system.Branch ?? "sin commits"}) sin remoto: se usa tal cual, sin crear otro.", $"This folder is already a git repository (branch {system.Branch ?? "no commits"}) without a remote: it's used as it is, without creating another.")
+            : system.InsideAnother
+                ? L($"Esta carpeta está dentro del repositorio {system.TopLevel}.", $"This folder is inside the repository {system.TopLevel}.")
+                : L("Esta carpeta todavía no es un repositorio de git.", "This folder isn't a git repository yet.");
+
+    private bool FolderIsEmpty => !Directory.Exists(State.Workspace) || !Directory.EnumerateFileSystemEntries(State.Workspace).Any();
+
+    private bool CanLink(AccountRepository repository) => repository.Empty || (FolderIsEmpty && !(detection?.System.IsRepository ?? false));
+
+    private async Task ConnectAsync() =>
+        await RunAsync(() =>
+        {
+            settings = GitHubManager.Connect(State.Workspace);
+            Log(L($"  ✔ Trabaja con {settings.Repository}{(settings.Services.Count > 0 ? " y " + string.Join(", ", settings.Services.Values) : string.Empty)}. No se ha creado ni subido nada.",
+                  $"  ✔ Works with {settings.Repository}{(settings.Services.Count > 0 ? " and " + string.Join(", ", settings.Services.Values) : string.Empty)}. Nothing was created or pushed."));
+            statuses = GitHubManager.Status(State.Workspace, fetch: true);
+        });
+
+    private async Task DisconnectAsync() =>
+        await RunAsync(() =>
+        {
+            GitHubManager.Disconnect(State.Workspace);
+            settings = null;
+            statuses = null;
+            detection = GitHubManager.Detect(State.Workspace);
+        });
+
+    private async Task WorkflowsAsync(bool on) =>
+        await RunAsync(() => settings = GitHubManager.SetWorkflows(State.Workspace, on), clearLog: false);
+
+    private async Task ShowAccountAsync()
+    {
+        mode = "account";
+        if (account is null && accountError is null)
+        {
+            await LoadAccountAsync();
+        }
+    }
+
+    private async Task LoadAccountAsync()
+    {
+        accountError = null;
+        account = null;
+        try
+        {
+            var who = listOwner.Length > 0 && listOwner != check?.Account ? listOwner : null;
+            account = await Task.Run(() => GitHubManager.AccountRepositories(who));
+        }
+        catch (StratumException e)
+        {
+            accountError = e.Message;
+        }
+    }
+
+    private async Task LinkAsync(AccountRepository repository)
+    {
+        var target = repository.Repository;
+        await RunAsync(() =>
+        {
+            settings = GitHubManager.Link(State.Workspace, target, withWorkflows, Log);
+            State.Reload();   // a repository brought into an empty folder has services
+            statuses = GitHubManager.Status(State.Workspace, fetch: false);
+        });
+    }
+
+    private void AskClone(AccountRepository repository)
+    {
+        cloning = repository;
+        cloned = null;
+        var parent = Path.GetDirectoryName(Path.GetFullPath(State.Workspace).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? State.Workspace;
+        cloneFolder = Path.Combine(parent, repository.Repository.Split('/')[1]);
+    }
+
+    private async Task CloneAsync()
+    {
+        if (cloning is null)
+        {
+            return;
+        }
+
+        var repository = cloning.Repository;
+        var folder = cloneFolder.Trim();
+        await RunAsync(() => cloned = GitHubManager.Clone(repository, folder, Log));
+        if (error is null)
+        {
+            cloning = null;
         }
     }
 
@@ -187,7 +457,7 @@
     }
 
     private async Task PlanAsync() =>
-        await RunAsync(() => plan = GitHubManager.PlanPublish(State.Workspace, layout, owner.Trim(), !isPublic));
+        await RunAsync(() => plan = GitHubManager.PlanPublish(State.Workspace, layout, owner.Trim(), !isPublic, repositoryName.Trim(), withWorkflows));
 
     private async Task PublishAsync()
     {

@@ -92,7 +92,7 @@ internal static partial class Cli
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
           stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
-          stratum github check | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
+          stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
                          | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
           stratum database [list] | drop <base> [--yes] | schema <Servicio>  [--path <sistema>]
@@ -937,11 +937,12 @@ internal static partial class Cli
     /// </summary>
     private static int GitHub(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum github check | status [--no-fetch] | publish [--owner <usuario|org>] [--layout system|service] [--name <repo>] [--public] [--yes]" +
-                             " | save \"<mensaje>\" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum github check | detect | connect | repos [--owner <usuario|org>] | link <usuario/repo> [--no-workflows]" +
+                             " | status [--no-fetch] | publish [--owner <usuario|org>] [--layout system|service] [--name <repo>] [--public] [--no-workflows] [--yes]" +
+                             " | save \"<mensaje>\" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta] | workflows on|off | disconnect  [--path <carpeta del sistema>]";
         var path = ".";
         string? owner = null, layout = null, name = null, services = null;
-        bool yes = false, isPublic = false, direct = false, fetch = true;
+        bool yes = false, isPublic = false, direct = false, fetch = true, workflows = true;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
@@ -956,6 +957,7 @@ internal static partial class Cli
                 case "--public": isPublic = true; break;
                 case "--direct": direct = true; break;
                 case "--no-fetch": fetch = false; break;
+                case "--no-workflows": workflows = false; break;
                 default:
                     if (args[i].StartsWith("--", StringComparison.Ordinal))
                     {
@@ -986,6 +988,62 @@ internal static partial class Cli
                 return check.Ready ? 0 : 1;
             }
 
+            case "detect":
+            {
+                var detection = GitHubManager.Detect(root);
+                WriteDetection(detection, output);
+                return detection.Problems.Count == 0 ? 0 : 1;
+            }
+
+            case "connect":
+            {
+                var settings = GitHubManager.Connect(root);
+                output.WriteLine($"✔ Trabaja con {(settings.Repository.Length > 0 ? settings.Repository : "los repositorios de sus servicios")}" +
+                                 $"{(settings.Services.Count > 0 ? $" y {string.Join(", ", settings.Services.Select(s => $"{s.Value} ({s.Key})"))}" : string.Empty)}.");
+                output.WriteLine("  No se ha creado ni subido nada, ni se añaden workflows (si los quieres: stratum github workflows on). Para ver cómo está: stratum github status");
+                return 0;
+            }
+
+            case "repos":
+            {
+                var repositories = GitHubManager.AccountRepositories(owner);
+                foreach (var repository in repositories)
+                {
+                    output.WriteLine($"{repository.Repository,-40} {(repository.Private ? "privado" : "público"),-8} {(repository.Empty ? "vacío" : repository.Updated?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty),-10}" +
+                                     $"{(repository.Archived ? " archivado" : string.Empty)}{(repository.Fork ? " fork" : string.Empty)}  {repository.Description}");
+                }
+
+                output.WriteLine($"{repositories.Count} repositorio(s). Para usar uno con este sistema: stratum github link <usuario/repo>; para traerlo a otra carpeta: stratum github clone <usuario/repo> [carpeta]");
+                return 0;
+            }
+
+            case "link":
+            {
+                if (positional.Count < 2)
+                {
+                    throw new StratumException("Falta el repositorio: stratum github link <usuario/repo>");
+                }
+
+                GitHubManager.Link(root, positional[1], workflows, Progress);
+                output.WriteLine("✔ Hecho. Para ver cómo está: stratum github status");
+                return 0;
+            }
+
+            case "workflows":
+            {
+                var on = positional.Count > 1 && positional[1] is "on" or "off"
+                    ? positional[1] == "on"
+                    : throw new StratumException("Uso: stratum github workflows on|off");
+                GitHubManager.SetWorkflows(root, on);
+                output.WriteLine(on ? "✔ Stratum mantiene los workflows de CI: se escriben con el próximo stratum github save." : "✔ Stratum ya no toca los workflows (los que haya se quedan).");
+                return 0;
+            }
+
+            case "disconnect":
+                GitHubManager.Disconnect(root);
+                output.WriteLine("✔ Stratum ya no trabaja con GitHub en este sistema (git y GitHub siguen como estaban).");
+                return 0;
+
             case "publish":
             {
                 // The plan alone needs neither gh nor a session when the owner is given.
@@ -996,7 +1054,7 @@ internal static partial class Cli
                 }
 
                 var current = WorkspaceFile.Load(root).GitHub;
-                var plan = GitHubManager.PlanPublish(root, layout ?? current?.Layout ?? GitHubLayouts.System, owner ?? check!.Account!, !isPublic, name);
+                var plan = GitHubManager.PlanPublish(root, layout ?? current?.Layout ?? GitHubLayouts.System, owner ?? check!.Account!, !isPublic, name, workflows);
                 output.WriteLine(plan.Settings.Layout == GitHubLayouts.System
                     ? $"Un repositorio para todo el sistema ({(isPublic ? "público" : "privado")}):"
                     : $"Un repositorio por servicio, más el del sistema (AppHost, gateway) ({(isPublic ? "públicos" : "privados")}):");
@@ -1004,7 +1062,12 @@ internal static partial class Cli
                 {
                     output.WriteLine($"  · {target.Repository}  ← {(target.RelativeDirectory.Length == 0 ? "la carpeta del sistema" : target.RelativeDirectory)}" +
                                      $"{(target.Services.Count > 0 && target.RelativeDirectory.Length == 0 ? $" ({string.Join(", ", target.Services)})" : string.Empty)}" +
-                                     $"{(target.ExistingRemote is { } remote ? $" — ya tiene remoto: {remote}" : string.Empty)}");
+                                     (target.Action switch
+                                     {
+                                         PublishActions.Use => $" — ya apunta ahí ({target.ExistingRemote}): solo se suben sus commits",
+                                         PublishActions.Fill => " — ya existe en GitHub, vacío: se sube ahí",
+                                         _ => " — se crea",
+                                     }));
                 }
 
                 foreach (var workflow in plan.Workflows)
@@ -1035,6 +1098,16 @@ internal static partial class Cli
 
             case "status":
             {
+                if (WorkspaceFile.Load(root).GitHub is null)
+                {
+                    var detection = GitHubManager.Detect(root);
+                    if (detection.Proposal is not null || detection.Problems.Count > 0)
+                    {
+                        WriteDetection(detection, output);
+                        return 0;
+                    }
+                }
+
                 var statuses = GitHubManager.Status(root, fetch);
                 foreach (var status in statuses)
                 {
@@ -1104,6 +1177,38 @@ internal static partial class Cli
 
             default:
                 throw new StratumException(usage);
+        }
+    }
+
+    /// <summary>What the system already has on git and GitHub, and how to work with it.</summary>
+    private static void WriteDetection(GitHubDetection detection, TextWriter output)
+    {
+        var system = detection.System;
+        output.WriteLine(system.IsRepository
+            ? $"Sistema: repositorio de git (rama {system.Branch ?? "sin commits"}){(system.Remote is { } remote ? $", origin {remote}" : ", sin remoto")}"
+            : system.InsideAnother ? $"Sistema: dentro del repositorio {system.TopLevel}" : "Sistema: no es un repositorio de git");
+        foreach (var service in detection.Services)
+        {
+            output.WriteLine($"  {service.RelativeDirectory}: repositorio propio{(service.Remote is { } serviceRemote ? $", origin {serviceRemote}" : ", sin remoto")}");
+        }
+
+        if (detection.Settings is { } settings)
+        {
+            output.WriteLine($"Stratum ya trabaja con {(settings.Repository.Length > 0 ? settings.Repository : "los repositorios de sus servicios")}: stratum github status");
+        }
+        else if (detection.Proposal is { } proposal)
+        {
+            output.WriteLine($"Ya está en GitHub ({string.Join(", ", new[] { proposal.Repository }.Concat(proposal.Services.Values).Where(r => r.Length > 0))}): " +
+                             "para trabajar con eso tal como está, sin crear nada: stratum github connect");
+        }
+        else
+        {
+            output.WriteLine("No está en GitHub: crea su repositorio (stratum github publish) o usa uno de tu cuenta (stratum github repos, stratum github link <usuario/repo>).");
+        }
+
+        foreach (var problem in detection.Problems)
+        {
+            output.WriteLine($"✕ {problem}");
         }
     }
 

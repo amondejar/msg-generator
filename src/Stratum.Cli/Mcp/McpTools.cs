@@ -332,8 +332,17 @@ internal sealed class McpTools(string root, string? packageSource)
         new("github_status", "Estado en GitHub",
             "Cómo está el sistema en GitHub (stratum github): por repositorio, la rama, los cambios sin subir, los commits por subir y por bajar y sus pull requests abiertos; por servicio, sus cambios y su último CI (con el enlace si falló). Necesita git y gh con sesión iniciada.",
             new JsonObject(), [], ReadOnly: true),
+        new("github_repos", "Repositorios de la cuenta de GitHub",
+            "Los repositorios de la cuenta de GitHub con la que gh tiene la sesión iniciada (o de una de sus organizaciones: owner), los más recientes primero: privado o público, vacío o no y su descripción. Para elegir uno con el que trabajar (stratum github link) o traerlo a otra carpeta (stratum github clone).",
+            new JsonObject
+            {
+                ["owner"] = new JsonObject { ["type"] = "string", ["description"] = "Usuario u organización (por defecto, la cuenta con la sesión iniciada)." },
+            }, [], ReadOnly: true),
+        new("github_connect", "Trabajar con el repositorio que ya hay",
+            "Si la carpeta del sistema (o la de algún servicio) ya es un repositorio con su remoto en GitHub, Stratum trabaja con él tal como está: lo anota en stratum.workspace.json y nada más (no crea repositorios, ni hace commits, ni sube, ni añade workflows). Sin apply muestra qué ha encontrado. " + PlanNote,
+            new JsonObject { ["apply"] = Apply() }, [], ReadOnly: false),
         new("github_save", "Subir cambios a GitHub",
-            "Sube los cambios del sistema a GitHub: en cada repositorio con cambios, una rama con su commit y su pull request (si tocan varios repositorios, los pull requests van enlazados), o directo a la rama actual (direct). El sistema tiene que estar publicado (stratum github publish). Sin apply muestra el estado. " + PlanNote,
+            "Sube los cambios del sistema a GitHub: en cada repositorio con cambios, una rama con su commit y su pull request (si tocan varios repositorios, los pull requests van enlazados), o directo a la rama actual (direct). El sistema tiene que trabajar ya con GitHub (github_connect si ya tiene repositorio, o stratum github publish). Sin apply muestra el estado. " + PlanNote,
             new JsonObject
             {
                 ["message"] = new JsonObject { ["type"] = "string", ["description"] = "Qué se ha cambiado: el mensaje del commit y el título del pull request." },
@@ -451,6 +460,10 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_gateway" => SetGateway(args, apply),
             "set_monolith" => SetMonolith(args, apply),
             "github_status" => Run(["github", "status", "--path", root]),
+            "github_repos" => Run(["github", "repos", .. args["owner"] is JsonValue who && who.GetValue<string>() is { Length: > 0 } login ? new[] { "--owner", login } : []]),
+            "github_connect" => apply
+                ? Run(["github", "connect", "--path", root])
+                : new ToolOutcome(Run(["github", "detect", "--path", root]).Text + "\n\n(Plan: no se ha anotado nada. Repite con \"apply\": true para trabajar con eso.)"),
             "github_save" => apply
                 ? Run(["github", "save", Str(args, "message"), .. Flag(args, "direct", "--direct"),
                     .. args["services"] is JsonArray services && services.Count > 0 ? new[] { "--services", string.Join(",", services.Select(n => n!.GetValue<string>())) } : [],

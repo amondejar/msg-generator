@@ -859,6 +859,26 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $ghPlanSvc.Contains('acme/follow-store') -and -not (Test-Path (Join-Path $fw '.git'))) {
         Pass 'github publish: the plan (one repository for the system, or one per service) without writing anything'
     } else { $ghPlan | Out-Host; Fail 'github publish plan' }
+    # GitHub (0.65): a folder that already points to a GitHub repository is only connected (nothing created, committed or pushed).
+    $ghx = Join-Path $Work 'gh-existing'
+    if (Test-Path $ghx) { Remove-Item $ghx -Recurse -Force }
+    Copy-Item $fw $ghx -Recurse
+    Remove-Item (Join-Path $ghx 'stratum.workspace.json') -ErrorAction SilentlyContinue
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    & git -C $ghx init -q -b main 2>&1 | Out-Null
+    & git -C $ghx add -A 2>&1 | Out-Null
+    & git -C $ghx -c user.name=Smoke -c user.email=smoke@example.com commit -qm 'Mi sistema' 2>&1 | Out-Null
+    & git -C $ghx remote add origin https://github.com/acme/existing.git 2>&1 | Out-Null
+    $ErrorActionPreference = $eap
+    $ghxStatus = (Get-DotnetOutput $StratumDll github detect --path $ghx) -join "`n"
+    $ghxConnect = (Get-DotnetOutput $StratumDll github connect --path $ghx) -join "`n"
+    $ghxCount = (& git -C $ghx rev-list --count HEAD) -join ''
+    $ghxFile = Get-Content (Join-Path $ghx 'stratum.workspace.json') -Raw
+    if ($ghxStatus.Contains('stratum github connect') -and $ghxConnect.Contains('acme/existing') -and $ghxFile.Contains('"repository": "acme/existing"') `
+        -and $ghxFile.Contains('"workflows": false') -and $ghxCount -eq '1' -and -not (Test-Path (Join-Path $ghx '.github'))) {
+        Pass 'github: a folder that is already a repository on GitHub is used as it is (nothing created, committed or pushed)'
+    } else { $ghxStatus | Out-Host; $ghxConnect | Out-Host; Fail 'github connect' }
+    Remove-Item $ghx -Recurse -Force -ErrorAction SilentlyContinue
     # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
     $mailer = Join-Path $sys 'mailer'
     $wk = Join-Path $mailer 'src\Mailer.Api'

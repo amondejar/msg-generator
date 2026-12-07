@@ -144,6 +144,18 @@ public sealed class GitHubSettings
     /// </summary>
     [JsonPropertyName("services")]
     public Dictionary<string, string> Services { get; set; } = [];
+
+    /// <summary>
+    /// Whether Stratum keeps its CI workflows in the system's repository (.github/workflows/&lt;service&gt;.yml).
+    /// Unset: yes (a system published by Stratum); false: a repository that already existed, which Stratum only uses.
+    /// </summary>
+    [JsonPropertyName("workflows")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Workflows { get; set; }
+
+    /// <summary>Whether Stratum writes its workflows (and the .gitignore block of the services with their own repository).</summary>
+    [JsonIgnore]
+    public bool ManagesFiles => Workflows != false;
 }
 
 public static class GitHubLayouts

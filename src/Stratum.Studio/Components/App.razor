@@ -120,8 +120,8 @@
         .feature small.mono { overflow-wrap: anywhere; }
         .form-grid { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(280px, 2fr); gap: 16px; align-items: start; }
         @@media (max-width: 760px) { .form-grid { grid-template-columns: 1fr; } }
-        input[type=text], select { min-height: 42px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); font: inherit; font-size: 14px; }
-        input[type=text]:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+        input[type=text], input[type=search], select { min-height: 42px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--panel); color: var(--text); font: inherit; font-size: 14px; }
+        input[type=text]:focus, input[type=search]:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
         input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent); }
 
         .table { border: 1px solid var(--line); border-radius: 10px; background: var(--panel); overflow-x: auto; }

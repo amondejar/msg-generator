@@ -887,9 +887,13 @@ cat > "$FAKE/gh" <<GH
 #!/usr/bin/env bash
 case "\$1" in
   --version) echo "gh version 0.0.0 (smoke)";;
-  api) [[ "\$2" == user ]] && { echo smoke; exit 0; }; cat >/dev/null; echo "HTTP 403: Upgrade to GitHub Pro" >&2; exit 1;;
+  api) [[ "\$2" == user ]] && { echo smoke; exit 0; }; [[ "\$2" == user/orgs ]] && { echo acme; exit 0; }; cat >/dev/null; echo "HTTP 403: Upgrade to GitHub Pro" >&2; exit 1;;
   repo) if [[ "\$2" == create ]]; then mkdir -p "$REMOTES/\$3.git" && git init -q --bare -b main "$REMOTES/\$3.git" && git remote add origin "$REMOTES/\$3.git" && git push -q -u origin HEAD; exit \$?; fi
-        if [[ "\$2" == clone ]]; then git clone -q "$REMOTES/\$3.git" "\$4"; exit \$?; fi;;
+        if [[ "\$2" == clone ]]; then git clone -q "$REMOTES/\$3.git" "\$4"; exit \$?; fi
+        if [[ "\$2" == view ]]; then d="$REMOTES/\$3.git"; [[ -d "\$d" ]] || { echo "GraphQL: Could not resolve to a Repository with the name '\$3'." >&2; exit 1; }
+          e=true; git -C "\$d" rev-parse -q --verify HEAD >/dev/null 2>&1 && e=false
+          echo "{\"nameWithOwner\":\"\$3\",\"isEmpty\":\$e,\"isPrivate\":true,\"url\":\"https://github.com/\$3\",\"defaultBranchRef\":{\"name\":\"main\"}}"; exit 0; fi
+        if [[ "\$2" == list ]]; then echo '[{"nameWithOwner":"acme/follow","description":"El sistema","isPrivate":true,"isEmpty":false,"isFork":false,"isArchived":false,"updatedAt":"2026-12-01T10:00:00Z","url":"https://github.com/acme/follow","defaultBranchRef":{"name":"main"}},{"nameWithOwner":"acme/empty-one","description":null,"isPrivate":false,"isEmpty":true,"isFork":false,"isArchived":false,"updatedAt":"2026-12-02T10:00:00Z","url":"https://github.com/acme/empty-one","defaultBranchRef":null}]'; exit 0; fi;;
   pr) case "\$2" in list) echo "[]";; view) exit 1;; create) echo "\$*" > "$FAKE/pr"; echo "https://github.com/acme/follow/pull/1";; esac;;
   run) echo "[]";;
 esac
@@ -909,6 +913,43 @@ GH_SAVE="$(PATH="$FAKE:$PATH" "${MSG[@]}" github save "Cambio en store" --path "
   && pass "github: published (workflow per service in the root), changes saved as a branch with its pull request, back to main" \
   || { echo "$GH_OUT"; echo "$GH_SAVE"; fail "github publish / save"; }
 rm -rf "$FW/.git"
+# GitHub (0.65): what's already there is used as it is. A folder that already points to a repository is only connected
+# (no repository, commit, push or workflow); publishing reuses a repository that exists empty and refuses one with
+# content; link puts the system in an empty repository of the account; repos lists the account's.
+GHX="$WORK/gh-existing"; rm -rf "$GHX"; cp -r "$FW" "$GHX"; rm -f "$GHX/stratum.workspace.json"; rm -rf "$GHX/.github"
+git -C "$GHX" init -q -b main && git -C "$GHX" add -A && git -C "$GHX" commit -qm "Mi sistema" && git -C "$GHX" remote add origin https://github.com/acme/existing.git
+GHX_STATUS="$(PATH="$FAKE:$PATH" "${MSG[@]}" github status --path "$GHX" 2>&1 || true)"
+GHX_CONNECT="$(PATH="$FAKE:$PATH" "${MSG[@]}" github connect --path "$GHX" 2>&1 || true)"
+[[ "$GHX_STATUS" == *"Ya está en GitHub (acme/existing)"*"stratum github connect"* && "$GHX_CONNECT" == *"Trabaja con acme/existing"* ]] \
+  && grep -q '"repository": "acme/existing"' "$GHX/stratum.workspace.json" && grep -q '"workflows": false' "$GHX/stratum.workspace.json" \
+  && [[ "$(git -C "$GHX" rev-list --count HEAD)" == 1 && ! -e "$GHX/.github" && ! -d "$REMOTES/acme/existing.git" ]] \
+  && pass "github: a folder that's already a repository on GitHub is used as it is (nothing created, committed or pushed)" \
+  || { echo "$GHX_STATUS"; echo "$GHX_CONNECT"; fail "github connect"; }
+REWRITE=(env GIT_CONFIG_COUNT=1 "GIT_CONFIG_KEY_0=url.$REMOTES/.insteadOf" "GIT_CONFIG_VALUE_0=https://github.com/")   # "GitHub" is the bare repositories
+GHN="$WORK/gh-new"; rm -rf "$GHN"; cp -r "$FW" "$GHN"; rm -f "$GHN/stratum.workspace.json"; rm -rf "$GHN/.github"
+git init -q --bare -b main "$REMOTES/acme/empty1.git"
+GHN_TAKEN="$(PATH="$FAKE:$PATH" "${MSG[@]}" github publish --owner acme --name follow --path "$GHN" 2>&1 || true)"
+GHN_PLAN="$(PATH="$FAKE:$PATH" "${MSG[@]}" github publish --owner acme --name empty1 --no-workflows --path "$GHN" 2>&1 || true)"
+GHN_OUT="$(PATH="$FAKE:$PATH" "${REWRITE[@]}" "${MSG[@]}" github publish --owner acme --name empty1 --no-workflows --yes --path "$GHN" 2>&1 || true)"
+[[ "$GHN_TAKEN" == *"acme/follow ya existe en GitHub y tiene contenido"* && "$GHN_PLAN" == *"acme/empty1  ← la carpeta del sistema"*"ya existe en GitHub, vacío: se sube ahí"* ]] \
+  && [[ "$GHN_OUT" != *"creado y subido"* && "$GHN_OUT" != *"main protegida"* ]] && git -C "$REMOTES/acme/empty1.git" rev-parse -q --verify main >/dev/null \
+  && [[ ! -e "$GHN/.github" ]] && grep -q '"repository": "acme/empty1"' "$GHN/stratum.workspace.json" \
+  && pass "github publish: an empty repository of that name is used (not created), one with content is refused" \
+  || { echo "$GHN_TAKEN"; echo "$GHN_PLAN"; echo "$GHN_OUT"; fail "github publish reusing"; }
+GHL="$WORK/gh-link"; rm -rf "$GHL"; cp -r "$FW" "$GHL"; rm -f "$GHL/stratum.workspace.json"; rm -rf "$GHL/.github"
+git init -q --bare -b main "$REMOTES/acme/empty2.git"
+GHL_REPOS="$(PATH="$FAKE:$PATH" "${MSG[@]}" github repos 2>&1 || true)"
+GHL_FULL="$(PATH="$FAKE:$PATH" "${MSG[@]}" github link acme/follow --path "$GHL" 2>&1 || true)"
+GHL_OUT="$(PATH="$FAKE:$PATH" "${REWRITE[@]}" "${MSG[@]}" github link acme/empty2 --path "$GHL" 2>&1 || true)"
+GHL_EMPTY="$WORK/gh-brought"; rm -rf "$GHL_EMPTY"; mkdir -p "$GHL_EMPTY"
+GHL_BRING="$(PATH="$FAKE:$PATH" "${MSG[@]}" github link acme/empty2 --path "$GHL_EMPTY" 2>&1 || true)"
+[[ "$GHL_REPOS" == *"acme/empty-one"*"vacío"*"acme/follow"*"privado"*"2 repositorio(s)"* && "$GHL_FULL" == *"ya tiene contenido y esta carpeta también"* ]] \
+  && [[ "$GHL_OUT" == *"subido a acme/empty2"* ]] && git -C "$REMOTES/acme/empty2.git" rev-parse -q --verify main >/dev/null \
+  && grep -q '"repository": "acme/empty2"' "$GHL/stratum.workspace.json" && [[ -e "$GHL/.github/workflows/store.yml" ]] \
+  && [[ "$GHL_BRING" == *"traído a"* && -d "$GHL_EMPTY/store" ]] && grep -q '"repository": "acme/empty2"' "$GHL_EMPTY/stratum.workspace.json" \
+  && pass "github: the account's repositories; link puts the system in an empty one, or brings one with content into an empty folder" \
+  || { echo "$GHL_REPOS"; echo "$GHL_FULL"; echo "$GHL_OUT"; echo "$GHL_BRING"; fail "github repos / link"; }
+rm -rf "$GHX" "$GHN" "$GHL" "$GHL_EMPTY"
 # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
 "${MSG[@]}" new Mailer -o "$SYS/mailer" --worker --package-source "$PKGS" >/dev/null
 "${MSG[@]}" messaging on --broker kafka --path "$SYS/mailer" >/dev/null
