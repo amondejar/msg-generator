@@ -994,6 +994,27 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($realmText.Contains('"username": "mine"') -and ([regex]'"secret": "[^"]*"').Match($realmText).Value -eq $secret -and "$idStatus".Contains('demo / demo')) {
         Pass 'identity: the realm is yours (users kept, same secret)'
     } else { Fail 'identity realm kept' }
+    if ($realmText.Contains('"clientId": "shop-scenarios"') -and $realmText.Contains('"directAccessGrantsEnabled": true')) {
+        Pass 'identity: the realm has the scenarios'' client (password grant, for "as" in scenario requests)'
+    } else { Fail 'identity scenarios client' }
+    # Scenarios: written against the model (stratum scenario new / check). Running them needs the system running.
+    $scFolder = Join-Path $sys 'scenarios'
+    New-Item -ItemType Directory -Force -Path $scFolder | Out-Null
+    [IO.File]::WriteAllText((Join-Path $scFolder 'pedido-creado.scenario.json'), '{ "name": "Pedido creado", "steps": [ { "request": "POST orders /api/v1/orders", "body": { "number": "A-{{$run}}" }, "expect": 201, "capture": { "orderId": "$.id" } }, { "event": "orders.order-created", "handledBy": ["notifications"], "within": "5s" } ] }')
+    $scCheck = Get-DotnetOutput $StratumDll scenario check --path $sys
+    $scCheckCode = $LASTEXITCODE
+    [IO.File]::WriteAllText((Join-Path $scFolder 'mal.scenario.json'), '{ "name": "Mal", "steps": [ { "request": "POST nadie /x" }, { "event": "orders.order-created", "handledBy": ["billing"] }, { "wait": "x" } ] }')
+    $scBad = Get-DotnetOutput $StratumDll scenario check mal --path $sys
+    $scBadCode = $LASTEXITCODE
+    $scNew = Get-DotnetOutput $StratumDll scenario new "Pedido nuevo" --path $sys
+    $scList = Get-DotnetOutput $StratumDll scenario list --path $sys
+    $scNewFile = Join-Path $scFolder 'pedido-nuevo.scenario.json'
+    if ($scCheckCode -eq 0 -and $scBadCode -eq 1 -and $scBad -like "*paso 1: No hay ning*servicio 'nadie'*" -and $scBad -like '*paso 2: billing no escucha orders.order-created*' `
+        -and $scBad -like '*paso 3: "wait" es una pausa*' -and (Test-Path $scNewFile) -and (Get-Content $scNewFile -Raw).Contains('"request": "POST orders /api/v1/orders"') `
+        -and $scNew -like '*stratum scenario run pedido-nuevo*' -and $scList -like '*pedido-creado*Pedido creado*' -and $scList -like '*3 escenario(s)*') {
+        Pass 'scenario: new (a first request of the system), list and check against the model (step-numbered problems)'
+    } else { Write-Host $scCheck; Write-Host $scBad; Write-Host $scList; Fail 'scenario new / list / check' }
+    Remove-Item -Recurse -Force $scFolder
     $dbList = Get-DotnetOutput $StratumDll database --path $sys
     $dbDrop = Get-DotnetOutput $StratumDll database drop orders-db --path $sys
     if (-not $dbList.Contains('Exception') -and $dbDrop.Contains('Repite con --yes')) { Pass "stratum database: lists the system's databases; drop asks for --yes" } else { Fail "stratum database: $dbList / $dbDrop" }
@@ -1143,7 +1164,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try { $mcpOut = @($mcpIn | & dotnet $StratumDll mcp --path $sys 2>$null | ForEach-Object { "$_" }) }
     finally { $ErrorActionPreference = $eap }
     $mcpText = $mcpOut -join "`n"
-    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
+    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
     } else { $mcpText | Out-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
@@ -1380,6 +1401,15 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($tracesPage -like '*Trazas de eventos*' -and $traces -like '*"name":"Orders"*' -and $traces -like '*"state":"offline"*' -and $traces -like '*"events":`[`]*') {
         Pass 'event traces: window and report (services not running: offline, no events)'
     } else { Stop-Process -Id $studio.Id -Force; Fail "event traces: $traces" }
+    # Scenarios in the Studio: the list, the schema built from the system, the page and its script, "Save as a scenario" in the traces.
+    $scStudioList = $designerHttp.GetStringAsync("$studioBase/_studio/scenarios/list").GetAwaiter().GetResult()
+    $scStudioSchema = $designerHttp.GetStringAsync("$studioBase/_studio/scenarios/schema").GetAwaiter().GetResult()
+    $scStudioPage = $designerHttp.GetStringAsync("$studioBase/system/scenarios").GetAwaiter().GetResult()
+    $scStudioJs = $designerHttp.GetStringAsync("$studioBase/_studio/scenarios.js").GetAwaiter().GetResult()
+    if ($scStudioList -like '*"scenariosClient":true*' -and $scStudioSchema -like '*"orders.order-created"*' -and $scStudioSchema -like '*"defaultSnippets"*' `
+        -and $scStudioPage -like '*data-stratum-scenarios*' -and $scStudioJs -like '*window.stratumScenarios*' -and $tracesPage -like '*id="as-scenario"*') {
+        Pass 'studio scenarios: list, schema of the system (topics, services, users), page and "Save as a scenario" in the traces'
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio scenarios: $scStudioList" }
     $designerHttp.Dispose()
     Stop-Process -Id $studio.Id -Force
 

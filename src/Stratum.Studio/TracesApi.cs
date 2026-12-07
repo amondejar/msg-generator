@@ -32,7 +32,7 @@ internal static class TracesApi
     /// <summary>What the service answered (or why it couldn't be asked).</summary>
     public sealed record ActionDto(bool Ok, string Message, string? MessageId);
 
-    public sealed record ReportDto(string System, DateTime GeneratedAt, IReadOnlyList<ServiceDto> Services, IReadOnlyList<EventTrace> Events, LinksDto Links);
+    internal sealed record ReportDto(string System, DateTime GeneratedAt, IReadOnlyList<ServiceDto> Services, IReadOnlyList<EventTrace> Events, LinksDto Links);
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
@@ -144,7 +144,7 @@ internal static class TracesApi
         }
     }
 
-    private static async Task<ReportDto> ReportAsync(string workspace, int minutes, CancellationToken cancellationToken)
+    internal static async Task<ReportDto> ReportAsync(string workspace, int minutes, CancellationToken cancellationToken)
     {
         var services = AspireGenerator.Discover(workspace);
         var routes = EventMap.Build(services.Select(s => s.Definition));
@@ -198,30 +198,7 @@ internal static class TracesApi
     /// <summary>The service's http address in Development: its launchSettings.json (what Aspire uses too), else the port Stratum gave it.</summary>
     private static string BaseUrl(string directory, ServiceDefinition definition) => BaseUrl(directory, definition.Service.Name);
 
-    private static string BaseUrl(string directory, string name)
-    {
-        var launch = Path.Combine(directory, "src", $"{name}.Api", "Properties", "launchSettings.json");
-        try
-        {
-            if (File.Exists(launch) && JsonNode.Parse(File.ReadAllText(launch))?["profiles"] is JsonObject profiles)
-            {
-                foreach (var (_, profile) in profiles)
-                {
-                    var urls = profile?["applicationUrl"]?.GetValue<string>()?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
-                    if (urls.FirstOrDefault(u => u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) is { } http)
-                    {
-                        return http.TrimEnd('/');
-                    }
-                }
-            }
-        }
-        catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)
-        {
-            // Unreadable launchSettings: the default port.
-        }
-
-        return $"http://localhost:{ServiceName.DevPort(name)}";
-    }
+    private static string BaseUrl(string directory, string name) => ServiceUrls.Http(directory, name);
 
     /// <summary>Aspire dashboard and Kafka UI of the system's AppHost (ports fixed by "stratum aspire").</summary>
     private static LinksDto Links(string workspace, bool kafka)

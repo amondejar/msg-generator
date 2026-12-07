@@ -1,0 +1,14 @@
+@page "/system/scenarios"
+@inject StudioState State
+
+<PageTitle>@L("Escenarios", "Scenarios") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Escenarios", "Scenarios")</h1>
+        <p class="lead">@L(@<text>Flujos de negocio de punta a punta que se ejecutan contra el sistema arrancado: peticiones a la API (como un usuario del realm), los eventos que tienen que publicarse y qué servicios tienen que procesarlos. Están en <span class="mono">scenarios/*.scenario.json</span> (van con el código) y se ejecutan también con <span class="mono">stratum scenario run</span>.</text>,
+                             @<text>End-to-end business flows run against the running system: API requests (as a user of the realm), the events that must be published and which services must handle them. They live in <span class="mono">scenarios/*.scenario.json</span> (they go with the code) and also run with <span class="mono">stratum scenario run</span>.</text>)</p>
+    </div>
+    @* Editor/scenarios.js builds the page inside this element, talking to /_studio/scenarios (ScenariosApi.cs). *@
+    <div data-stratum-scenarios></div>
+</main>

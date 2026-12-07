@@ -447,13 +447,13 @@
                         }
                     },
                     // Shows a file (its model is made the first time; "file" is its path from the folder, "path" the full one).
-                    open(id, file, path, value, language, readOnly) {
+                    open(id, file, path, value, language, readOnly, uri) {
                         const entry = editors[id]; if (!entry) return;
                         const monaco = window.monaco;
                         if (entry.doc && entry.doc.file !== file) entry.doc.view = entry.editor.saveViewState();
                         let doc = entry.docs[file];
                         if (!doc) {
-                            doc = entry.docs[file] = { file, path, model: monaco.editor.createModel(value, language), build: [], live: [], edited: false, readOnly: !!readOnly };
+                            doc = entry.docs[file] = { file, path, model: monaco.editor.createModel(value, language, uri ? monaco.Uri.parse(uri) : undefined), build: [], live: [], edited: false, readOnly: !!readOnly };
                             doc.saved = doc.model.getAlternativeVersionId();
                         }
                         if (entry.doc === doc && entry.editor.getModel() === doc.model) return;   // already shown
@@ -556,6 +556,7 @@
         })();
     </script>
     <script src="/_studio/files.js"></script>
+    <script src="/_studio/scenarios.js"></script>
     <script>
         // The assistant (Claude) in a side panel: plain DOM talking to /_studio/assistant (Assistant/AssistantApi.cs).
         // The conversation lives in the Studio (its id in this tab's sessionStorage); what's shown is kept here too, so

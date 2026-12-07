@@ -309,6 +309,26 @@ public sealed class MessagingTests
         Assert.Null(MessagingTelemetry.TraceIdOf("nonsense"));
     }
 
+    [Fact]
+    public void AHandlerKeepsTheTraceEvenWithoutTelemetry()
+    {
+        // What a handler publishes carries the trace of the message it handles (Studio traces and scenarios follow a
+        // flow by it), also when nothing listens to Stratum's activity source.
+        var envelope = Envelope(new OrderCreated(Guid.NewGuid(), 1m)) with { TraceParent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" };
+        var before = Activity.Current;
+        Activity.Current = null;
+        try
+        {
+            using var activity = MessagingTelemetry.StartProcess(envelope, "test");
+            Assert.NotNull(activity);
+            Assert.Equal("4bf92f3577b34da6a3ce929d0e0e4736", Activity.Current?.TraceId.ToHexString());
+        }
+        finally
+        {
+            Activity.Current = before;
+        }
+    }
+
     private static MessageEnvelope Envelope(OrderCreated e) => new()
     {
         MessageId = e.EventId.ToString(),

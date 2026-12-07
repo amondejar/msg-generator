@@ -49,6 +49,13 @@ public static class MessagingTelemetry
     {
         ActivityContext.TryParse(envelope.TraceParent, null, out var parent);
         var activity = Source.StartActivity($"{envelope.Topic} process", ActivityKind.Consumer, parent);
+        if (activity is null && envelope.TraceParent is { Length: > 0 } traceParent)
+        {
+            // Without telemetry nobody listens to the source, but the handler's own events still have to carry the
+            // trace (Stratum Studio's traces and the scenarios follow a flow by it): an activity of its own, not exported.
+            activity = new Activity($"{envelope.Topic} process").SetParentId(traceParent).Start();
+        }
+
         activity?.SetTag("messaging.destination.name", envelope.Topic);
         activity?.SetTag("messaging.message.id", envelope.MessageId);
         activity?.SetTag("messaging.consumer.group.name", consumer);

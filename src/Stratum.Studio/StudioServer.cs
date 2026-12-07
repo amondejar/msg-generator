@@ -73,6 +73,7 @@ public static class StudioServer
         DesignerApi.Map(app, options);
         EntityDesignerApi.Map(app, options);
         TracesApi.Map(app, options);
+        ScenariosApi.Map(app, options);
         return app;
     }
 

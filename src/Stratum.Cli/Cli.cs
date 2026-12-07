@@ -92,6 +92,8 @@ internal static partial class Cli
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
           stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
+          stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
+                                                 Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
                          | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
@@ -206,6 +208,7 @@ internal static partial class Cli
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
             "github" => GitHub(args[1..], output),
+            "scenario" or "scenarios" => Scenarios(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
             "identity" => Identity(args[1..], output),
             "cache" => CacheCommand(args[1..], output),
@@ -1173,6 +1176,145 @@ internal static partial class Cli
                 var target = GitHubManager.Clone(positional[1], positional.Count > 2 ? positional[2] : null, Progress);
                 output.WriteLine($"✔ Sistema en {target}. Ábrelo con: stratum studio --path \"{target}\"");
                 return 0;
+            }
+
+            default:
+                throw new StratumException(usage);
+        }
+    }
+
+    /// <summary>
+    /// "stratum scenario": the system's scenarios (scenarios/*.scenario.json), business flows run end to end against the
+    /// running system: list, check (against the model), run (the exit code says whether all passed; --report writes a
+    /// JUnit report for CI) and new.
+    /// </summary>
+    private static int Scenarios(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new \"<nombre>\"  [--path <carpeta del sistema>]";
+        var path = ".";
+        string? report = null;
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--report": report = Value(args, ref i, args[i]); break;
+                default:
+                    if (args[i].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        var root = Path.GetFullPath(path);
+        var action = positional.Count > 0 ? positional[0] : "list";
+        var names = positional.Skip(1).ToList();
+        var system = Stratum.Core.Scenarios.ScenarioSystem.Of(root);
+        var all = Stratum.Core.Scenarios.ScenarioFiles.List(root, system);
+        IReadOnlyList<Stratum.Core.Scenarios.ScenarioInfo> Chosen()
+        {
+            if (names.Count == 0)
+            {
+                return all;
+            }
+
+            return [.. names.Select(n => all.FirstOrDefault(s => s.Id == n || string.Equals(s.Name, n, StringComparison.CurrentCultureIgnoreCase) || s.Id == Stratum.Core.Scenarios.ScenarioFiles.IdOf(n))
+                ?? throw new StratumException($"No hay ningún escenario '{n}' (hay: {(all.Count == 0 ? "ninguno" : string.Join(", ", all.Select(s => s.Id)))}).")).Distinct()];
+        }
+
+        switch (action)
+        {
+            case "list":
+                foreach (var scenario in all)
+                {
+                    output.WriteLine($"{scenario.Id,-30} {scenario.Steps,2} paso(s)  {scenario.Name}{(scenario.Problems.Count > 0 ? $"  ✕ {scenario.Problems.Count} problema(s)" : string.Empty)}");
+                }
+
+                output.WriteLine(all.Count == 0
+                    ? $"No hay escenarios todavía ({Stratum.Core.Scenarios.ScenarioFiles.Folder}/*{Stratum.Core.Scenarios.ScenarioFiles.Extension}): stratum scenario new \"Pedido pagado\", o desde las trazas del Studio."
+                    : $"{all.Count} escenario(s). Para ejecutarlos (con el sistema arrancado): stratum scenario run");
+                return 0;
+
+            case "check":
+            {
+                var ok = true;
+                foreach (var scenario in Chosen())
+                {
+                    output.WriteLine($"{(scenario.Problems.Count == 0 ? "✔" : "✕")} {scenario.Name} ({scenario.File})");
+                    foreach (var problem in scenario.Problems)
+                    {
+                        output.WriteLine($"    {problem}");
+                    }
+
+                    ok &= scenario.Problems.Count == 0;
+                }
+
+                return ok ? 0 : 1;
+            }
+
+            case "new":
+            {
+                if (names.Count == 0)
+                {
+                    throw new StratumException("Falta el nombre: stratum scenario new \"Pedido pagado\"");
+                }
+
+                var id = Stratum.Core.Scenarios.ScenarioFiles.Create(root, string.Join(' ', names));
+                output.WriteLine($"✔ {Stratum.Core.Scenarios.ScenarioFiles.Folder}/{id}{Stratum.Core.Scenarios.ScenarioFiles.Extension}: complétalo y ejecútalo con stratum scenario run {id}");
+                return 0;
+            }
+
+            case "run":
+            {
+                var chosen = Chosen();
+                if (chosen.Count == 0)
+                {
+                    output.WriteLine("No hay escenarios que ejecutar.");
+                    return 0;
+                }
+
+                var results = new List<Stratum.Core.Scenarios.ScenarioResult>();
+                var runner = new Stratum.Core.Scenarios.ScenarioRunner(root);
+                foreach (var scenario in chosen)
+                {
+                    output.WriteLine($"▶ {scenario.Name}");
+                    var result = runner.RunAsync(scenario.Id, step =>
+                    {
+                        if (step.Status == Stratum.Core.Scenarios.StepStatus.Running)
+                        {
+                            return;
+                        }
+
+                        var mark = step.Status switch { "ok" => "✔", "failed" => "✕", _ => "·" };
+                        output.WriteLine($"  {mark} {step.Number}. {step.Title}{(step.Status == "skipped" ? " (no se ejecuta)" : $"  {step.DurationMs} ms")}{(step.Message is null ? string.Empty : " — " + step.Message)}");
+                        foreach (var detail in step.Details)
+                        {
+                            output.WriteLine($"      {detail}");
+                        }
+                    }).GetAwaiter().GetResult();
+                    foreach (var problem in result.Problems)
+                    {
+                        output.WriteLine($"  ✕ {problem}");
+                    }
+
+                    output.WriteLine($"  {(result.Ok ? "✔ Pasa" : "✕ Falla")} ({result.DurationMs} ms) · trace id {result.TraceId}");
+                    results.Add(result);
+                }
+
+                if (report is not null)
+                {
+                    File.WriteAllText(Path.GetFullPath(report), Stratum.Core.Scenarios.ScenarioRunner.JUnit(results));
+                    output.WriteLine($"Informe JUnit: {Path.GetFullPath(report)}");
+                }
+
+                var failed = results.Count(r => !r.Ok);
+                output.WriteLine(failed == 0 ? $"✔ {results.Count} escenario(s) pasan." : $"✕ {failed} de {results.Count} escenario(s) fallan.");
+                return failed == 0 ? 0 : 1;
             }
 
             default:

@@ -1018,6 +1018,8 @@ SECRET="$(grep -o '"secret": "[^"]*"' "$REALM")"
 grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REALM")" == "$SECRET" ]] \
   && "${MSG[@]}" identity --path "$SYS" | grep -q 'demo / demo' \
   && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
+grep -q '"clientId": "shop-scenarios"' "$REALM" && grep -A12 '"clientId": "shop-scenarios"' "$REALM" | grep -q '"directAccessGrantsEnabled": true' \
+  && pass "identity: the realm has the scenarios' client (password grant, for \"as\" in scenario requests)" || fail "identity scenarios client"
 DB_LIST="$("${MSG[@]}" database --path "$SYS" 2>&1)"; DB_DROP="$("${MSG[@]}" database drop orders-db --path "$SYS" 2>&1)"
 [[ "$DB_LIST" != *Exception* && "$DB_DROP" == *"Repite con --yes"* ]] \
   && pass "stratum database: lists the system's databases; drop asks for --yes" || fail "stratum database: $DB_LIST / $DB_DROP"
@@ -1149,7 +1151,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"
@@ -1410,6 +1412,65 @@ TRACES="$(curl -s "http://127.0.0.1:$STUDIO_PORT/traces/api/report?minutes=15")"
 grep -q "Trazas de eventos" <(curl -s "http://127.0.0.1:$STUDIO_PORT/traces") \
   && [[ "$TRACES" == *'"name":"Orders"'* && "$TRACES" == *'"state":"offline"'* && "$TRACES" == *'"events":[]'* && "$TRACES" == *'"dashboard":"http://localhost:'* ]] \
   && pass "event traces: window and report (services not running: offline, no events)" || fail "event traces: $TRACES"
+# Scenarios (stratum scenario + /_studio/scenarios): written against the model, run against a running system (here a
+# stand-in, scripts/fake-system.py, on the services' Development ports) with each step's result and a JUnit report.
+port_of() { grep -o '"applicationUrl": "http://localhost:[0-9]*' "$1"/src/*.Api/Properties/launchSettings.json | head -1 | grep -o '[0-9]*$'; }
+mkdir -p "$SYS/scenarios"
+cat > "$SYS/scenarios/pedido-creado.scenario.json" <<'JSON'
+{
+  "name": "Pedido creado",
+  "steps": [
+    { "request": "POST orders /api/v1/orders", "body": { "number": "A-{{$run}}", "total": 12.5 }, "expect": 201, "capture": { "orderId": "$.id" } },
+    { "event": "orders.order-created", "payload": { "id": "{{orderId}}" }, "handledBy": ["notifications"], "within": "5s" },
+    { "request": "GET orders /api/v1/orders/{{orderId}}", "expect": 200, "response": { "total": 12.5 } }
+  ]
+}
+JSON
+cat > "$SYS/scenarios/fallos.scenario.json" <<'JSON'
+{ "name": "Fallos", "steps": [ { "publish": "orders.order-created", "payload": { "id": "{{$guid}}", "number": "boom" } }, { "event": "orders.order-created", "handledBy": ["notifications"], "within": "4s" } ] }
+JSON
+SC_CHECK="$("${MSG[@]}" scenario check --path "$SYS" 2>&1)" && SC_CHECK_OK=yes || SC_CHECK_OK=no
+echo '{ "name": "Mal", "steps": [ { "request": "POST nadie /x" }, { "event": "orders.order-created", "handledBy": ["billing"] }, { "wait": "x" } ] }' > "$SYS/scenarios/mal.scenario.json"
+SC_BAD="$("${MSG[@]}" scenario check mal --path "$SYS" 2>&1)" && SC_BAD_CODE=0 || SC_BAD_CODE=$?
+rm "$SYS/scenarios/mal.scenario.json"
+SC_NEW="$("${MSG[@]}" scenario new "Pedido nuevo" --path "$SYS" 2>&1 || true)"
+[[ $SC_CHECK_OK == yes && $SC_BAD_CODE == 1 && "$SC_BAD" == *"paso 1: No hay ningún servicio 'nadie'"* && "$SC_BAD" == *"paso 2: billing no escucha orders.order-created"* \
+   && "$SC_BAD" == *'paso 3: "wait" es una pausa'* && -f "$SYS/scenarios/pedido-nuevo.scenario.json" && "$SC_NEW" == *"stratum scenario run pedido-nuevo"* ]] \
+  && grep -q '"request": "POST orders /api/v1/orders"' "$SYS/scenarios/pedido-nuevo.scenario.json" \
+  && pass "scenario: new (a first request of the system) and check against the model (step-numbered problems)" \
+  || { echo "$SC_CHECK"; echo "$SC_BAD"; echo "$SC_NEW"; fail "scenario new / check"; }
+rm "$SYS/scenarios/pedido-nuevo.scenario.json"
+ORDERS_PORT="$(port_of "$SYS/orders")"; NOTIF_PORT="$(port_of "$SYS/notifications")"
+python3 "$ROOT/scripts/fake-system.py" --publish "Orders:$ORDERS_PORT:orders.order-created:OrderCreated:/api/v1/orders" \
+  --listen "Notifications:$NOTIF_PORT" --dead-letter Notifications >"$WORK/fake-system.log" 2>&1 &
+FAKE_SYSTEM=$!
+for _ in $(seq 1 50); do grep -q ready "$WORK/fake-system.log" 2>/dev/null && break; sleep 0.1; done
+SC_RUN="$("${MSG[@]}" scenario run --report "$WORK/scenarios.xml" --path "$SYS" 2>&1)" && SC_RUN_CODE=0 || SC_RUN_CODE=$?
+[[ $SC_RUN_CODE == 1 && "$SC_RUN" == *"✔ 1. POST orders /api/v1/orders"*"201 Created"* && "$SC_RUN" == *"procesado por Notifications"* \
+   && "$SC_RUN" == *"✔ 3. GET orders /api/v1/orders/{{orderId}}"* && "$SC_RUN" == *"Notifications no pudo procesarlo (falló 3 veces → dead-letter)"* \
+   && "$SC_RUN" == *"✕ 1 de 2 escenario(s) fallan."* ]] \
+  && grep -q '<testsuite name="stratum scenarios" tests="2" failures="1"' "$WORK/scenarios.xml" \
+  && pass "scenario run: request → event handled → request (variables, trace id), a dead-letter fails it, JUnit report" \
+  || { echo "$SC_RUN"; fail "scenario run"; }
+SCN="http://127.0.0.1:$STUDIO_PORT/_studio/scenarios"
+SC_LIST="$(curl -s "$SCN/list")"
+SC_SCHEMA="$(curl -s "$SCN/schema")"
+SC_STREAM="$(curl -s -N --max-time 60 -X POST "$SCN/run" -H 'Content-Type: application/json' -d '{"ids":["pedido-creado"]}')"
+SC_EVENT_MID="$(curl -s "http://127.0.0.1:$STUDIO_PORT/traces/api/report?minutes=15" | grep -o '"messageId":"[0-9a-f-]*","topic":"orders.order-created"' | head -1 | cut -d'"' -f4)"
+SC_FROM="$(curl -s -X POST "$SCN/from-trace" -H 'Content-Type: application/json' -d "{\"name\":\"Desde la traza\",\"messageId\":\"$SC_EVENT_MID\"}")"
+[[ "$SC_LIST" == *'"id":"pedido-creado"'* && "$SC_LIST" == *'"scenariosClient":true'* && "$SC_LIST" == *'"mine"'* \
+   && "$SC_SCHEMA" == *'"orders.order-created"'* && "$SC_SCHEMA" == *'"defaultSnippets"'* \
+   && "$SC_STREAM" == *'{"type":"start","id":"pedido-creado"'* && "$SC_STREAM" == *'"status":"ok"'* && "$SC_STREAM" == *'{"type":"end","ok":true,"total":1,"failed":0}'* \
+   && "$SC_FROM" == *'"id":"desde-la-traza"'* ]] \
+  && grep -q '"publish": "orders.order-created"' "$SYS/scenarios/desde-la-traza.scenario.json" && grep -q '"notifications"' "$SYS/scenarios/desde-la-traza.scenario.json" \
+  && [[ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$SCN/run" -H 'Origin: http://evil.example' -H 'Content-Type: application/json' -d '{}')" == 403 ]] \
+  && grep -q 'data-stratum-scenarios' <(curl -s "http://127.0.0.1:$STUDIO_PORT/system/scenarios") \
+  && grep -q "window.stratumScenarios" <(curl -s "http://127.0.0.1:$STUDIO_PORT/_studio/scenarios.js") \
+  && grep -q 'id="as-scenario"' <(curl -s "http://127.0.0.1:$STUDIO_PORT/traces") \
+  && pass "studio scenarios: list, schema of the system, run with live progress (NDJSON), save a chain of the traces as one" \
+  || { echo "$SC_LIST" | head -c 600; echo; echo "$SC_STREAM" | tail -3; echo "$SC_FROM"; fail "studio scenarios"; }
+kill $FAKE_SYSTEM 2>/dev/null || true
+rm -rf "$SYS/scenarios"
 if [[ $ONLINE == 1 ]]; then
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_framework/blazor.web.js")" == 200 ]] \
     && pass "studio serves blazor.web.js (interactive UI)" || fail "studio: blazor.web.js missing"

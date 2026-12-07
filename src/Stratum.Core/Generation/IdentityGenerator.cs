@@ -54,6 +54,56 @@ public static partial class IdentityGenerator
 
     public static string SpaClient(string appHostName) => $"{Realm(appHostName)}-spa";
 
+    /// <summary>
+    /// "fit-hub-scenarios": the client the scenarios sign in with as a user of the realm ("as": "demo"), with the
+    /// user's password from the realm file (password grant: only in this local realm).
+    /// </summary>
+    public static string ScenariosClient(string appHostName) => $"{Realm(appHostName)}-scenarios";
+
+    /// <summary>The realm file's users with a password: what a scenario can sign in as.</summary>
+    public static IReadOnlyDictionary<string, string> Users(string root, string appHostName)
+    {
+        var path = Path.Combine(root, RealmFile(appHostName));
+        var users = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            if (File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["users"] is JsonArray list)
+            {
+                foreach (var user in list.OfType<JsonObject>())
+                {
+                    var name = user["username"]?.GetValue<string>();
+                    var password = (user["credentials"] as JsonArray)?.OfType<JsonObject>()
+                        .FirstOrDefault(c => c["type"]?.GetValue<string>() == "password")?["value"]?.GetValue<string>();
+                    if (name is { Length: > 0 } && password is not null)
+                    {
+                        users[name] = password;
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)
+        {
+            // An unreadable realm: no users.
+        }
+
+        return users;
+    }
+
+    /// <summary>Whether the realm file already has the scenarios' client (it's added when the AppHost is generated).</summary>
+    public static bool HasScenariosClient(string root, string appHostName)
+    {
+        var path = Path.Combine(root, RealmFile(appHostName));
+        try
+        {
+            return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["clients"] is JsonArray clients
+                   && clients.OfType<JsonObject>().Any(c => c["clientId"]?.GetValue<string>() == ScenariosClient(appHostName));
+        }
+        catch (Exception e) when (e is JsonException or IOException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>From the system folder: FitHub.AppHost/Realms/fit-hub.json.</summary>
     public static string RealmFile(string appHostName) => $"{appHostName}.AppHost/Realms/{Realm(appHostName)}.json";
 
@@ -88,8 +138,9 @@ public static partial class IdentityGenerator
         realm["clients"] = clients;
         var gateway = Client(clients, GatewayClient(appHostName), () => GatewayClientJson(appHostName));
         Client(clients, SpaClient(appHostName), () => SpaClientJson(appHostName));
+        Client(clients, ScenariosClient(appHostName), () => ScenariosClientJson(appHostName));
         foreach (var client in clients.OfType<JsonObject>().Where(c => c["clientId"]?.GetValue<string>() is { } id
-                     && (id == GatewayClient(appHostName) || id == SpaClient(appHostName))))
+                     && (id == GatewayClient(appHostName) || id == SpaClient(appHostName) || id == ScenariosClient(appHostName))))
         {
             var mappers = client["protocolMappers"] as JsonArray ?? [];
             var kept = mappers.Where(m => m?["name"]?.GetValue<string>() is not { } name || !name.StartsWith(AudiencePrefix, StringComparison.Ordinal))
@@ -213,6 +264,17 @@ public static partial class IdentityGenerator
             ["protocolMappers"] = new JsonArray(),
         };
     }
+
+    private static JsonObject ScenariosClientJson(string appHostName) => new()
+    {
+        ["clientId"] = ScenariosClient(appHostName),
+        ["name"] = $"{appHostName} scenarios (stratum scenario run: sign in as a user of this realm)",
+        ["enabled"] = true,
+        ["publicClient"] = true,
+        ["standardFlowEnabled"] = false,
+        ["directAccessGrantsEnabled"] = true,
+        ["protocolMappers"] = new JsonArray(),
+    };
 
     private static JsonObject SpaClientJson(string appHostName)
     {

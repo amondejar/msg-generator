@@ -1208,6 +1208,57 @@ Cómo funciona:
 Al pasar un servicio a 0.35 (`stratum upgrade` o *Actualizar paquetes*), Stratum regenera su código generado y te recuerda
 crear la migración de `msg_received` (**Datos y migraciones**, o `dotnet ef migrations add StratumMessagingJournal`).
 
+#### Escenarios: flujos de negocio de punta a punta (0.66)
+
+Las trazas enseñan lo que ha pasado; un **escenario** lo comprueba cuando quieras. Es un flujo de negocio escrito en
+`scenarios/<nombre>.scenario.json` (va con el código del sistema): peticiones a la API, los eventos que tienen que
+publicarse y qué servicios tienen que procesarlos. Se ejecuta contra el sistema arrancado (`aspire run`, en Development):
+
+```json
+{
+  "name": "Pedido pagado",
+  "description": "Un pedido nuevo llega a facturación y a notificaciones",
+  "steps": [
+    { "request": "POST orders /api/v1/orders", "as": "demo",
+      "body": { "number": "A-{{$run}}", "total": 12.5 },
+      "expect": 201, "capture": { "orderId": "$.id" } },
+    { "event": "orders.order-created", "payload": { "id": "{{orderId}}" },
+      "handledBy": ["billing", "notifications"], "within": "10s" },
+    { "request": "GET orders /api/v1/orders/{{orderId}}", "expect": 200, "response": { "total": 12.5 } }
+  ]
+}
+```
+
+| Paso | Qué hace |
+| --- | --- |
+| `request` | `"MÉTODO servicio /ruta"` (o `gateway`), con `body`, `headers`, `as` (un usuario del realm de Keycloak: pide su token), `expect` (el código; por defecto, cualquier 2xx), `response` (el cuerpo esperado: basta con un subconjunto) y `capture` (`{ "orderId": "$.id" }`). |
+| `publish` | Publica un evento de prueba (`payload`) desde el servicio que lo publica, como **Enviar evento de prueba** de las trazas. |
+| `event` | Espera a que se publique un evento (por su topic o su clase) de **esta** ejecución, con su `payload` (subconjunto), y a que lo procesen los servicios de `handledBy` (por defecto, todos los que lo escuchan) antes de `within` (10 s). Un dead-letter lo hace fallar en el acto, con el error del handler. |
+| `noEvent` | Que no se publique ese evento en `within` (5 s). |
+| `wait` | Una pausa (`"2s"`). |
+
+Variables: lo que guarda `capture` (`{{orderId}}`) y `{{$guid}}`, `{{$now}}`, `{{$today}}`, `{{$run}}` (distinto en cada
+ejecución) y `{{$random}}`. Un valor que es solo `"{{x}}"` conserva su tipo (un número sigue siendo un número).
+
+Cada ejecución lleva su propio trace id (cabecera `traceparent`): así el escenario reconoce sus eventos entre los demás, y
+desde el resultado se abren en las **Trazas** (y en Aspire). Para que el trace id llegue también a lo que publican los
+handlers, pasa los servicios a 0.66 (`stratum upgrade`). Para `as`, el realm necesita el cliente de los escenarios
+(`<realm>-scenarios`, con contraseña: solo para desarrollo), que se añade al regenerar el AppHost (`stratum aspire`).
+
+```bash
+stratum scenario list                              # los escenarios, con sus problemas
+stratum scenario check [nombre]                    # comprobarlos frente al modelo (servicios, topics, usuarios…)
+stratum scenario run [nombre...] [--report junit.xml]   # ejecutarlos; sale con 1 si alguno falla
+stratum scenario new "Pedido pagado"               # uno nuevo con un primer paso del sistema
+```
+
+En el Studio, **Escenarios**: la lista con el estado de cada uno, el editor (Monaco) con un esquema hecho del sistema
+(sugiere servicios, rutas, topics y usuarios, y marca lo que no existe mientras escribes), **Ejecutar** y **Ejecutar
+todos** con el resultado de cada paso según ocurre, y el enlace a sus trazas. En las **Trazas**, **Guardar como
+escenario** convierte la cadena de eventos de una petición en un escenario. El asistente y los agentes por MCP tienen
+`scenario_list`, `scenario_run` y `scenario_write`.
+
+
 ### AsyncAPI
 
 ```bash
@@ -1526,4 +1577,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 58. ⏳ Explorador, fase B: arrastrar y soltar (con el namespace), renombrar una clase con Roslyn en todo el código, Ctrl+P para abrir por nombre.
 59. ✅ GitHub Copilot en el asistente del Studio (Copilot SDK con la Copilot CLI de la persona), con las mismas herramientas y planes que Claude.
 60. ✅ GitHub, lo que ya existe: detectar el repositorio de la carpeta y trabajar con él sin crear nada, los repositorios de la cuenta (usar uno vacío, traer uno a otra carpeta) y crear solo lo que falta.
+61. ✅ Escenarios, fase A: flujos de negocio de punta a punta (`scenarios/*.scenario.json`) ejecutados contra el sistema arrancado, desde la CLI (con informe JUnit), el Studio (editor con esquema y progreso en vivo, «Guardar como escenario» desde las trazas) y el MCP.
+62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

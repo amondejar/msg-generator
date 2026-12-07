@@ -72,6 +72,7 @@
   dialog h3 { margin: 0 0 6px; font-size: 16px; }
   dialog label { display: block; font-size: 12.5px; color: var(--text-2); margin: 12px 0 4px; }
   dialog select { width: 100%; }
+  dialog input[type=text] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; font: inherit; }
   dialog textarea { width: 100%; min-height: 220px; background: var(--bg); color: var(--text); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px; font: 12.5px/1.45 ui-monospace, "Cascadia Code", Consolas, monospace; resize: vertical; }
   dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 </style>
@@ -126,6 +127,17 @@
     <button class="btn" id="test-sample" type="button">{{Datos de ejemplo::Sample data}}</button>
     <button class="btn" id="test-close" type="button">{{Cerrar::Close}}</button>
     <button class="btn primary" id="test-send" type="button">{{Enviar::Send}}</button>
+  </div>
+</dialog>
+<dialog id="scenario">
+  <h3>{{Guardar como escenario::Save as a scenario}}</h3>
+  <div class="hint">{{Un escenario repite este flujo cuando quieras (stratum scenario run, o la página Escenarios del Studio) y comprueba que cada evento llega y lo procesan los mismos servicios. Empieza publicando el primer evento de prueba: si el flujo empezó con una petición a la API, cámbialo luego por un paso "request".::A scenario repeats this flow whenever you want (stratum scenario run, or the Studio's Scenarios page) and checks that each event arrives and the same services handle it. It starts by publishing the first event as a test: if the flow started with an API request, change it later to a "request" step.}}</div>
+  <label for="scenario-name">{{Nombre::Name}}</label>
+  <input id="scenario-name" type="text" autocomplete="off" />
+  <div id="scenario-notice"></div>
+  <div class="buttons">
+    <button class="btn" id="scenario-close" type="button">{{Cerrar::Close}}</button>
+    <button class="btn primary" id="scenario-save" type="button">{{Guardar::Save}}</button>
   </div>
 </dialog>
 <script>
@@ -204,7 +216,7 @@
   function filtered() {
     const q = $("search").value.trim().toLowerCase(), service = $("service").value, outcome = $("outcome").value;
     return report.events.filter(e =>
-      (!q || [e.event, e.topic, e.messageId, e.correlationId, e.publisher].some(v => (v || "").toLowerCase().includes(q))) &&
+      (!q || [e.event, e.topic, e.messageId, e.correlationId, e.traceId, e.publisher].some(v => (v || "").toLowerCase().includes(q))) &&
       (!service || e.publisher === service || e.deliveries.some(d => d.service === service)) &&
       (!outcome || e.outcome === outcome || (outcome === "ok" && e.outcome === "noListeners")));
   }
@@ -285,6 +297,7 @@
       <div class="actions">
         ${canResend(e) ? `<button class="btn small primary" id="resend" title="{{Vuelve a enviar el mismo mensaje (mismo id): los handlers que ya lo procesaron lo ignoran y los que fallaron lo ejecutan de nuevo.::Sends the same message again (same id): handlers that already processed it ignore it and the ones that failed run it again.}}">↻ {{Reintentar::Retry}}</button>` : ""}
         ${e.payload && publishes(e.publisher, e.topic) ? `<button class="btn small" id="as-test">{{Enviar uno igual de prueba::Send a test copy}}</button>` : ""}
+        <button class="btn small" id="as-scenario" title="{{Un escenario que repite esta cadena de eventos y comprueba que llegan y se procesan.::A scenario that repeats this chain of events and checks they arrive and are handled.}}">{{Guardar como escenario::Save as a scenario}}</button>
         ${e.payload ? `<button class="btn small" id="toggle-payload">${showPayload ? "{{Ocultar payload::Hide payload}}" : "{{Ver payload::Show payload}}"}</button>` : ""}
         ${e.traceId && links.dashboard ? `<a class="btn small" target="_blank" rel="noopener" href="${esc(links.dashboard)}/traces/detail/${esc(e.traceId)}">{{Ver la traza en Aspire::Open the trace in Aspire}} ↗</a>` : ""}
         ${links.kafkaUi ? `<a class="btn small" target="_blank" rel="noopener" href="${esc(links.kafkaUi)}/ui/clusters/kafka/all-topics/${encodeURIComponent(e.topic)}/messages">{{Ver el topic en Kafka UI::Open the topic in Kafka UI}} ↗</a>` : ""}
@@ -294,7 +307,36 @@
     $("toggle-payload")?.addEventListener("click", () => { showPayload = !showPayload; renderDetail(); });
     $("resend")?.addEventListener("click", () => resend(e));
     $("as-test")?.addEventListener("click", () => openTest(e.publisher, e.topic, testCopy(e.payload)));
+    $("as-scenario")?.addEventListener("click", () => {
+      scenarioOf = e;
+      $("scenario-name").value = e.event;
+      $("scenario-notice").innerHTML = "";
+      $("scenario-save").disabled = false;
+      $("scenario").showModal();
+      $("scenario-name").select();
+    });
   }
+
+  // «Guardar como escenario»: the chain of this event (same trace or correlation id) as scenarios/<name>.scenario.json.
+  let scenarioOf = null;
+  async function saveScenario() {
+    const name = $("scenario-name").value.trim();
+    if (!name || !scenarioOf) { $("scenario-name").focus(); return; }
+    $("scenario-save").disabled = true;
+    try {
+      const response = await fetch("/_studio/scenarios/from-trace", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, messageId: scenarioOf.messageId, minutes: Number($("window").value) || 60 }) });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || response.status);
+      $("scenario-notice").innerHTML = `<div class="notice ok">{{Guardado en::Saved in}} <span class="mono">scenarios/${esc(result.id)}.scenario.json</span> (${result.events} {{evento(s)::event(s)}}). {{Ábrelo en la página Escenarios del Studio para completarlo y ejecutarlo.::Open it on the Studio's Scenarios page to complete and run it.}}</div>`;
+    } catch (ex) {
+      $("scenario-notice").innerHTML = `<div class="notice err">${esc(ex.message)}</div>`;
+      $("scenario-save").disabled = false;
+    }
+  }
+  $("scenario-close").addEventListener("click", () => $("scenario").close());
+  $("scenario-save").addEventListener("click", saveScenario);
+  $("scenario-name").addEventListener("keydown", ev => { if (ev.key === "Enter") { ev.preventDefault(); saveScenario(); } });
 
   // Retry: the publisher sends the same message again (only while it's in its outbox: the trace retention).
   const canResend = e => !!e.sent && (e.sent.status === "failed" || e.outcome === "error" || e.outcome === "warning");
@@ -392,6 +434,9 @@
     if (live) load();
   });
   timer = setInterval(() => { if (live && !document.hidden) load(); }, 2000);
+  // ?q= (a scenario's trace id, from the Scenarios page): the list starts filtered.
+  const initial = new URLSearchParams(location.search).get("q");
+  if (initial) $("search").value = initial;
   load();
 })();
 </script>

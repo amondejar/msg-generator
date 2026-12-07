@@ -350,6 +350,24 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["direct"] = new JsonObject { ["type"] = "boolean", ["description"] = "Sin pull request: commit y push a la rama actual." },
                 ["apply"] = Apply(),
             }, ["message"], ReadOnly: false),
+        new("scenario_list", "Escenarios del sistema",
+            "Los escenarios del sistema (scenarios/*.scenario.json): flujos de negocio de punta a punta que se ejecutan contra el sistema arrancado (aspire run). Cada uno con sus pasos y los problemas que tenga frente al modelo (un servicio, un topic o un usuario que no existe…). " + ScenarioFormat,
+            [], [], ReadOnly: true),
+        new("scenario_run", "Ejecutar escenarios",
+            "Ejecuta escenarios contra el sistema arrancado (aspire run, en Development) y devuelve el resultado de cada paso: qué respondió la API, qué eventos se publicaron y quién los procesó, y por qué falla (un handler que hace dead-letter, un servicio parado, un campo distinto…), con el trace id de cada ejecución para verlo en las trazas. Hace peticiones de verdad: crea datos en las bases de datos locales. Sin apply solo comprueba los escenarios frente al modelo. " + PlanNote,
+            new JsonObject
+            {
+                ["names"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Los escenarios (su id o su nombre); por defecto, todos." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
+        new("scenario_write", "Escribir un escenario",
+            "Crea o reemplaza scenarios/<id>.scenario.json (el id sale del nombre) con el JSON que se le pasa, y lo comprueba frente al modelo del sistema. Sin apply solo lo comprueba. " + ScenarioFormat + " " + PlanNote,
+            new JsonObject
+            {
+                ["name"] = Text("Nombre del escenario (\"Pedido pagado\") o su id (pedido-pagado)."),
+                ["content"] = Text("El escenario completo, en JSON: { \"name\": …, \"description\": …, \"steps\": [ … ] }."),
+                ["apply"] = Apply(),
+            }, ["name", "content"], ReadOnly: false),
         new("set_identity", "Proveedor de identidad local",
             "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -469,11 +487,62 @@ internal sealed class McpTools(string root, string? packageSource)
                     .. args["services"] is JsonArray services && services.Count > 0 ? new[] { "--services", string.Join(",", services.Select(n => n!.GetValue<string>())) } : [],
                     "--path", root])
                 : new ToolOutcome(Run(["github", "status", "--path", root]).Text + "\n\n(Plan: no se ha subido nada. Repite con \"apply\": true para subirlo.)"),
+            "scenario_list" => Scenarios(["list"]),
+            "scenario_run" => Scenarios([apply ? "run" : "check",
+                .. args["names"] is JsonArray chosen ? chosen.Select(n => n!.GetValue<string>()) : []], plan: !apply),
+            "scenario_write" => WriteScenario(args, apply),
             "set_identity" => SetIdentity(args, apply),
             "databases" => Databases(args, apply),
             "remove_service" => RemoveService(args, apply),
             _ => throw new StratumException($"Herramienta desconocida '{name}'."),
         };
+    }
+
+    internal const string ScenarioFormat =
+        "Formato: { \"name\", \"description\", \"steps\": [ … ] }, un paso por objeto: " +
+        "{ \"request\": \"POST orders /api/v1/orders\" (MÉTODO servicio|gateway ruta), \"body\", \"headers\", \"as\": usuario del realm de Keycloak, \"expect\": 201 (por defecto 2xx), \"response\": cuerpo esperado (basta un subconjunto), \"capture\": { \"orderId\": \"$.id\" } }; " +
+        "{ \"publish\": topic, \"from\"?, \"payload\" } (un evento de prueba); " +
+        "{ \"event\": topic o clase, \"payload\"? (subconjunto), \"handledBy\": [servicios] (por defecto, los que lo escuchan), \"within\": \"10s\" }; " +
+        "{ \"noEvent\": topic, \"within\": \"5s\" }; { \"wait\": \"2s\" }. " +
+        "Variables {{nombre}} de capture, y {{$guid}}, {{$now}}, {{$today}}, {{$run}}, {{$random}}. Un valor que es solo \"{{x}}\" conserva su tipo.";
+
+    /// <summary>"stratum scenario …" whose exit code says whether they pass: the text is the answer either way.</summary>
+    private ToolOutcome Scenarios(string[] args, bool plan = false)
+    {
+        var output = new StringWriter();
+        var code = global::Stratum.Cli.Cli.Run(["scenario", .. args, "--path", root], output);
+        var text = output.ToString().TrimEnd();
+        if (code != 0 && text.Length == 0)
+        {
+            throw new StratumException("stratum scenario ha fallado.");
+        }
+
+        return new(plan ? text + "\n\n(Plan: solo se han comprobado. Repite con \"apply\": true para ejecutarlos contra el sistema arrancado.)" : text);
+    }
+
+    /// <summary>scenario_write: checks the JSON against the system; with apply, writes it.</summary>
+    private ToolOutcome WriteScenario(JsonObject args, bool apply)
+    {
+        var id = Stratum.Core.Scenarios.ScenarioFiles.IdOf(Str(args, "name"));
+        var content = args["content"] switch
+        {
+            JsonValue v when v.TryGetValue<string>(out var text) => text,
+            JsonObject o => o.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }),
+            _ => throw new StratumException("Falta el argumento \"content\"."),
+        };
+        var (scenario, problems) = Stratum.Core.Scenarios.ScenarioFiles.Parse(id, content, Stratum.Core.Scenarios.ScenarioSystem.Of(root));
+        var file = $"{Stratum.Core.Scenarios.ScenarioFiles.Folder}/{id}{Stratum.Core.Scenarios.ScenarioFiles.Extension}";
+        var exists = File.Exists(Stratum.Core.Scenarios.ScenarioFiles.PathOf(root, id));
+        var check = problems.Count == 0
+            ? $"✔ {scenario?.Name ?? id}: {scenario?.Steps.Count ?? 0} paso(s), sin problemas."
+            : $"✕ {problems.Count} problema(s):\n" + string.Join("\n", problems.Select(p => "  " + p));
+        if (!apply)
+        {
+            return new($"{(exists ? "Reemplazaría" : "Crearía")} {file}.\n{check}\n\n(Plan: no se ha escrito nada. Repite con \"apply\": true para escribirlo.)");
+        }
+
+        Stratum.Core.Scenarios.ScenarioFiles.Save(root, id, content);
+        return new($"✔ {(exists ? "Reemplazado" : "Creado")} {file}.\n{check}\nPara ejecutarlo (con el sistema arrancado): scenario_run con names [\"{id}\"] y apply.");
     }
 
     /// <summary>add_replica: adds it, or changes its fields when the service has one of that entity already.</summary>
