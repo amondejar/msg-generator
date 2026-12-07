@@ -141,7 +141,7 @@ else
                                     <small class="hint" style="color: var(--ok)">@L("nueva", "new")</small>
                                 }
                             </span>
-                            <span class="mono">@(p.References is { } t ? $"→ {t}{(p.IsList ? "[] (N–M)" : p.OneToOne ? " (1–1)" : string.Empty)}" : p.Item is { } it ? $"▤ {it}{(p.IsList ? "[]" : string.Empty)}" : p.Enum is { } en ? "# " + en : p.Type)</span>
+                            <span class="mono">@(p.References is { } t ? $"→ {t}{(p.IsList ? "[] (N–M)" : p.OneToOne ? " (1–1)" : string.Empty)}" : p.Item is { } it ? $"{(draft.ValueObjectNames.Contains(it) ? "◆" : "▤")} {it}{(p.IsList ? "[]" : string.Empty)}" : p.Enum is { } en ? "# " + en : p.Type)</span>
                             <span>@(p.IsList ? L("Lista", "List") : p.Nullable ? L("Opcional", "Optional") : L("Obligatorio", "Required"))</span>
                             <span class="hint">@EntityEditors.Generates(p)</span>
                             @if (entity.CanEdit)
@@ -317,7 +317,7 @@ else
                 <h2 class="section" id="h-types" style="margin: 0">@L("Tipos de elemento (listas de objetos)", "Item types (lists of objects)")</h2>
                 <button type="button" class="btn btn-dashed" @onclick="() => typeEditor = EntityEditors.TypeEditor.New()">@L("+ Nuevo tipo de elemento", "+ New item type")</button>
             </div>
-            @if (draft.Types.Count == 0)
+            @if (!draft.Types.Any(t => !t.ValueObject))
             {
                 <span class="hint">@L("Para listas cuyos elementos tienen varios campos, como las líneas de un pedido", "For lists whose items have several fields, like the lines of an order") (<span class="mono">▤ OrderLine[]</span>).</span>
             }
@@ -325,7 +325,39 @@ else
             {
                 <div class="table">
                     <div class="tr head" style="@ListColumns"><span>@L("Nombre", "Name")</span><span>@L("Propiedades", "Properties")</span><span>@L("Lo usan", "Used by")</span><span></span></div>
-                    @foreach (var type in draft.Types)
+                    @foreach (var type in draft.Types.Where(t => !t.ValueObject).ToList())
+                    {
+                        var usages = Usages(draft, type);
+                        <div class="tr" style="@ListColumns">
+                            <button type="button" class="link-row mono" title="@L("Editar", "Edit")" @onclick="() => typeEditor = EntityEditors.TypeEditor.For(type)">@type.Name</button>
+                            <span class="mono hint">@type.Properties</span>
+                            <span class="hint mono">@(usages.Count == 0 ? "—" : string.Join(", ", usages))</span>
+                            <span class="row-actions">
+                                <button type="button" class="icon-btn edit" aria-label="@L($"Editar {type.Name}", $"Edit {type.Name}")" title="@L("Editar", "Edit")" @onclick="() => typeEditor = EntityEditors.TypeEditor.For(type)">✎</button>
+                                <button type="button" class="icon-btn" aria-label="@L($"Quitar {type.Name}", $"Remove {type.Name}")" disabled="@(usages.Count > 0)"
+                                        title="@(usages.Count > 0 ? L("Cambia antes el tipo de las propiedades que lo usan", "First change the type of the properties that use it") : L("Quitar", "Remove"))"
+                                        @onclick="() => { draft.Types.Remove(type); State.Recompute(); }">×</button>
+                            </span>
+                        </div>
+                    }
+                </div>
+            }
+        </section>
+
+        <section class="stack" aria-labelledby="h-values">
+            <div class="row" style="justify-content: space-between; align-items: center">
+                <h2 class="section" id="h-values" style="margin: 0">@L("Value objects", "Value objects")</h2>
+                <button type="button" class="btn btn-dashed" @onclick="() => typeEditor = EntityEditors.TypeEditor.New(valueObject: true)">@L("+ Nuevo value object", "+ New value object")</button>
+            </div>
+            @if (!draft.Types.Any(t => t.ValueObject))
+            {
+                <span class="hint">@L("Valores sin identidad, iguales por sus campos y válidos desde que se crean: un importe con su moneda, un email", "Values without identity, equal by their fields and valid from creation: an amount with its currency, an email") (<span class="mono">◆ Money</span>, <span class="mono">◆ Email</span>).</span>
+            }
+            else
+            {
+                <div class="table">
+                    <div class="tr head" style="@ListColumns"><span>@L("Nombre", "Name")</span><span>@L("Campos", "Fields")</span><span>@L("Lo usan", "Used by")</span><span></span></div>
+                    @foreach (var type in draft.Types.Where(t => t.ValueObject).ToList())
                     {
                         var usages = Usages(draft, type);
                         <div class="tr" style="@ListColumns">

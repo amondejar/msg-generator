@@ -201,7 +201,9 @@ public static class Relations
             {
                 if (before.Properties.All(p => p.Name != item.Name))
                 {
-                    warnings.Add($"{entity.Name}.{item.Name} es obligatorio y nuevo: las filas que ya existan tendrán sus columnas vacías (valores por defecto). Revisa la migración.");
+                    warnings.Add(PropertyTypes.ValueObjectOf(item, updated.Types) is not null
+                        ? $"{entity.Name}.{item.Name} es un value object obligatorio y nuevo: las filas que ya existan tendrán sus columnas vacías y, si eso no cumple las reglas de {item.Of}, fallarán al leerlas. Dale en la migración un valor válido (defaultValue) o hazlo opcional."
+                        : $"{entity.Name}.{item.Name} es obligatorio y nuevo: las filas que ya existan tendrán sus columnas vacías (valores por defecto). Revisa la migración.");
                 }
             }
         }

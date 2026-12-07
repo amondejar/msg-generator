@@ -131,7 +131,13 @@ public sealed class TypeDraft
     /// <summary>Fields as stratum.json had them: their validation rules (set with "stratum rule") aren't in <see cref="Properties"/>.</summary>
     public IReadOnlyList<PropertyDefinition> OriginalFields { get; init; } = [];
 
-    public static TypeDraft From(ItemTypeDefinition t) => new() { Name = t.Name, Properties = PropertyTypes.Spec(t.Properties), OriginalName = t.Name, OriginalFields = t.Properties };
+    /// <summary>A value object (◆ Money) rather than an item type (▤ OrderLine).</summary>
+    public bool ValueObject { get; set; }
+
+    public static TypeDraft From(ItemTypeDefinition t) => new()
+    {
+        Name = t.Name, Properties = PropertyTypes.Spec(t.Properties), OriginalName = t.Name, OriginalFields = t.Properties, ValueObject = t.IsValueObject,
+    };
 }
 
 /// <summary>A business operation of an aggregate being edited (clean-ddd).</summary>
@@ -269,7 +275,11 @@ public sealed class ServiceDraft
             Name = ServiceName.Normalize(t.Name),
             Properties = string.IsNullOrWhiteSpace(t.Properties) ? [] : [.. PropertyTypes.Parse(t.Properties, enums).Select(p =>
                 t.OriginalFields.FirstOrDefault(o => o.Name == p.Name && o.Type == p.Type && o.IsList == p.IsList) is { Rules: { } rules } ? p with { Rules = rules } : p)],
+            ValueObject = t.ValueObject ? true : null,
         })];
+
+    /// <summary>The value objects of the draft (◆ in the type lists).</summary>
+    public IReadOnlySet<string> ValueObjectNames => Types.Where(t => t.ValueObject && !string.IsNullOrWhiteSpace(t.Name)).Select(t => t.Name.Trim()).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>When removing entities, also delete the user's files (handlers, repositories...).</summary>
     public bool DeleteOwnFiles { get; set; }

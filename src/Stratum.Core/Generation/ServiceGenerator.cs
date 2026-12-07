@@ -37,6 +37,9 @@ public static class ServiceGenerator
     public const string SubscriptionTemplateName = "subscription";
     public const string OperationTemplateName = "operation";
     public const string JobTemplateName = "job";
+
+    /// <summary>The file of yours of each value object (its behavior and its own checks), created once.</summary>
+    public const string ValueObjectTemplateName = "valueobject";
     public const string DefinitionFileName = "stratum.json";
 
     /// <summary>Name before Stratum 0.22. Still read; "stratum upgrade" renames it.</summary>
@@ -143,6 +146,12 @@ public static class ServiceGenerator
                 ["JobEvery"] = job.Every,
             };
             RenderTemplateSet(JobTemplateName, jobTokens, isEnabled, result, team);
+        }
+
+        foreach (var valueObject in definition.ValueObjects)
+        {
+            var valueObjectTokens = new Dictionary<string, string>(tokens, StringComparer.Ordinal) { ["ValueObject"] = valueObject.Name };
+            RenderTemplateSet(ValueObjectTemplateName, valueObjectTokens, isEnabled, result, team);
         }
 
         result.Add(new GeneratedFile(DefinitionFileName, Serialize(definition)));

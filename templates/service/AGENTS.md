@@ -6,7 +6,7 @@ Read this before changing code: some files belong to Stratum and are rewritten o
 ## What belongs to Stratum and what to you
 
 - `*.g.cs` files and `stratum.json` are generated. **Never edit them**: Stratum overwrites them (and warns when one was
-  edited by hand). To change entities, properties, enums, list item types, operations, features, messaging or
+  edited by hand). To change entities, properties, enums, list item types, value objects, operations, features, messaging or
   subscriptions, use the `stratum` CLI (or Stratum Studio / the `stratum mcp` server), not the generated code.
 - Files without `.g` are yours (created once, never touched again): partial classes such as `Order.cs` and
   `OrderEndpoints.cs`, event handlers and `Program.cs`. Put custom code there, extending the generated partial classes
@@ -14,6 +14,8 @@ Read this before changing code: some files belong to Stratum and are rewritten o
 <!-- @stratum:if cleanDdd -->
 - Also yours: `Order.Cancel.cs` and the like (the rule of each operation of the aggregate) and the repositories.
 <!-- @stratum:end -->
+- Also yours: `ValueObjects/Money.cs` and the like, the behavior of each value object (methods that return a new value)
+  and its own rules (`partial void Check()`, throwing `DomainException`). Its fields come from `stratum.json`.
 - `src/{{Service}}.Api/{{Service}}.Api.http` is regenerated while nobody edits it.
 
 ## Specification and user stories (`docs/`, in Spanish)
@@ -34,6 +36,7 @@ stratum entity list                                   # entities, properties and
 stratum entity update Order --props "Number:string, Items:OrderItem[]"   # full list: missing ones are removed
 stratum enum add OrderStatus --values "Draft, Paid"
 stratum type add OrderItem --props "ProductId:guid, Quantity:int"
+stratum valueobject add Money --props "Currency:string, Value:decimal"   # then "Price:Money", "Money?" or "Money[]"
 stratum rule set Order.Number --max-length 20 --pattern "^[A-Z0-9-]+$" --example ORD-1   # validation (400, domain, column)
 stratum replica add ../customers Customer --fields "Name"   # local copy of another service's entity, kept up to date by its events
 <!-- @stratum:if cleanDdd -->

@@ -332,7 +332,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         draft.Architecture = prepared.Architecture;
         draft.Entities.AddRange(prepared.Entities.Select(e => EntityDraft.From(e, isNew: true)));
         draft.Enums.AddRange(prepared.Enums.Select(e => new EnumDraft { Name = e.Name, Values = string.Join(", ", e.Values) }));
-        draft.Types.AddRange(prepared.Types.Select(t => new TypeDraft { Name = t.Name, Properties = PropertyTypes.Spec(t.Properties) }));
+        draft.Types.AddRange(prepared.Types.Select(t => new TypeDraft { Name = t.Name, Properties = PropertyTypes.Spec(t.Properties), ValueObject = t.IsValueObject }));
         SelectedEntity = prepared.Entities.FirstOrDefault()?.Name;
         Recompute();
         return prepared.Report();

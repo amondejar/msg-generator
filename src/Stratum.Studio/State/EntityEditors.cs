@@ -507,15 +507,18 @@ public static partial class EntityEditors
 
         public List<FieldRow> Properties { get; init; } = [];
 
-        public static TypeEditor New() => new() { Properties = [new FieldRow()] };
+        /// <summary>A value object (Money, Email) rather than an item type for lists (OrderLine).</summary>
+        public bool ValueObject { get; init; }
 
-        public static TypeEditor For(TypeDraft draft) => new() { Original = draft, Name = draft.Name, Properties = ParseRows(draft.Properties) };
+        public static TypeEditor New(bool valueObject = false) => new() { Properties = [new FieldRow()], ValueObject = valueObject };
+
+        public static TypeEditor For(TypeDraft draft) => new() { Original = draft, Name = draft.Name, Properties = ParseRows(draft.Properties), ValueObject = draft.ValueObject };
 
         public string Spec => ComposeRows(Properties);
 
         public string? Validate(ServiceDraft draft, IReadOnlyCollection<string> enums)
         {
-            if (CheckName(Name, L("al tipo", "the type")) is { } error)
+            if (CheckName(Name, ValueObject ? L("al value object", "the value object") : L("al tipo", "the type")) is { } error)
             {
                 return error;
             }
@@ -537,7 +540,12 @@ public static partial class EntityEditors
 
             try
             {
-                PropertyTypes.Parse(Spec, enums);
+                var fields = PropertyTypes.Parse(Spec, enums);
+                if (ValueObject && fields is [{ } single] && (single.Nullable || single.Type == PropertyTypes.EnumType))
+                {
+                    return L("Un value object de un solo campo es ese valor: su campo es obligatorio y de un tipo básico (p. ej. Value: string).",
+                             "A value object of one field is that value: its field is required and of a basic type (e.g. Value: string).");
+                }
             }
             catch (StratumException e)
             {
@@ -549,7 +557,7 @@ public static partial class EntityEditors
 
         public TypeDraft ApplyTo(ServiceDraft draft)
         {
-            var target = Original ?? new TypeDraft();
+            var target = Original ?? new TypeDraft { ValueObject = ValueObject };
             target.Name = Name.Trim();
             target.Properties = Spec;
             if (Original is null)

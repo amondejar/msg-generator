@@ -192,7 +192,7 @@ public static partial class SpecGenerator
             s.AppendLine();
         }
 
-        if (d.Types is { Count: > 0 } types)
+        if (d.Types?.Where(t => !t.IsValueObject).ToList() is { Count: > 0 } types)
         {
             s.AppendLine("## Tipos de elemento");
             s.AppendLine();
@@ -201,6 +201,21 @@ public static partial class SpecGenerator
             foreach (var type in types)
             {
                 s.AppendLine($"### {type.Name}");
+                s.AppendLine();
+                PropertyTable(s, d, type.Properties, withId: false);
+            }
+        }
+
+        if (d.ValueObjects is { Count: > 0 } valueObjects)
+        {
+            s.AppendLine("## Value objects");
+            s.AppendLine();
+            s.AppendLine("Valores sin identidad: iguales cuando lo son sus campos, válidos desde que se crean (si no, 422) y que no cambian (se reemplazan). " +
+                         "Van en columnas de la tabla de su entidad (una lista, en una columna JSON). Los de un solo campo viajan en la API y en los eventos como ese valor.");
+            s.AppendLine();
+            foreach (var type in valueObjects)
+            {
+                s.AppendLine($"### {type.Name}{(type.IsSingleValue ? $" (un solo valor: {type.Properties[0].Type})" : string.Empty)}");
                 s.AppendLine();
                 PropertyTable(s, d, type.Properties, withId: false);
             }
@@ -386,6 +401,13 @@ public static partial class SpecGenerator
 
     private static string Rules(ServiceDefinition d, PropertyDefinition p)
     {
+        if (PropertyTypes.ValueObjectOf(p, d.Types) is { } valueObject)
+        {
+            var kind = valueObject.IsSingleValue ? $"value object de un solo valor ({Rules(d, PropertyTypes.Flat(p, d.Types))})" : "value object";
+            return p.IsList ? $"lista de {p.Of} ({kind}): una columna JSON; `PUT` la reemplaza entera"
+                : $"un {p.Of} ({kind}){(valueObject.IsSingleValue ? string.Empty : ": sus columnas en la misma tabla")}{(p.Nullable ? string.Empty : " · obligatorio")}";
+        }
+
         if (p.Type == PropertyTypes.ObjectType)
         {
             return p.IsList ? $"lista de {p.Of}: tabla propia; `PUT` la reemplaza entera" : $"un {p.Of}: sus columnas en la misma tabla{(p.Nullable ? string.Empty : " · obligatorio")}";
@@ -441,6 +463,11 @@ public static partial class SpecGenerator
 
     private static string ExampleValue(ServiceDefinition d, PropertyDefinition p, int level)
     {
+        if (PropertyTypes.SingleValueOf(p, d.Types) is not null)
+        {
+            return ExampleValue(d, PropertyTypes.Flat(p, d.Types), level);
+        }
+
         if (p.Type == PropertyTypes.ObjectType)
         {
             var item = d.Types?.FirstOrDefault(t => t.Name == p.Of);

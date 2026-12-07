@@ -25,10 +25,10 @@
                 }
                 @if (Types.Count > 0)
                 {
-                    <optgroup label="@L("Tipo de elemento (composición)", "Item type (composition)")">
+                    <optgroup label="@L("Value object o tipo de elemento", "Value object or item type")">
                         @foreach (var name in Types)
                         {
-                            <option value="@(PropertyDraft.ItemPrefix + name)">▤ @name</option>
+                            <option value="@(PropertyDraft.ItemPrefix + name)">@(Draft.ValueObjectNames.Contains(name) ? "◆" : "▤") @name</option>
                         }
                     </optgroup>
                 }

@@ -255,6 +255,21 @@ public sealed record ItemTypeDefinition
     public required string Name { get; init; }
 
     public required IReadOnlyList<PropertyDefinition> Properties { get; init; }
+
+    /// <summary>
+    /// A value object ("stratum valueobject add Money --props \"Currency:string, Value:decimal\""): no identity, equal
+    /// by value (a partial record, valid from its constructor, with a file of yours for its behavior), stored with
+    /// EF Core's complex types (its columns in the entity's table; a list, as JSON). With one field (Email: Value) it
+    /// is a single value: one column, and in the API and the events just that value. Null = an item type.
+    /// </summary>
+    public bool? ValueObject { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsValueObject => ValueObject == true;
+
+    /// <summary>A value object of one field (Email(Value)): a column of its own and, outside the domain, just that value.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsSingleValue => IsValueObject && Properties.Count == 1;
 }
 
 /// <summary>

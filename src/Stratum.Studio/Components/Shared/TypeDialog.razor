@@ -1,10 +1,12 @@
-@* Add or change an item type (the elements of a list of objects, like the lines of an order). *@
-<Modal Title="@(Editor.Original is null ? L("Nuevo tipo de elemento", "New item type") : L($"Tipo de elemento {Editor.Original.Name}", $"Item type {Editor.Original.Name}"))"
-       Subtitle="@L("Los elementos de una lista de objetos, como las líneas de un pedido: cada uno se guarda en una tabla propia y forma parte de la entidad.", "The items of a list of objects, like the lines of an order: each one is stored in its own table and belongs to the entity.")"
+@* Add or change an item type (the elements of a list of objects, like the lines of an order) or a value object (Money, Email). *@
+<Modal Title="@Title"
+       Subtitle="@(Editor.ValueObject
+           ? L("Un valor sin identidad, como un importe con su moneda: igual a otro si lo son sus campos, válido desde que se crea y que no cambia (se reemplaza). Sus campos van en columnas de la tabla de la entidad. Con un solo campo (Email: Value) es ese valor.", "A value without identity, like an amount with its currency: equal to another when its fields are, valid from creation and unchanging (it's replaced). Its fields are columns of the entity's table. With one field (Email: Value) it is that value.")
+           : L("Los elementos de una lista de objetos, como las líneas de un pedido: cada uno se guarda en una tabla propia y forma parte de la entidad.", "The items of a list of objects, like the lines of an order: each one is stored in its own table and belongs to the entity."))"
        Error="@(attempted ? Error : null)" Note="@(Editor.Properties.All(r => r.IsBlank) ? null : Editor.Spec)" Width="640" OnSave="Save" OnClose="OnClose">
     <label class="field">
         @L("Nombre", "Name")
-        <input type="text" @bind="Editor.Name" placeholder="OrderLine" disabled="@(Usages.Count > 0)" autocomplete="off" />
+        <input type="text" @bind="Editor.Name" placeholder="@(Editor.ValueObject ? "Money" : "OrderLine")" disabled="@(Usages.Count > 0)" autocomplete="off" />
     </label>
     @if (Usages.Count > 0)
     {
@@ -12,13 +14,27 @@
     }
     <div class="stack" style="gap: 6px">
         <span class="hint" style="font-weight: 600">@L("Propiedades", "Properties") <span style="font-weight: 400">@L("(tipos básicos y enumerados)", "(basic types and enumerations)")</span></span>
-        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" AllowLists="false" AddLabel="@L("+ Añadir propiedad", "+ Add property")" NamePlaceholder="Quantity" />
+        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" AllowLists="false" AddLabel="@L("+ Añadir propiedad", "+ Add property")" NamePlaceholder="@(Editor.ValueObject ? "Currency" : "Quantity")" />
     </div>
-    <span class="hint">@L("Úsalo como tipo de una propiedad:", "Use it as the type of a property:") <span class="mono">▤ @(string.IsNullOrWhiteSpace(Editor.Name) ? "OrderLine" : Editor.Name.Trim())[]</span>.</span>
+    @if (Editor.ValueObject)
+    {
+        var name = string.IsNullOrWhiteSpace(Editor.Name) ? "Money" : Editor.Name.Trim();
+        <span class="hint">@L("Úsalo como tipo de una propiedad:", "Use it as the type of a property:") <span class="mono">◆ @name</span> (@L("obligatorio, opcional o lista", "required, optional or list")).
+            @L(@<text>Su comportamiento (métodos que devuelven otro @name) y sus reglas propias van en <span class="mono">ValueObjects/@(name).cs</span>, que es tuyo; las de sus campos, con <span class="mono">stratum rule set @(name).Campo</span>.</text>,
+               @<text>Its behavior (methods that return another @name) and its own rules go in <span class="mono">ValueObjects/@(name).cs</span>, which is yours; its fields' rules, with <span class="mono">stratum rule set @(name).Field</span>.</text>)</span>
+    }
+    else
+    {
+        <span class="hint">@L("Úsalo como tipo de una propiedad:", "Use it as the type of a property:") <span class="mono">▤ @(string.IsNullOrWhiteSpace(Editor.Name) ? "OrderLine" : Editor.Name.Trim())[]</span>.</span>
+    }
 </Modal>
 
 @code {
     private bool attempted;
+
+    private string Title => Editor.ValueObject
+        ? Editor.Original is null ? L("Nuevo value object", "New value object") : $"Value object {Editor.Original.Name}"
+        : Editor.Original is null ? L("Nuevo tipo de elemento", "New item type") : L($"Tipo de elemento {Editor.Original.Name}", $"Item type {Editor.Original.Name}");
 
     [Parameter, EditorRequired] public EntityEditors.TypeEditor Editor { get; set; } = default!;
 

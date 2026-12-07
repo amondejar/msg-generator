@@ -177,6 +177,19 @@ internal sealed class McpTools(string root, string? packageSource)
             "Elimina un tipo de elemento que no use ninguna lista. " + PlanNote,
             new JsonObject { ["service"] = Service(), ["name"] = Text("Tipo."), ["apply"] = Apply() },
             ["service", "name"], ReadOnly: false, Destructive: true),
+        new("set_value_object", "Crear o cambiar un value object",
+            "Crea un value object (p. ej. Money: Currency:string, Value:decimal) o sustituye sus campos (la lista completa). Es un valor sin identidad: un record igual por valor, válido desde su constructor (sus reglas: stratum rule set Money.Currency …; si no, 422) y que no cambia; su comportamiento y sus reglas propias van en ValueObjects/<Nombre>.cs, que es del usuario. Se usa en una entidad o en una operación como \"Price:Money\", \"Discount:Money?\" o \"Prices:Money[]\": sus columnas van en la tabla de la entidad (una lista, en una columna JSON). Con un solo campo (Email: \"Value:string\") es ese valor: una columna, y en la API y en los eventos solo el valor. Sus campos: tipos básicos y enumerados (sin referencias ni listas). " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["name"] = Text("Nombre en PascalCase, p. ej. Money o Email."),
+                ["properties"] = Text("Campos \"Nombre:tipo, ...\" (tipos básicos o enumerados; ? para opcional). Lista completa: los que falten se eliminan."),
+                ["apply"] = Apply(),
+            }, ["service", "name", "properties"], ReadOnly: false),
+        new("remove_value_object", "Eliminar un value object",
+            "Elimina un value object que no use ninguna entidad ni operación (su archivo ValueObjects/<Nombre>.cs se borra si no se ha tocado). " + PlanNote,
+            new JsonObject { ["service"] = Service(), ["name"] = Text("Value object."), ["apply"] = Apply() },
+            ["service", "name"], ReadOnly: false, Destructive: true),
         new("add_operation", "Añadir una operación al agregado",
             "Operación de negocio de un agregado (solo clean-ddd), p. ej. Order.Confirm o Order.Cancel(Reason): genera el evento de dominio, el comando, su handler y POST /<entidades>/{id}/<operación>, y un archivo del usuario <Entidad>.<Operación>.cs donde va la regla. " + PlanNote,
             new JsonObject
@@ -453,6 +466,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_enum" => SetEnum(args, apply),
             "remove_enum" => Cli(apply, ["enum", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "set_type" => SetType(args, apply),
+            "set_value_object" => SetType(args, apply, valueObject: true),
+            "remove_value_object" => Cli(apply, ["valueobject", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "remove_type" => Cli(apply, ["type", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "add_operation" => Cli(apply, ["entity", "operation", "add", Str(args, "entity"), Str(args, "name"), "--path", Folder(args, "service"),
                 .. Optional(args, "parameters", "--params"), .. Optional(args, "event", "--event"), .. Flag(args, "publish", "--publish")]),
@@ -632,7 +647,8 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["entities"] = new JsonArray([.. entities.Cast<JsonNode>()]),
                 ["subscribesTo"] = new JsonArray([.. subscriptions.Select(s => (JsonNode)s)]),
                 ["enums"] = new JsonArray([.. (d.Enums ?? []).Select(e => (JsonNode)$"{e.Name}: {string.Join(", ", e.Values)}")]),
-                ["types"] = new JsonArray([.. (d.Types ?? []).Select(t => (JsonNode)$"{t.Name}: {PropertyTypes.Spec(t.Properties)}")]),
+                ["types"] = new JsonArray([.. (d.Types ?? []).Where(t => !t.IsValueObject).Select(t => (JsonNode)$"{t.Name}: {PropertyTypes.Spec(t.Properties)}")]),
+                ["valueObjects"] = new JsonArray([.. d.ValueObjects.Select(t => (JsonNode)$"{t.Name}: {PropertyTypes.Spec(t.Properties)}")]),
             });
 
             text.AppendLine($"{d.Service.Name} ({(d.IsWorker ? "worker" : d.Architecture)}{(d.Persistence is { } p ? ", " + p.Provider : "")}{(d.Messaging is { } m ? ", " + m.Broker : "")}) en {service.RelativeDirectory}");
@@ -648,7 +664,7 @@ internal sealed class McpTools(string root, string? packageSource)
             }
             foreach (var t in d.Types ?? [])
             {
-                text.AppendLine($"  tipo {t.Name}: {PropertyTypes.Spec(t.Properties)}");
+                text.AppendLine($"  {(t.IsValueObject ? "value object" : "tipo")} {t.Name}: {PropertyTypes.Spec(t.Properties)}");
             }
             foreach (var e in d.Entities)
             {
@@ -762,12 +778,12 @@ internal sealed class McpTools(string root, string? packageSource)
         return Cli(apply, ["enum", exists ? "update" : "add", name, "--values", values, "--path", folder]);
     }
 
-    private ToolOutcome SetType(JsonObject args, bool apply)
+    private ToolOutcome SetType(JsonObject args, bool apply, bool valueObject = false)
     {
         var folder = Folder(args, "service");
         var name = Str(args, "name");
         var exists = ServicePlanner.Load(folder).TypeNames.Contains(name, StringComparer.OrdinalIgnoreCase);
-        return Cli(apply, ["type", exists ? "update" : "add", name, "--props", Str(args, "properties"), "--path", folder]);
+        return Cli(apply, [valueObject ? "valueobject" : "type", exists ? "update" : "add", name, "--props", Str(args, "properties"), "--path", folder]);
     }
 
     private ToolOutcome ImportOpenApi(JsonObject args, bool apply)

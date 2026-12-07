@@ -33,6 +33,9 @@ internal static partial class Cli
                                                  Enumerados del servicio; úsalos como tipo: "Status:OrderStatus" (se guardan como texto)
           stratum type list | add <Nombre> --props "..." | update <Nombre> --props "..." | remove <Nombre> [--path] [--dry-run]
                                                  Tipos de elemento para listas de objetos: "Items:OrderItem[]" (tabla propia)
+          stratum valueobject list | add <Nombre> --props "..." | update <Nombre> --props "..." | remove <Nombre> [--path] [--dry-run]
+                                                 Value objects: "Price:Money", "Discount:Money?", "Prices:Money[]" (iguales por valor,
+                                                 válidos al crearse, en columnas de la entidad); de un campo ("Value:string"), ese valor
           stratum entity operation add <Entidad> <Operación> [--params "..."] [--event <E>] [--publish] [--path] [--dry-run]
                                                  Operación de negocio del agregado (clean-ddd): evento, comando,
                                                  POST /<entidades>/{{id}}/<operación>; la regla la escribes tú.
@@ -217,6 +220,7 @@ internal static partial class Cli
             "import" => Import(args[1..], output),
             "enum" => Enums(args[1..], output),
             "type" => Types(args[1..], output),
+            "valueobject" or "value-object" or "vo" => Types(args[1..], output, valueObjects: true),
             "spec" => Spec(args[1..], output),
             "relation" => RelationCommand(args[1..], output),
             "rule" => RuleCommand(args[1..], output),
@@ -2336,9 +2340,11 @@ internal static partial class Cli
     }
 
     /// <summary>"stratum enum list|add|update|remove": enumerations entities use as property types.</summary>
-    private static int Types(string[] args, TextWriter output)
+    /// <summary>"stratum type" (item types) and "stratum valueobject" (value objects): both live in stratum.json "types".</summary>
+    private static int Types(string[] args, TextWriter output, bool valueObjects = false)
     {
-        const string usage = "Uso: stratum type list | add <Nombre> --props \"Campo:tipo, ...\" | update <Nombre> --props \"...\" | remove <Nombre>  [--path <servicio>] [--dry-run]";
+        var command = valueObjects ? "valueobject" : "type";
+        var usage = $"Uso: stratum {command} list | add <Nombre> --props \"Campo:tipo, ...\" | update <Nombre> --props \"...\" | remove <Nombre>  [--path <servicio>] [--dry-run]";
         if (args.Length == 0 || args[0] is not ("list" or "add" or "update" or "remove"))
         {
             throw new StratumException(usage);
@@ -2373,15 +2379,18 @@ internal static partial class Cli
         }
 
         var current = ServicePlanner.Load(path);
+        var mine = (current.Types ?? []).Where(t => t.IsValueObject == valueObjects).ToList();
         if (action == "list")
         {
-            if (current.Types is not { Count: > 0 })
+            if (mine.Count == 0)
             {
-                output.WriteLine($"{current.Service.Name} no tiene tipos de elemento. Crea uno: stratum type add OrderItem --props \"ProductId:guid, Quantity:int\"");
+                output.WriteLine(valueObjects
+                    ? $"{current.Service.Name} no tiene value objects. Crea uno: stratum valueobject add Money --props \"Currency:string, Value:decimal\""
+                    : $"{current.Service.Name} no tiene tipos de elemento. Crea uno: stratum type add OrderItem --props \"ProductId:guid, Quantity:int\"");
                 return 0;
             }
 
-            foreach (var t in current.Types)
+            foreach (var t in mine)
             {
                 var usages = ModelRules.TypeUsages(current, t.Name);
                 output.WriteLine($"{t.Name}: {PropertyTypes.Spec(t.Properties)}{(usages.Count == 0 ? "  (sin usar)" : $"  ← {string.Join(", ", usages)}")}");
@@ -2395,6 +2404,15 @@ internal static partial class Cli
             throw new StratumException($"Falta el nombre del tipo. {usage}");
         }
 
+        var what = valueObjects ? "value object" : "tipo";
+        var other = (current.Types ?? []).FirstOrDefault(t => t.IsValueObject != valueObjects && t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (other is not null)
+        {
+            throw new StratumException(other.IsValueObject
+                ? $"{other.Name} es un value object: usa stratum valueobject {action} {other.Name}."
+                : $"{other.Name} es un tipo de elemento: usa stratum type {action} {other.Name}{(action == "add" ? " (o elige otro nombre)" : string.Empty)}.");
+        }
+
         ServiceDefinition updated;
         if (action == "remove")
         {
@@ -2402,19 +2420,20 @@ internal static partial class Cli
         }
         else
         {
-            var exists = current.TypeNames.Contains(name, StringComparer.OrdinalIgnoreCase);
+            var exists = mine.Any(t => t.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
             if (action == "add" && exists)
             {
-                throw new StratumException($"El tipo '{name}' ya existe: cámbialo con stratum type update {name} --props \"...\".");
+                throw new StratumException($"El {what} '{name}' ya existe: cámbialo con stratum {command} update {name} --props \"...\".");
             }
 
             if (action == "update" && !exists)
             {
-                throw new StratumException($"No existe el tipo '{name}'. Créalo con stratum type add {name} --props \"...\".");
+                throw new StratumException($"No existe el {what} '{name}'. Créalo con stratum {command} add {name} --props \"...\".");
             }
 
             updated = ServicePlanner.SetType(current, name,
-                ServicePlanner.ParseTypeProperties(current, props ?? throw new StratumException($"Falta --props (la lista completa: las que no estén se eliminan). {usage}")));
+                ServicePlanner.ParseTypeProperties(current, props ?? throw new StratumException($"Falta --props (la lista completa: las que no estén se eliminan). {usage}")),
+                valueObject: valueObjects);
         }
 
         var plan = ServicePlanner.Plan(path, current, updated, new GenerationOptions { Team = TeamTemplates.Find(path) });
@@ -2425,8 +2444,12 @@ internal static partial class Cli
             plan.Apply();
             if (action == "add")
             {
+                var added = ServiceName.Normalize(name);
                 output.WriteLine();
-                output.WriteLine($"Úsalo como lista en una entidad: stratum entity update <Entidad> --props \"..., Items:{ServiceName.Normalize(name)}[]\"");
+                output.WriteLine(valueObjects
+                    ? $"Úsalo en una entidad: stratum relation compose <Entidad>.<Propiedad> {added} [--optional | --list], o en --props: \"Price:{added}\" (\"{added}?\" opcional, \"{added}[]\" lista).\n" +
+                      $"Su comportamiento y sus reglas propias van en ValueObjects/{added}.cs, que es tuyo."
+                    : $"Úsalo como lista en una entidad: stratum entity update <Entidad> --props \"..., Items:{added}[]\"");
             }
             else if (used.Count > 0 && updated.Persistence is not null)
             {

@@ -397,6 +397,26 @@ public sealed partial class Product
         -and ((Get-DotnetOutput $StratumDll relation list --path $full) -join "`n") -like '*Profile.SupplierId*Supplier*1*1*'
     $null = Get-DotnetOutput $StratumDll relation add Shipment.OtherId Supplier --on-delete set-null --path $full   # expected to fail: set-null needs optional
     if ($relOk -and $LASTEXITCODE -ne 0) { Pass 'relations: 1-1 (unique), on delete cascade / set null, ?supplierId= filter, compositions (OwnsOne)' } else { Fail 'relations' }
+    # Value objects (stratum valueobject): partial records valid from their constructor, EF Core complex types (one,
+    # optional, a list as JSON), a single-value one as a column with a conversion. "full" and "clean" are built and tested below.
+    Invoke-Dotnet $StratumDll valueobject add Money --props 'Currency:string, Value:decimal' --path $full
+    Invoke-Dotnet $StratumDll rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path $full
+    Invoke-Dotnet $StratumDll valueobject add EmailAddress --props 'Value:string' --path $full
+    Invoke-Dotnet $StratumDll rule set EmailAddress.Value --format email --path $full
+    Invoke-Dotnet $StratumDll add entity Wallet --path $full --props 'Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[]'
+    Invoke-Dotnet $StratumDll valueobject add Money --props 'Currency:string, Amount:decimal' --path $clean
+    Invoke-Dotnet $StratumDll add entity Offer --path $clean --props 'Title:string, Cost:Money, Extra:Money?'
+    Invoke-Dotnet $StratumDll entity operation add Offer Reprice --params 'Cost:Money' --path $clean
+    $voTypes = Get-Content (Join-Path $rf 'Types.g.cs') -Raw
+    $walletConfig = Get-Content (Join-Path $rf 'Wallets\WalletConfiguration.g.cs') -Raw
+    $voOk = $voTypes -like '*public sealed partial record Money*' -and $voTypes -like '*Money.Currency has an invalid format.*' -and $voTypes -notlike '*record EmailAddressContract*' `
+        -and (Test-Path (Join-Path $rf 'ValueObjects\Money.cs')) -and (Test-Path (Join-Path $clean 'src\Catalog.Domain\ValueObjects\Money.cs')) `
+        -and $walletConfig -like '*ComplexProperty(e => e.Credit*' -and $walletConfig -like '*ComplexCollection(e => e.Prices*' `
+        -and $walletConfig -like '*HasConversion(v => v!.Value, v => new EmailAddress(v))*' `
+        -and (Get-Content (Join-Path $rf 'Wallets\WalletContracts.g.cs') -Raw) -like '*IReadOnlyList<string> Contacts*' `
+        -and (Get-Content (Join-Path $clean 'src\Catalog.Infrastructure\Persistence\Offers\OfferConfiguration.g.cs') -Raw) -like '*ComplexProperty(e => e.Cost*'
+    $null = Get-DotnetOutput $StratumDll valueobject add Bad --props 'Value:string?' --path $full   # expected to fail: a single value is required
+    if ($voOk -and $LASTEXITCODE -ne 0) { Pass 'value objects: partial records valid from their constructor, complex types (one, optional, JSON list), single-value as a column' } else { Fail 'value objects' }
     # Validation rules (stratum rule): length, format, pattern and range, in the API (400), the domain, the column and the tests.
     Invoke-Dotnet $StratumDll rule set Supplier.Name --min-length 2 --max-length 80 --path $full
     Invoke-Dotnet $StratumDll rule set Product.Stock --min 0 --max 10000 --path $full

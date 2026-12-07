@@ -280,6 +280,31 @@ grep -q 'WithOne().HasForeignKey<global::Orders.Api.Features.Profiles.Profile>(e
   && "${MSG[@]}" relation list --path "$WORK/full" | grep -q "Profile.SupplierId → Supplier   1–1" \
   && ! "${MSG[@]}" relation add Shipment.OtherId Supplier --on-delete set-null --path "$WORK/full" >/dev/null 2>&1 \
   && pass "relations: 1–1 (unique), on delete cascade / set null, ?supplierId= filter, compositions (OwnsOne)" || fail "relations"
+# Value objects (stratum valueobject): partial records valid from their constructor, EF Core complex types (one, optional,
+# a list as JSON), a single-value one as a column with a conversion (and in the API, its value); a file of the user's.
+"${MSG[@]}" valueobject add Money --props "Currency:string, Value:decimal" --path "$WORK/full" >/dev/null
+"${MSG[@]}" rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path "$WORK/full" >/dev/null
+"${MSG[@]}" valueobject add EmailAddress --props "Value:string" --path "$WORK/full" >/dev/null
+"${MSG[@]}" rule set EmailAddress.Value --format email --path "$WORK/full" >/dev/null
+"${MSG[@]}" add entity Wallet --path "$WORK/full" --props "Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[]" >/dev/null
+"${MSG[@]}" valueobject add Money --props "Currency:string, Amount:decimal" --path "$WORK/clean" >/dev/null
+"${MSG[@]}" add entity Offer --path "$WORK/clean" --props "Title:string, Cost:Money, Extra:Money?" >/dev/null
+"${MSG[@]}" entity operation add Offer Reprice --params "Cost:Money" --path "$WORK/clean" >/dev/null
+VO_BAD="$("${MSG[@]}" valueobject add Bad --props "Value:string?" --path "$WORK/full" 2>&1 || true)"
+VO_TYPE="$("${MSG[@]}" type update Money --props "A:int" --path "$WORK/full" 2>&1 || true)"
+VO_LIST="$("${MSG[@]}" valueobject list --path "$WORK/full")"
+WALLET="$RF/Wallets"
+grep -q 'public sealed partial record Money' "$RF/Types.g.cs" && grep -q 'global::Stratum.Ddd.DomainException("Money.Currency has an invalid format.")' "$RF/Types.g.cs" \
+  && grep -q 'public Money ToItem() => new(Currency, Value);' "$RF/Types.g.cs" && ! grep -q 'record EmailAddressContract' "$RF/Types.g.cs" \
+  && grep -q 'partial record Money' "$RF/ValueObjects/Money.cs" \
+  && grep -q 'ComplexProperty(e => e.Credit' "$WALLET/WalletConfiguration.g.cs" && grep -q 'ComplexCollection(e => e.Prices' "$WALLET/WalletConfiguration.g.cs" \
+  && grep -q 'HasConversion(v => v!.Value, v => new EmailAddress(v))' "$WALLET/WalletConfiguration.g.cs" \
+  && grep -q 'EmailAddress\] string Contact,' "$WALLET/WalletContracts.g.cs" && grep -q 'IReadOnlyList<string> Contacts' "$WALLET/WalletContracts.g.cs" \
+  && grep -q 'public sealed partial record Money' "$WORK/clean/src/Catalog.Domain/Types.g.cs" && [[ -f "$WORK/clean/src/Catalog.Domain/ValueObjects/Money.cs" ]] \
+  && grep -q 'ComplexProperty(e => e.Cost' "$WORK/clean/src/Catalog.Infrastructure/Persistence/Offers/OfferConfiguration.g.cs" \
+  && [[ "$VO_BAD" == *"un value object de un solo campo"* && "$VO_TYPE" == *"Money es un value object"* && "$VO_LIST" == *"Money: Currency:string, Value:decimal  ← Wallet.Credit, Wallet.Discount, Wallet.Prices"* ]] \
+  && pass "value objects: partial records valid from their constructor, complex types (one, optional, JSON list), single-value as a column" \
+  || { echo "$VO_BAD"; echo "$VO_TYPE"; echo "$VO_LIST"; fail "value objects"; }
 # Validation rules (stratum rule): length, format, pattern and range, in the API (400), the domain, the column and the tests.
 "${MSG[@]}" rule set Supplier.Name --min-length 2 --max-length 80 --path "$WORK/full" >/dev/null
 "${MSG[@]}" rule set Product.Stock --min 0 --max 10000 --path "$WORK/full" >/dev/null

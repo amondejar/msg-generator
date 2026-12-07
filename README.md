@@ -706,6 +706,37 @@ stratum type list
   `Order.AddItem.cs` nace ya con `Items.Add(item);` (y `ReplaceItems` con `Items = [.. items];`); `RemoveItem` trae la
   línea de ejemplo comentada. La regla («no se tocan las líneas de un pedido enviado») la añades tú.
 
+### Value objects (0.67)
+
+Un **value object** es un valor sin identidad: un importe con su moneda, una dirección, un email. Dos son iguales si lo
+son sus campos, es válido desde que se crea y no cambia (se reemplaza por otro).
+
+```bash
+stratum valueobject add Money --props "Currency:string, Value:decimal"
+stratum rule set Money.Currency --pattern "^[A-Z]{3}$" --example EUR
+stratum rule set Money.Value --min 0
+stratum valueobject add Email --props "Value:string"          # de un solo campo: es ese valor
+stratum rule set Email.Value --format email
+stratum entity update Product --props "Name:string, Price:Money, Discount:Money?, Prices:Money[], Contact:Email"
+stratum relation compose Order.Total Money                    # o así, en una entidad que ya existe
+stratum valueobject list
+```
+
+| Dónde | Qué genera |
+| --- | --- |
+| Dominio | `public sealed partial record Money` con constructor `Money(string currency, decimal value)` que comprueba las reglas de sus campos (si no, `DomainException`: 422 en la API). Igualdad por valor (`new Money("EUR", 10) == new Money("EUR", 10)`); sus campos no se pueden cambiar (ni con `with` desde fuera). |
+| Tu archivo | `ValueObjects/Money.cs` (se crea una vez y es tuyo): su comportamiento, con métodos que devuelven otro valor (`Money Add(Money other)`), y sus reglas propias en `partial void Check()`. |
+| Base de datos | *Complex types* de EF Core 10: `Price:Money` en columnas de la tabla de la entidad (`Price_Currency`, `Price_Value`), `Money?` opcional, `Money[]` en una columna JSON. Uno de un solo campo es una columna normal con una conversión (`Contact`); su lista, JSON. |
+| API | Uno de varios campos viaja como objeto (`"price": { "currency": "EUR", "value": 19.95 }`, con su contrato `MoneyContract` y sus reglas: 400); uno de un solo campo, como su valor (`"contact": "ana@example.com"`). |
+| Eventos y documentación | En los eventos de integración, un record anidado (`ProductCreated.Money`) o el valor; en la especificación, su propio apartado. |
+
+Sus campos son tipos básicos y enumerados (sin referencias ni listas). Uno de un solo campo tiene ese campo obligatorio y
+de tipo básico; uno que se usa como opcional (`Money?`) necesita al menos un campo obligatorio (así EF Core distingue
+"sin Money" de "un Money vacío"). Si añades uno obligatorio a una entidad con filas, la migración les deja las columnas
+vacías: dale un valor válido en la migración, porque al leerlas el constructor las comprueba. En el Studio están en
+**Entidades → Value objects** (`◆ Money` en el selector de tipo); en MCP, `set_value_object` y `remove_value_object`.
+
+
 ### Buenas prácticas y agentes de código
 
 Las plantillas siguen las skills oficiales del equipo de .NET ([dotnet/skills](https://github.com/dotnet/skills):
@@ -1579,4 +1610,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 60. ✅ GitHub, lo que ya existe: detectar el repositorio de la carpeta y trabajar con él sin crear nada, los repositorios de la cuenta (usar uno vacío, traer uno a otra carpeta) y crear solo lo que falta.
 61. ✅ Escenarios, fase A: flujos de negocio de punta a punta (`scenarios/*.scenario.json`) ejecutados contra el sistema arrancado, desde la CLI (con informe JUnit), el Studio (editor con esquema y progreso en vivo, «Guardar como escenario» desde las trazas) y el MCP.
 62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
+63. ✅ Value objects: `stratum valueobject` (records iguales por valor y válidos desde su constructor, con un archivo tuyo para su comportamiento), guardados como *complex types* de EF Core 10 (columnas de la entidad, opcionales, listas en JSON) y los de un solo campo como una columna con conversión; en el Studio y en MCP.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -60,6 +60,10 @@ public sealed record ServiceDefinition
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyCollection<string> TypeNames => [.. (Types ?? []).Select(t => t.Name)];
 
+    /// <summary>The value objects among <see cref="Types"/> ("stratum valueobject").</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<ItemTypeDefinition> ValueObjects => [.. (Types ?? []).Where(t => t.IsValueObject)];
+
     /// <summary>
     /// Property renames not yet captured by a migration. Without them EF Core would drop the column and
     /// create a new one (losing data); Stratum turns them into <c>RenameColumn</c>. Null when there are none.

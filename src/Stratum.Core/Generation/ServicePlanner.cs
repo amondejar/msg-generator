@@ -279,19 +279,32 @@ public static class ServicePlanner
 
     /// <summary>Adds an item type, or replaces the properties of an existing one ("stratum type add|update").</summary>
     /// <param name="keepRules">Fields without rules keep the ones they had (--props carries none).</param>
-    public static ServiceDefinition SetType(ServiceDefinition current, string name, IReadOnlyList<PropertyDefinition> properties, bool keepRules = true)
+    /// <param name="valueObject">A value object ("stratum valueobject add|update"); null keeps what it was (a new one: an item type).</param>
+    public static ServiceDefinition SetType(ServiceDefinition current, string name, IReadOnlyList<PropertyDefinition> properties, bool keepRules = true, bool? valueObject = null)
     {
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(properties);
         var normalized = ServiceName.Normalize(name);
         var existing = (current.Types ?? []).FirstOrDefault(t => t.Name.Equals(normalized, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null && valueObject is { } wanted && existing.IsValueObject != wanted)
+        {
+            throw new StratumException(existing.IsValueObject
+                ? $"{existing.Name} es un value object: cámbialo con stratum valueobject update {existing.Name} --props \"...\"."
+                : $"{existing.Name} es un tipo de elemento: cámbialo con stratum type update {existing.Name} --props \"...\" (o elige otro nombre para el value object).");
+        }
+
         if (keepRules && existing is not null)
         {
             properties = [.. properties.Select(p => p.Rules is null && existing.Properties.FirstOrDefault(o => o.Name == p.Name && o.Type == p.Type) is { Rules: { } rules }
                 ? p with { Rules = rules } : p)];
         }
 
-        var type = new ItemTypeDefinition { Name = existing?.Name ?? normalized, Properties = properties };
+        var type = new ItemTypeDefinition
+        {
+            Name = existing?.Name ?? normalized,
+            Properties = properties,
+            ValueObject = (valueObject ?? existing?.IsValueObject) == true ? true : null,
+        };
         var updated = current with
         {
             Types = existing is null ? [.. current.Types ?? [], type] : [.. current.Types!.Select(t => t == existing ? type : t)],

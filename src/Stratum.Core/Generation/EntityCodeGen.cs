@@ -56,32 +56,34 @@ public static partial class EntityCodeGen
 
             // --- shared / vertical slice ---
             ["EntityProperties"] = string.Join("\n\n", props.Select(p =>
-                $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p)}")),
+                $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p, types)}")),
             ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types)).Where(l => l.Length > 0)),
-            ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(p)}{PropertyTypes.ApiCSharp(p)} {p.Name}")),
-            ["ResponseParameters"] = string.Join("\n", props.Select(p => $"    {PropertyTypes.ApiCSharp(p)} {p.Name},")),
-            ["ResponseArguments"] = string.Join("\n", props.Select(p => $"            {PropertyTypes.ToApi(p, $"entity.{p.Name}")},")),
+            ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}")),
+            ["ResponseParameters"] = string.Join("\n", props.Select(p => $"    {PropertyTypes.ApiCSharp(p, types)} {p.Name},")),
+            ["ResponseArguments"] = string.Join("\n", props.Select(p => $"            {PropertyTypes.ToApi(p, $"entity.{p.Name}", types)},")),
             ["SameDataAssertions"] = string.Join("\n", props.Select(p => $"        Assert.Equal(expected.{p.Name}, actual.{p.Name});")),
-            ["CreateAssignments"] = string.Join("\n", props.Select(p => $"            {p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}")},")),
-            ["UpdateAssignments"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}")};")),
-            ["RequestToEntity"] = string.Join("\n", props.Select(p => $"        {p.Name} = {PropertyTypes.FromRequest(p, p.Name)},")),
-            ["RequestApplyTo"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, p.Name)};")),
+            ["CreateAssignments"] = string.Join("\n", props.Select(p => $"            {p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}", types)},")),
+            ["UpdateAssignments"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}", types)};")),
+            ["RequestToEntity"] = string.Join("\n", props.Select(p => $"        {p.Name} = {PropertyTypes.FromRequest(p, p.Name, types)},")),
+            ["RequestApplyTo"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, p.Name, types)};")),
             ["SampleArguments"] = string.Join(",\n", props.Select(p => $"        {p.Name}: {PropertyTypes.Sample(p, types, contract: true)}")),
             ["TestClient"] = features.Auth ? "factory.CreateAuthenticatedClient()" : "factory.CreateClient()",
 
             // --- clean + DDD ---
             ["AggregateProperties"] = string.Join("\n\n", props.Select(p =>
-                $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; private set; }}{PropertyTypes.EntityInitializer(p)}")),
+                $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; private set; }}{PropertyTypes.EntityInitializer(p, types)}")),
             ["FactoryParameters"] = string.Join(", ", props.Select(p => $"{PropertyTypes.ToCSharp(p)} {Camel(p.Name)}")),
             ["FactoryArguments"] = string.Join(", ", props.Select(p => Camel(p.Name))),
-            ["ApplyGuards"] = string.Join("\n\n", props.Where(p => IsString(p) || ValueRules.IsNumber(p) && p.Rules is not null).Select(Guard)
-                .Concat(props.Where(p => p.IsObjectList).Select(p => ItemGuards(p, types)).Where(g => g.Length > 0))),
+            ["ApplyGuards"] = string.Join("\n\n", props.Where(p => p.IsObject && !p.Nullable && PropertyTypes.ValueObjectOf(p, types) is not null)
+                .Select(p => $"        if ({Camel(p.Name)} is null)\n        {{\n            throw new DomainException(\"{p.Name} is required.\");\n        }}")
+                .Concat(props.Where(p => IsString(p) || ValueRules.IsNumber(p) && p.Rules is not null).Select(Guard))
+                .Concat(props.Where(p => p.IsObjectList && PropertyTypes.ValueObjectOf(p, types) is null).Select(p => ItemGuards(p, types)).Where(g => g.Length > 0))),
             ["ApplyAssignments"] = string.Join("\n", props.Select(p => p.IsList
                 ? $"        {p.Name} = [.. {Camel(p.Name)}];"
                 : $"        {p.Name} = {Camel(p.Name)};")),
             ["CommandParameters"] = string.Join(", ", props.Select(p => $"{PropertyTypes.ToCSharp(p)} {p.Name}")),
             ["CommandArguments"] = string.Join(", ", props.Select(p => $"command.{p.Name}")),
-            ["RequestToCommand"] = string.Join(", ", props.Select(p => PropertyTypes.FromRequest(p, $"request.{p.Name}"))),
+            ["RequestToCommand"] = string.Join(", ", props.Select(p => PropertyTypes.FromRequest(p, $"request.{p.Name}", types))),
             ["EntityArguments"] = string.Join(", ", props.Select(p => $"entity.{p.Name}")),
             ["DomainSampleArguments"] = string.Join(", ", props.Select(p => PropertyTypes.Sample(p, types))),
             ["DomainInvalidArguments"] = InvalidArguments(props, types),
@@ -226,11 +228,11 @@ public static partial class EntityCodeGen
                 (o.Parameters.Count > 0 ? $"        {o.Name}{entity.Name}Request request,\n" : string.Empty) +
                 $"        ICommandHandler<{o.Name}{entity.Name}, bool> handler,\n        CancellationToken cancellationToken)\n    {{\n" +
                 (o.Parameters.Count > 0 ? "        ArgumentNullException.ThrowIfNull(request);\n" : string.Empty) +
-                $"        var done = await handler.HandleAsync(new {o.Name}{entity.Name}(id{string.Concat(o.Parameters.Select(p => $", {PropertyTypes.FromRequest(p, $"request.{p.Name}")}"))}), cancellationToken);\n" +
+                $"        var done = await handler.HandleAsync(new {o.Name}{entity.Name}(id{string.Concat(o.Parameters.Select(p => $", {PropertyTypes.FromRequest(p, $"request.{p.Name}", definition.Types)}"))}), cancellationToken);\n" +
                 "        return done ? TypedResults.NoContent() : TypedResults.NotFound();\n    }")),
             ["OperationRequests"] = string.Join("\n\n", operations.Where(o => o.Parameters.Count > 0).Select(o =>
                 $"/// <summary>Body of POST /api/v1/{Kebab(entity.Plural)}/{{id}}/{Kebab(o.Name)}.</summary>\n" +
-                $"public sealed record {o.Name}{entity.Name}Request(\n{string.Join(",\n", o.Parameters.Select(p => $"    {ValidationAttributes(p)}{PropertyTypes.ApiCSharp(p)} {p.Name}"))});")),
+                $"public sealed record {o.Name}{entity.Name}Request(\n{string.Join(",\n", o.Parameters.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, definition.Types))}{PropertyTypes.ApiCSharp(p, definition.Types)} {p.Name}"))});")),
             ["OperationTools"] = string.Concat(operations.Select(o =>
                 $"\n\n    [McpServerTool(Name = \"{WordBoundary().Replace(o.Name, "_$1").ToLowerInvariant()}_{WordBoundary().Replace(entity.Name, "_$1").ToLowerInvariant()}\", Title = \"{o.Name} a {entity.Name}\", OpenWorld = false)]\n" +
                 $"    [Description(\"{entity.Name}.{o.Name}: business operation of the aggregate (raises {o.Event}).\")]\n" +
@@ -521,6 +523,11 @@ public static partial class EntityCodeGen
             return p.IsList ? (id is null ? "[]" : $"[{id}]") : id ?? "null";
         }
 
+        if (PropertyTypes.SingleValueOf(p, definition.Types) is not null)
+        {
+            return HttpValue(PropertyTypes.Flat(p, definition.Types), definition, created, indent);
+        }
+
         if (p.Type == PropertyTypes.ObjectType)
         {
             var item = (definition.Types ?? []).FirstOrDefault(t => t.Name == p.Of);
@@ -562,11 +569,14 @@ public static partial class EntityCodeGen
 
     private static string CamelJson(string name) => char.ToLowerInvariant(name[0]) + name[1..];
 
-    /// <summary>Declarations of the item types (stratum.json "types"): plain classes EF Core stores in their own table.</summary>
+    /// <summary>
+    /// Declarations of the item types (stratum.json "types"): plain classes EF Core stores in their own table; and of the
+    /// value objects: partial records, valid from their constructor.
+    /// </summary>
     public static string TypeDeclarations(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return string.Join("\n\n", (definition.Types ?? []).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t =>
+        return string.Join("\n\n", (definition.Types ?? []).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => t.IsValueObject ? ValueObjectDeclaration(t) :
             $"/// <summary>Item of a list (stratum.json \"types\"). Stored in the table of the list, one row per item.</summary>\n" +
             $"public sealed class {t.Name}\n{{\n" +
             string.Join("\n\n", t.Properties.Select(p =>
@@ -575,18 +585,43 @@ public static partial class EntityCodeGen
     }
 
     /// <summary>
+    /// A value object: a partial record with a constructor that checks the rules of its fields (DomainException → 422)
+    /// and then yours (Check, in the file of yours next to it). Its fields can't change: with private init setters,
+    /// a "with" from outside doesn't compile, and EF Core sets them through the constructor.
+    /// </summary>
+    private static string ValueObjectDeclaration(ItemTypeDefinition type)
+    {
+        var fields = type.Properties;
+        var checks = fields.SelectMany(p => RuleChecks(p, p.Name, $"{type.Name}.{p.Name}", "        "))
+            .Select(c => c.Replace("throw new DomainException(", "throw new global::Stratum.Ddd.DomainException(", StringComparison.Ordinal)).ToList();
+        return $"/// <summary>\n/// {type.Name}: a value object (stratum.json). Equal by value and valid from its constructor (a DomainException otherwise,\n" +
+               $"/// 422 in the API). Its behavior and its own checks go in ValueObjects/{type.Name}.cs, which is yours.\n/// </summary>\n" +
+               $"public sealed partial record {type.Name}\n{{\n" +
+               $"    public {type.Name}({string.Join(", ", fields.Select(p => $"{PropertyTypes.ToCSharp(p)} {Camel(p.Name)}"))})\n    {{\n" +
+               string.Join("\n", fields.Select(p => $"        {p.Name} = {Camel(p.Name)};")) + "\n        Validate();\n    }\n\n" +
+               string.Join("\n\n", fields.Select(p => $"    public {PropertyTypes.ToCSharp(p)} {p.Name} {{ get; private init; }}")) + "\n\n" +
+               $"    private void Validate()\n    {{\n{string.Concat(checks.Select(c => c + "\n\n"))}        Check();\n    }}\n\n" +
+               $"    /// <summary>Your own checks, in ValueObjects/{type.Name}.cs: throw a DomainException when the value isn't valid.</summary>\n" +
+               "    partial void Check();\n}";
+    }
+
+    /// <summary>
     /// API contracts of the item types (OrderItemContract): what requests and responses carry, validated with the same
-    /// rules as the entity's own fields, so the stored type is never exposed.
+    /// rules as the entity's own fields, so the stored type is never exposed. A value object of several fields has one
+    /// too (MoneyContract); a single-value one travels as its value.
     /// </summary>
     public static string TypeContracts(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return string.Join("\n\n", (definition.Types ?? []).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t =>
+        return string.Join("\n\n", (definition.Types ?? []).Where(t => !t.IsSingleValue).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t =>
         {
             var name = PropertyTypes.ContractName(t.Name);
+            var toItem = t.IsValueObject
+                ? $"    public {t.Name} ToItem() => new({string.Join(", ", t.Properties.Select(p => p.Name))});\n\n"
+                : $"    public {t.Name} ToItem() => new()\n    {{\n{string.Join("\n", t.Properties.Select(p => $"        {p.Name} = {p.Name},"))}\n    }};\n\n";
             return $"/// <summary>A {t.Name} in requests and responses.</summary>\n" +
                 $"public sealed record {name}(\n{string.Join(",\n", t.Properties.Select(p => $"    {ValidationAttributes(p)}{PropertyTypes.ToCSharp(p)} {p.Name}"))})\n{{\n" +
-                $"    public {t.Name} ToItem() => new()\n    {{\n{string.Join("\n", t.Properties.Select(p => $"        {p.Name} = {p.Name},"))}\n    }};\n\n" +
+                toItem +
                 $"    public static {name} From({t.Name} item)\n    {{\n        ArgumentNullException.ThrowIfNull(item);\n" +
                 $"        return new({string.Join(", ", t.Properties.Select(p => $"item.{p.Name}"))});\n    }}\n}}";
         }));
@@ -760,6 +795,11 @@ public static partial class EntityCodeGen
 
     private static string Configuration(PropertyDefinition p, EntityDefinition entity, IReadOnlyList<ItemTypeDefinition> types)
     {
+        if (PropertyTypes.ValueObjectOf(p, types) is { } valueObject)
+        {
+            return ValueObjectConfiguration(p, valueObject);
+        }
+
         if (p.IsObjectList)
         {
             var item = types.FirstOrDefault(t => t.Name == p.Of);
@@ -796,6 +836,35 @@ public static partial class EntityCodeGen
         }
 
         return Configuration(p, "builder", "e", "        ");
+    }
+
+    /// <summary>
+    /// A value object in EF Core: a complex type (its columns in the entity's table, Price_Currency…; a list, a JSON
+    /// column), or a single-value one as a column with a conversion. Its fields are mapped one by one: they only have
+    /// private init setters.
+    /// </summary>
+    private static string ValueObjectConfiguration(PropertyDefinition p, ItemTypeDefinition valueObject)
+    {
+        if (valueObject.IsSingleValue && !p.IsList)
+        {
+            var field = valueObject.Properties[0];
+            var facet = field.Type switch
+            {
+                "string" => $".HasMaxLength({ValueRules.MaxLength(field)})",
+                "decimal" => ".HasPrecision(18, 2)",
+                _ => string.Empty,
+            };
+            return $"        builder.Property(e => e.{p.Name}).HasConversion(v => v!.{field.Name}, v => new {valueObject.Name}(v)){facet}{(p.Nullable ? ";" : ".IsRequired();")}";
+        }
+
+        // In a JSON column only the enumerations need saying (as text); the column facets don't apply.
+        var lines = valueObject.Properties.Select(f =>
+            !p.IsList && Configuration(f, "value", "v", "            ") is { Length: > 0 } configured ? configured
+            : f.Type == PropertyTypes.EnumType ? $"            value.Property(v => v.{f.Name}).HasConversion<string>();"
+            : $"            value.Property(v => v.{f.Name});");
+        return p.IsList
+            ? $"        builder.ComplexCollection(e => e.{p.Name}, value =>\n        {{\n            value.ToJson();\n{string.Join("\n", lines)}\n        }});"
+            : $"        builder.ComplexProperty(e => e.{p.Name}, value =>\n        {{\n{string.Join("\n", lines)}\n        }});";
     }
 
     private static string Configuration(PropertyDefinition p, string builder, string lambda, string indent) => p.Type.ToLowerInvariant() switch

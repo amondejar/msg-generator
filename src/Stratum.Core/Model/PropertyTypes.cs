@@ -34,6 +34,29 @@ public static partial class PropertyTypes
     /// <summary>Type of an "object" list ("Items:OrderItem[]"); the item type is in <see cref="PropertyDefinition.Of"/>.</summary>
     public const string ObjectType = "object";
 
+    /// <summary>The value object a property holds ("Price:Money"), or null when it is anything else.</summary>
+    public static ItemTypeDefinition? ValueObjectOf(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        return property.Type == ObjectType ? types?.FirstOrDefault(t => t.Name == property.Of && t.IsValueObject) : null;
+    }
+
+    /// <summary>The only field of a single-value value object (Email → Value), or null.</summary>
+    public static PropertyDefinition? SingleValueOf(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types) =>
+        ValueObjectOf(property, types) is { IsSingleValue: true } valueObject ? valueObject.Properties[0] : null;
+
+    /// <summary>
+    /// The property as the API, the events and the documentation see it: a single-value value object is just its
+    /// value (Email:Email → a string with Email's rules); anything else, as it is.
+    /// </summary>
+    public static PropertyDefinition Flat(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        return SingleValueOf(property, types) is { } single
+            ? single with { Name = property.Name, Nullable = property.Nullable, List = property.List }
+            : property;
+    }
+
     /// <summary>
     /// How the property travels in integration events: enumerations as text, so subscribers don't depend on the
     /// publisher's enum (a new value doesn't break them); the items of an object list with their fields, so the
@@ -43,6 +66,11 @@ public static partial class PropertyTypes
     public static PropertyDefinition OnTheWire(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types = null)
     {
         ArgumentNullException.ThrowIfNull(property);
+        if (SingleValueOf(property, types) is not null)
+        {
+            return OnTheWire(Flat(property, types));
+        }
+
         if (property.Type == EnumType)
         {
             return property with { Type = "string", Enum = null };
@@ -52,7 +80,7 @@ public static partial class PropertyTypes
         {
             var item = types?.FirstOrDefault(t => t.Name == property.Of)
                 ?? throw new StratumException($"Falta el tipo {property.Of} de la propiedad {property.Name}.");
-            return property with { Fields = [.. item.Properties.Select(p => OnTheWire(p))] };
+            return property with { Of = WireRecord(property), Fields = [.. item.Properties.Select(p => OnTheWire(p))] };
         }
 
         return property;
@@ -67,13 +95,21 @@ public static partial class PropertyTypes
     {
         ArgumentNullException.ThrowIfNull(property);
         var value = $"{owner}.{property.Name}";
+        if (SingleValueOf(property, types) is { } single)
+        {
+            return property.IsList ? $"[.. {value}.Select(v => v.{single.Name})]"
+                : property.Nullable ? $"{value}?.{single.Name}"
+                : $"{value}.{single.Name}";
+        }
+
         if (property.Type == ObjectType)
         {
             var item = types!.First(t => t.Name == property.Of);
+            var record = WireRecord(property);
             string Args(string owner) => string.Join(", ", item.Properties.Select(f => WireValue(f, owner)));
-            return property.IsList ? $"[.. {value}.Select(i => new {eventType}.{property.Of}({Args("i")}))]"
-                : property.Nullable ? $"{value} is null ? null : new {eventType}.{property.Of}({Args(value)})"
-                : $"new {eventType}.{property.Of}({Args(value)})";
+            return property.IsList ? $"[.. {value}.Select(i => new {eventType}.{record}({Args("i")}))]"
+                : property.Nullable ? $"{value} is null ? null : new {eventType}.{record}({Args(value)})"
+                : $"new {eventType}.{record}({Args(value)})";
         }
 
         if (property.Type != EnumType)
@@ -84,6 +120,14 @@ public static partial class PropertyTypes
         return property.IsList ? $"[.. {value}.Select(v => v.ToString())]"
             : property.Nullable ? $"{value}?.ToString()" : $"{value}.ToString()";
     }
+
+    /// <summary>
+    /// The record nested in an event for an item type or a value object: its name (OrderCreated.OrderItem), or with
+    /// "Value" when the property is called like it (Rank:Rank → OrderCreated.RankValue: a member and a nested type
+    /// can't share a name).
+    /// </summary>
+    private static string WireRecord(PropertyDefinition property) =>
+        property.Name == property.Of ? property.Of + "Value" : property.Of!;
 
     /// <summary>Type of the item (or of the value, when it isn't a list).</summary>
     public static string ItemCSharp(PropertyDefinition property)
@@ -119,12 +163,13 @@ public static partial class PropertyTypes
     }
 
     /// <summary>Initializer of the entity property (" = string.Empty;", " = [];" or nothing).</summary>
-    public static string EntityInitializer(PropertyDefinition property)
+    /// <param name="types">Item types and value objects of the service: a value object has no empty value (" = null!;").</param>
+    public static string EntityInitializer(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types = null)
     {
         ArgumentNullException.ThrowIfNull(property);
         return property.IsList ? " = [];"
             : property.Type == "string" && !property.Nullable ? " = string.Empty;"
-            : property.IsObject && !property.Nullable ? " = new();"
+            : property.IsObject && !property.Nullable ? ValueObjectOf(property, types) is null ? " = new();" : " = null!;"
             : string.Empty;
     }
 
@@ -147,6 +192,27 @@ public static partial class PropertyTypes
     public static string Sample(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types = null, bool contract = false, bool changed = false)
     {
         ArgumentNullException.ThrowIfNull(property);
+        if (ValueObjectOf(property, types) is { } valueObject)
+        {
+            if (changed && property.Nullable && !property.IsList)
+            {
+                return "null";
+            }
+
+            // Domain: its constructor (new Money("sample", 1.5m)); API: its contract, or just the value of a single-value one.
+            string One()
+            {
+                var fields = valueObject.Properties.Select(f => Sample(f, changed: changed)).ToList();
+                return valueObject.IsSingleValue
+                    ? contract ? fields[0] : $"new {valueObject.Name}({fields[0]})"
+                    : contract
+                        ? $"new {ContractName(valueObject.Name)}({string.Join(", ", valueObject.Properties.Select((f, i) => $"{f.Name}: {fields[i]}"))})"
+                        : $"new {valueObject.Name}({string.Join(", ", fields)})";
+            }
+
+            return property.IsList ? $"[{One()}]" : One();
+        }
+
         if (property.IsObjectList)
         {
             var item = types?.FirstOrDefault(t => t.Name == property.Of);
@@ -257,18 +323,31 @@ public static partial class PropertyTypes
     public static string ContractName(string itemType) => itemType + "Contract";
 
     /// <summary>C# type of the property in the API contracts (requests and responses): object lists use the item's contract.</summary>
-    public static string ApiCSharp(PropertyDefinition property)
+    /// <param name="types">Item types and value objects: a single-value value object travels as its value.</param>
+    public static string ApiCSharp(PropertyDefinition property, IReadOnlyList<ItemTypeDefinition>? types = null)
     {
         ArgumentNullException.ThrowIfNull(property);
+        if (SingleValueOf(property, types) is not null)
+        {
+            return ToCSharp(Flat(property, types));
+        }
+
         return property.IsObjectList ? $"IReadOnlyList<{ContractName(property.Of!)}>"
             : property.Type == ObjectType ? ContractName(property.Of!) + (property.Nullable ? "?" : string.Empty)
             : ToCSharp(property);
     }
 
     /// <summary>The value of a response field: object lists mapped to their contract.</summary>
-    public static string ToApi(PropertyDefinition property, string value)
+    public static string ToApi(PropertyDefinition property, string value, IReadOnlyList<ItemTypeDefinition>? types = null)
     {
         ArgumentNullException.ThrowIfNull(property);
+        if (SingleValueOf(property, types) is { } single)
+        {
+            return property.IsList ? $"[.. {value}.Select(v => v.{single.Name})]"
+                : property.Nullable ? $"{value}?.{single.Name}"
+                : $"{value}.{single.Name}";
+        }
+
         return property.IsObjectList ? $"[.. {value}.Select({ContractName(property.Of!)}.From)]"
             : property.IsObject ? property.Nullable ? $"{value} is {{ }} {Camel(property.Name)}Item ? {ContractName(property.Of!)}.From({Camel(property.Name)}Item) : null" : $"{ContractName(property.Of!)}.From({value})"
             : value;
@@ -278,9 +357,18 @@ public static partial class PropertyTypes
     /// The value of a request field for the domain: an omitted list (JSON without the field) is an empty list, and the
     /// items of object lists go from their contract to the item type.
     /// </summary>
-    public static string FromRequest(PropertyDefinition property, string value)
+    public static string FromRequest(PropertyDefinition property, string value, IReadOnlyList<ItemTypeDefinition>? types = null)
     {
         ArgumentNullException.ThrowIfNull(property);
+        if (SingleValueOf(property, types) is not null)
+        {
+            // The value object's constructor checks it (a DomainException: 422).
+            var raw = Camel(property.Name) + "Value";
+            return property.IsList ? $"[.. {value}?.Select(v => new {property.Of}(v)) ?? []]"
+                : property.Nullable ? $"{value} is {{ }} {raw} ? new {property.Of}({raw}) : null"
+                : $"new {property.Of}({value})";
+        }
+
         return property.IsObjectList ? $"[.. {value}?.Select(i => i.ToItem()) ?? []]"
             : property.IsList ? $"[.. {value} ?? []]"
             : property.Type == ObjectType ? $"{value}{(property.Nullable ? "?" : string.Empty)}.ToItem()"

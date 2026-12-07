@@ -226,6 +226,12 @@ public static partial class ModelRules
         }
     }
 
+    /// <summary>Members of a value object's record: its fields can't be called like them.</summary>
+    private static readonly HashSet<string> ValueObjectMembers = new(StringComparer.Ordinal)
+    {
+        "Validate", "Check", "EqualityContract", "Deconstruct", "Equals", "GetHashCode", "ToString", "PrintMembers", "ToItem",
+    };
+
     private static void ValidateTypes(ServiceDefinition definition, HashSet<string> entityNames)
     {
         var types = definition.Types ?? [];
@@ -260,10 +266,21 @@ public static partial class ModelRules
                     throw new StratumException($"{type.Name}.{p.Name}: un tipo de elemento no puede apuntar a otra entidad. Guarda el id como guid ({p.Name}:guid).");
                 }
 
-                if (p.Name is "Id")
+                if (p.Name is "Id" && !type.IsValueObject)
                 {
                     throw new StratumException($"{type.Name}: 'Id' lo usa Stratum para la fila de cada elemento. Usa otro nombre (p. ej. ProductId).");
                 }
+
+                if (type.IsValueObject && (p.Name == type.Name || ValueObjectMembers.Contains(p.Name)))
+                {
+                    throw new StratumException($"{type.Name}.{p.Name}: ese nombre no vale para un campo de un value object (lo usa el propio record o sus comprobaciones). Usa otro.");
+                }
+            }
+
+            if (type.IsSingleValue && type.Properties[0] is { } single && (single.Nullable || single.Type == PropertyTypes.EnumType))
+            {
+                throw new StratumException($"{type.Name}: un value object de un solo campo es ese valor, así que su campo es obligatorio y de un tipo básico " +
+                                           $"(p. ej. \"Value:string\"). Para un enumerado usa el enumerado directamente.");
             }
         }
 
@@ -278,7 +295,7 @@ public static partial class ModelRules
                 }
 
                 var owner = $"{entity.Name}Id";
-                if (types.First(t => t.Name == p.Of).Properties.Any(x => x.Name == owner))
+                if (types.First(t => t.Name == p.Of) is { IsValueObject: false } listed && listed.Properties.Any(x => x.Name == owner))
                 {
                     throw new StratumException($"{p.Of}.{owner}: ese nombre lo usa Stratum para enlazar cada elemento con su {entity.Name}.");
                 }
@@ -289,6 +306,12 @@ public static partial class ModelRules
                 if (p.Of is null || !known.Contains(p.Of))
                 {
                     throw new StratumException($"{entity.Name}.{p.Name} usa el tipo '{p.Of}', que no existe en este servicio.");
+                }
+
+                // EF Core tells an empty optional value object from a missing one by a required field.
+                if (p.Nullable && types.First(t => t.Name == p.Of) is { IsValueObject: true, IsSingleValue: false } valueObject && valueObject.Properties.All(f => f.Nullable))
+                {
+                    throw new StratumException($"{entity.Name}.{p.Name} es un {p.Of} opcional, y para eso {p.Of} necesita al menos un campo obligatorio (si todos son opcionales, no se distingue \"sin {p.Of}\" de \"un {p.Of} vacío\").");
                 }
             }
 
