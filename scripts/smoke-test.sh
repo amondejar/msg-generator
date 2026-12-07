@@ -9,7 +9,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$(mktemp -d)"
 PKGS="$WORK/packages"
 PID=""
-cleanup() { [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true; rm -rf "$WORK"; }
+FAKE_PID=""
+cleanup() { [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true; [[ -n "$FAKE_PID" ]] && kill "$FAKE_PID" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 pass() { echo "  ✔ $1"; }
@@ -1126,7 +1127,82 @@ grep -q 'Notifications_Api' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 
 
 echo "▶ stratum studio"
 STUDIO_PORT=5988
-STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=es "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio.log" 2>&1 &
+# A fake of Claude's API (streaming and tools, scripted by the message) for the assistant's checks.
+FAKE_PORT=5995
+cat > "$WORK/fake-claude.py" <<'PY'
+"""A fake of Claude's Messages API (streaming + tools) for Stratum's tests. Scripted by the user's last text."""
+import json, sys, re
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+LOG = sys.argv[2] if len(sys.argv) > 2 else None
+
+def sse(events):
+    out = []
+    for e in events:
+        out.append(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n")
+    return "".join(out).encode()
+
+def text_blocks(index, text):
+    ev = [{"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}}]
+    for i in range(0, len(text), 12):
+        ev.append({"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": text[i:i+12]}})
+    ev.append({"type": "content_block_stop", "index": index})
+    return ev
+
+def tool_block(index, name, args, n):
+    raw = json.dumps(args)
+    ev = [{"type": "content_block_start", "index": index, "content_block": {"type": "tool_use", "id": f"toolu_{n}_{name}", "name": name, "input": {}}},
+          {"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": ""}}]
+    for i in range(0, len(raw), 7):
+        ev.append({"type": "content_block_delta", "index": index, "delta": {"type": "input_json_delta", "partial_json": raw[i:i+7]}})
+    ev.append({"type": "content_block_stop", "index": index})
+    return ev
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if LOG:
+            with open(LOG, "a") as f: f.write(json.dumps({"headers": dict(self.headers), "body": body}) + "\n")
+        if self.headers.get("x-api-key") != "test-key":
+            self.send_response(401); self.send_header("Content-Type", "application/json"); self.end_headers()
+            self.wfile.write(json.dumps({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}).encode()); return
+        last = body["messages"][-1]
+        blocks = last["content"]
+        events = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [], "stop_reason": None, "usage": {"input_tokens": 120, "output_tokens": 1, "cache_read_input_tokens": 0}}}]
+        stop = "end_turn"
+        n = len(body["messages"])
+        if any(b.get("type") == "tool_result" for b in blocks):
+            results = [b for b in blocks if b.get("type") == "tool_result"]
+            first = results[0]["content"] if isinstance(results[0]["content"], str) else json.dumps(results[0]["content"])
+            summary = first.strip().splitlines()[0][:80] if first.strip() else "(vacío)"
+            events += text_blocks(0, f"Hecho. **Resultado**: `{summary}`")
+        else:
+            text = blocks[-1]["text"]
+            ask = text.split("</contexto>")[-1].split("</context>")[-1].strip().lower()
+            if "servicios" in ask:
+                events += text_blocks(0, "Miro los servicios del sistema.")
+                events += tool_block(1, "list_services", {}, n); stop = "tool_use"
+            elif "entidad" in ask:
+                m = re.search(r"servicio (\w+)", ask)
+                events += text_blocks(0, "Preparo el plan.")
+                events += tool_block(1, "add_entity", {"service": m.group(1) if m else "orders", "name": "Invoice", "properties": "Number:string, Total:decimal"}, n); stop = "tool_use"
+            elif "archivo" in ask:
+                events += tool_block(0, "read_file", {"path": re.search(r"archivo (\S+)", ask).group(1)}, n); stop = "tool_use"
+            elif "contexto" in ask:
+                events += text_blocks(0, "Contexto recibido: " + ("SI" if "<contexto>" in text else "NO") + (" con archivo" if "```" in text else ""))
+            else:
+                events += text_blocks(0, "Hola, soy un **Claude simulado**.\n\n- uno\n- dos\n\n```csharp\nvar x = 1;\n```")
+        events += [{"type": "message_delta", "delta": {"stop_reason": stop, "stop_sequence": None}, "usage": {"output_tokens": 42}}, {"type": "message_stop"}]
+        self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+        self.wfile.write(sse(events))
+
+ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
+PY
+python3 "$WORK/fake-claude.py" $FAKE_PORT "$WORK/fake-claude.log" >/dev/null 2>&1 &
+FAKE_PID=$!
+env -u ANTHROPIC_API_KEY ANTHROPIC_BASE_URL="http://127.0.0.1:$FAKE_PORT" \
+  STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=es "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$STUDIO_PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
 HOME_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/")"
@@ -1255,6 +1331,33 @@ if [[ $ONLINE == 1 ]]; then
 else
   echo "  – blazor.web.js check skipped (source-built SDKs don't ship Blazor's JavaScript)"
 fi
+# The assistant (side panel, Claude): settings, a turn with a tool, a plan that only the person applies.
+AS="http://127.0.0.1:$STUDIO_PORT/_studio/assistant"
+as_chat() { curl -s -N --max-time 60 -X POST "$AS/chat" -H 'Content-Type: application/json' -d "{\"conversation\":\"smoke\",\"message\":\"$1\"}"; }
+AS_STATUS="$(curl -s "$AS/status")"
+AS_NOKEY="$(as_chat "hola")"
+curl -s -o /dev/null -X POST "$AS/settings" -H 'Content-Type: application/json' -d '{"apiKey":"test-key","model":"claude-sonnet-5-5"}'
+AS_SAVED="$(curl -s "$AS/status")"
+AS_HELLO="$(as_chat "hola")"
+AS_TOOLS="$(as_chat "¿qué servicios hay?")"
+AS_PLAN="$(as_chat "añade una entidad al servicio orders")"
+AS_PLAN_ID="$(grep -o '"type":"plan","id":"[0-9a-f]*"' <<<"$AS_PLAN" | grep -o '[0-9a-f]\{32\}')"
+grep -q '"Invoice"' "$SYS/orders/stratum.json" && AS_BEFORE=yes || AS_BEFORE=no
+AS_APPLY="$(curl -s -X POST "$AS/apply" -H 'Content-Type: application/json' -d "{\"conversation\":\"smoke\",\"plan\":\"$AS_PLAN_ID\"}")"
+grep -q '"Invoice"' "$SYS/orders/stratum.json" && AS_AFTER=yes || AS_AFTER=no
+AS_AGAIN="$(curl -s -X POST "$AS/apply" -H 'Content-Type: application/json' -d "{\"conversation\":\"smoke\",\"plan\":\"$AS_PLAN_ID\"}")"
+AS_FOREIGN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$AS/chat" -H 'Content-Type: application/json' -H 'Origin: http://evil.example' -d '{"conversation":"x","message":"hola"}')"
+[[ "$AS_STATUS" == *'"configured":false'* && "$AS_NOKEY" == *'"settings":true'* ]] \
+  && [[ "$AS_SAVED" == *'"configured":true'* && "$AS_SAVED" == *'"keySource":"saved"'* ]] && ! grep -q 'test-key' "$WORK/home/assistant.json" \
+  && [[ "$AS_HELLO" == *'Claude si'* && "$AS_HELLO" == *'"type":"usage"'* && "$AS_HELLO" == *'"type":"done"'* ]] \
+  && [[ "$AS_TOOLS" == *'"name":"list_services","title":"Servicios del sistema","status":"done"'* && "$AS_TOOLS" == *'Hecho.'* ]] \
+  && [[ -n "$AS_PLAN_ID" && "$AS_BEFORE" == no && "$AS_APPLY" == *'"ok":true'* && "$AS_AFTER" == yes && "$AS_AGAIN" == *'"ok":false'* ]] \
+  && [[ "$AS_FOREIGN" == 403 ]] \
+  && grep -q '"anthropic-version": "2023-06-01"' "$WORK/fake-claude.log" && ! grep -q '"apply"' <(tail -1 "$WORK/fake-claude.log" | python3 -c 'import json,sys; print(json.dumps([t for t in json.loads(sys.stdin.read())["body"]["tools"] if t["name"]=="add_entity"]))') \
+  && pass "studio assistant: key kept encrypted, streamed answers, tools, plans applied only by the person, other sites refused" \
+  || fail "studio assistant: $AS_STATUS | $AS_NOKEY | $AS_SAVED | ${AS_TOOLS:0:400} | ${AS_PLAN:0:400} | $AS_APPLY | $AS_AGAIN | $AS_FOREIGN"
+"${MSG[@]}" entity remove Invoice --path "$SYS/orders" --delete-own-files >/dev/null
+kill "$FAKE_PID" 2>/dev/null || true; FAKE_PID=""
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
 # The same Studio in English.
 STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=en "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio-en.log" 2>&1 &
@@ -1269,7 +1372,7 @@ EN_DIALOG="$(curl -s "http://127.0.0.1:$STUDIO_PORT/entities?open=orders&dialog=
 # The designers' scripts are valid JavaScript in English too (an apostrophe in a quoted text broke the events designer).
 if command -v node >/dev/null; then
   JS_BAD=""
-  for page in designer "entity-designer?service=orders" traces; do
+  for page in designer "entity-designer?service=orders" traces ""; do   # "": the home page (the assistant's panel)
     curl -s "http://127.0.0.1:$STUDIO_PORT/$page" | python3 -c 'import re,sys; print(re.findall(r"<script>(.*?)</script>", sys.stdin.read(), re.S)[-1])' >"$WORK/page.js"
     node --check "$WORK/page.js" 2>/dev/null || JS_BAD="$JS_BAD $page"
   done

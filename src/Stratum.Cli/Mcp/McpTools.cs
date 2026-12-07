@@ -11,7 +11,7 @@ internal sealed class McpTools(string root, string? packageSource)
 {
     private sealed record Tool(string Name, string Title, string Description, JsonObject Properties, string[] Required, bool ReadOnly, bool Destructive = false);
 
-    private const string PlanNote = "Sin \"apply\": true solo devuelve el plan (no escribe nada). Enséñaselo al usuario y repite con \"apply\": true cuando lo apruebe.";
+    internal const string PlanNote = "Sin \"apply\": true solo devuelve el plan (no escribe nada). Enséñaselo al usuario y repite con \"apply\": true cuando lo apruebe.";
 
     private static readonly Tool[] All =
     [

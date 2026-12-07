@@ -136,6 +136,10 @@
             {
                 <a class="btn" href="services"><Icon Name="plus" Size="16" /> @L("Nuevo servicio", "New service")</a>
             }
+            @* The assistant (Claude): a side panel, plain JS (App.razor, stratumAssistant). *@
+            <button type="button" class="btn assistant-toggle" onclick="stratumAssistant.toggle()" title="@L("Asistente de IA (Claude)", "AI assistant (Claude)")">
+                <Icon Name="assistant" Size="16" /> @L("Asistente", "Assistant")
+            </button>
         </header>
 
         <div class="page">
@@ -150,6 +154,9 @@
             <div style="display: contents" @key="I18n.Current">@Body</div>
         </div>
     </div>
+
+    <aside class="assistant" id="stratum-assistant" aria-label="@L("Asistente", "Assistant")"
+           data-service="@(State.Current is { IsNew: false } open ? open.Directory : null)" data-service-name="@(State.Current is { IsNew: false } named ? named.Name : null)"></aside>
 </div>
 
 @code {

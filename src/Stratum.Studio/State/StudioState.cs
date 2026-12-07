@@ -20,6 +20,9 @@ public sealed class StudioOptions
 
     /// <summary>The port it listens on (an update opens it again on the same one).</summary>
     public int Port { get; init; } = 5150;
+
+    /// <summary>Stratum's tools for the assistant (the MCP's: the CLI gives them; without them, only the Studio's).</summary>
+    public Assistant.IStratumTools? Tools { get; init; }
 }
 
 /// <summary>Whether there's a newer Stratum on nuget.org: asked once per Studio (and at most every hour), or now.</summary>

@@ -1147,6 +1147,8 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $studioPort = 5988
     $env:STRATUM_STUDIO_LANGUAGE = 'es'   # the checks below look for Spanish texts
     $env:STRATUM_HOME = Join-Path $work 'home'   # the designers' views, not in the user's ~/.stratum
+    $savedAnthropicKey = $env:ANTHROPIC_API_KEY   # the assistant's checks start without a key
+    $env:ANTHROPIC_API_KEY = $null
     $studio = Start-Process dotnet -ArgumentList $StratumDll, 'studio', '--path', $sys, '--port', $studioPort, '--no-browser' -PassThru -NoNewWindow `
         -RedirectStandardOutput (Join-Path $Work 'studio.out.log') -RedirectStandardError (Join-Path $Work 'studio.err.log')
     $studioBase = "http://127.0.0.1:$studioPort"
@@ -1205,6 +1207,26 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         Pass 'studio IntelliSense on a service: errors while typing, members after the dot, hover with the docs, signature help'
         if ($codeErrors -ne 1) { Write-Host "  (IntelliSense sees $codeErrors errors in Program.cs, 1 expected: $codeProblems)" -ForegroundColor Yellow }
     } else { Stop-Process -Id $studio.Id -Force; Fail "studio IntelliSense: $codeProblems | $codeHover | $codeSignature | $codeNext" }
+    # The assistant (side panel, Claude): without a key it asks for one; the key is kept encrypted; other sites are refused.
+    $asHttp = New-Object System.Net.Http.HttpClient
+    function Invoke-Assistant([string]$op, [string]$json, [string]$origin) {
+        $request = New-Object System.Net.Http.HttpRequestMessage([System.Net.Http.HttpMethod]::Post, "$studioBase/_studio/assistant/$op")
+        $request.Content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
+        if ($origin) { $null = $request.Headers.TryAddWithoutValidation('Origin', $origin) }
+        $response = $asHttp.SendAsync($request).GetAwaiter().GetResult()
+        return @{ Code = [int]$response.StatusCode; Body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+    }
+    $asStatus = $asHttp.GetStringAsync("$studioBase/_studio/assistant/status").GetAwaiter().GetResult()
+    $asNoKey = (Invoke-Assistant 'chat' '{"conversation":"smoke","message":"hola"}' $null).Body
+    $null = Invoke-Assistant 'settings' '{"apiKey":"test-key","model":"claude-sonnet-5-5"}' $null
+    $asSaved = $asHttp.GetStringAsync("$studioBase/_studio/assistant/status").GetAwaiter().GetResult()
+    $asForeign = (Invoke-Assistant 'chat' '{"conversation":"x","message":"hola"}' 'http://evil.example').Code
+    $asHttp.Dispose()
+    $asFile = Get-Content (Join-Path $work 'home\assistant.json') -Raw
+    if ($asStatus.Contains('"configured":false') -and $asNoKey.Contains('"settings":true') -and $asSaved.Contains('"keySource":"saved"') `
+        -and -not $asFile.Contains('test-key') -and $asForeign -eq 403) {
+        Pass 'studio assistant: asks for the key, keeps it encrypted, refuses other sites'
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio assistant: $asStatus | $asNoKey | $asSaved | $asForeign" }
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: event map' }
 
@@ -1311,6 +1333,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     Stop-Process -Id $studio.Id -Force
     Remove-Item Env:STRATUM_STUDIO_LANGUAGE
     Remove-Item Env:STRATUM_HOME -ErrorAction SilentlyContinue
+    $env:ANTHROPIC_API_KEY = $savedAnthropicKey
     if ($enHome -like '*System overview*' -and $enHome -like '*lang="en"*' -and $enDialog -like '*New enumeration*' -and $enDialog -like '*Add value*' -and $enDesigner -like '*Event designer*') {
         Pass 'studio in English (pages, dialogs and the events designer)'
     } else { Fail 'studio: English' }

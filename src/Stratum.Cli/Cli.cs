@@ -565,6 +565,7 @@ internal static partial class Cli
             OpenService = isService ? Path.GetFileName(full) : null,
             PackageSource = packageSource,
             Port = port,
+            Tools = new Mcp.McpStudioTools(isService ? Path.GetDirectoryName(full)! : full, packageSource),   // the assistant's
         };
 
         await NoticeNewVersionAsync(output).ConfigureAwait(false);
