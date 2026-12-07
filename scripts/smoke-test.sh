@@ -1134,6 +1134,9 @@ for s in Orders Billing Notifications; do
   grep -q ">$s<" <<<"$HOME_HTML" || fail "studio: $s missing on the system page"
 done
 pass "studio lists the services of the system"
+# The layout's CSS doesn't leak into Monaco's widgets (a bare .main hid the names in the suggestions).
+grep -q '\.app > \.main {' <<<"$HOME_HTML" && ! grep -qE '^\s*\.main \{' <<<"$HOME_HTML" \
+  && pass "studio: the layout's styles don't reach the editor's suggestions" || fail "studio: a bare .main rule (it hides the names in the editor's suggestions)"
 for p in services events spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done

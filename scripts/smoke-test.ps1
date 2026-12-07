@@ -1160,6 +1160,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         if ($homeHtml -notlike "*>$s<*") { Fail "studio: $s missing on the system page" }
     }
     Pass 'studio lists the services of the system'
+    if (-not $homeHtml.Contains('.app > .main {') -or $homeHtml -match '(?m)^\s*\.main \{') { Stop-Process -Id $studio.Id -Force; Fail 'studio: a bare .main rule (it hides the names in the editor suggestions)' }
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
