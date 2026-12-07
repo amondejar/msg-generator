@@ -236,6 +236,15 @@
         .as-settings label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
         .as-settings input[type=password], .as-settings select { min-height: 40px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--bg); color: var(--text); font: inherit; font-size: 14px; }
         .as-settings p { margin: 0; font-size: 12px; color: var(--muted); }
+        .as-providers { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+        .as-providers label { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 8px; cursor: pointer; color: var(--text); font-size: 13px; font-weight: 600; }
+        .as-providers label small { color: var(--muted); font-weight: 400; font-size: 11.5px; }
+        .as-providers input { position: absolute; opacity: 0; pointer-events: none; }
+        .as-providers label:has(input:checked) { border-color: var(--accent); background: var(--accent-bg); }
+        .as-providers label:has(input:focus-visible) { outline: 2px solid var(--accent); }
+        .as-claude, .as-copilot { display: flex; flex-direction: column; gap: 12px; }
+        .as-claude[hidden], .as-copilot[hidden] { display: none; }
+        .as-cmd { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); font: 12px/1.5 var(--mono); color: var(--text-2); white-space: pre-wrap; }
     </style>
     <HeadOutlet @rendermode="InteractiveServer" />
 </head>
@@ -677,7 +686,7 @@
                 body.innerHTML = "";
                 if (transcript.length === 0) {
                     const empty = element("div", "as-empty");
-                    empty.innerHTML = `<b>${escape(T("Pregunta o pide cambios sobre tu sistema", "Ask or request changes about your system"))}</b><p>${escape(T("Claude ve tus servicios, el modelo, el código y los errores. Lo que cambie el sistema te lo enseña como un plan, y solo se aplica si pulsas «Aplicar».", "Claude sees your services, the model, the code and the errors. Whatever changes the system is shown to you as a plan, and it's only applied when you press \"Apply\"."))}</p>`;
+                    empty.innerHTML = `<b>${escape(T("Pregunta o pide cambios sobre tu sistema", "Ask or request changes about your system"))}</b><p>${escape(T("El asistente (Claude o Copilot) ve tus servicios, el modelo, el código y los errores. Lo que cambie el sistema te lo enseña como un plan, y solo se aplica si pulsas «Aplicar».", "The assistant (Claude or Copilot) sees your services, the model, the code and the errors. Whatever changes the system is shown to you as a plan, and it's only applied when you press \"Apply\"."))}</p>`;
                     [T("¿Qué servicios tiene el sistema y cómo se comunican?", "What services does the system have and how do they talk?"),
                      T("Revisa el archivo que tengo abierto y propón mejoras", "Review the file I have open and suggest improvements"),
                      T("¿Por qué no compila el archivo abierto?", "Why doesn't the open file compile?"),
@@ -728,8 +737,10 @@
                 const wait = element("div", "as-tool", `<span class="st"><span class="as-spin"></span></span><span>${escape(T("Pensando…", "Thinking…"))}</span>`);
                 current.node.appendChild(wait); scroll();
                 busy = new AbortController(); setBusy(true);
+                // The text blocks with news since the last frame (a fast answer can bring several, and a tool, in one go).
                 let text_ = null, frame = 0;
-                const flush = () => { frame = 0; if (text_) { text_.node.innerHTML = markdown(text_.text); bindCopy(text_.node); } scroll(); };
+                const pending = new Set();
+                const flush = () => { frame = 0; pending.forEach(t => { t.node.innerHTML = markdown(t.text); bindCopy(t.node); }); pending.clear(); scroll(); };
                 const add = (part) => { wait.remove(); current.parts.push(part); current.node.appendChild(renderPart(part)); scroll(); return part; };
                 try {
                     const response = await post("chat", { conversation: conversationId(), message: text, ...context() }, busy.signal);
@@ -749,6 +760,7 @@
                                 case "text":
                                     if (!text_) text_ = add({ kind: "text", text: "" });
                                     text_.text += item.text;
+                                    pending.add(text_);
                                     if (!frame) frame = requestAnimationFrame(flush);
                                     break;
                                 case "step": text_ = null; break;
@@ -779,7 +791,9 @@
             };
             const usage = (u) => {
                 const k = (n) => n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n);
-                const name = status?.models?.find(m => m.id === u.model)?.name || u.model;
+                const name = u.provider === "copilot"
+                    ? "Copilot · " + (copilotInfo?.models?.find(m => m.id === u.model)?.name || u.model)
+                    : status?.models?.find(m => m.id === u.model)?.name || u.model;
                 return `${name} · ${k(u.input)} ${T("entrada", "in")}${u.cacheRead ? ` (+${k(u.cacheRead)} ${T("en caché", "cached")})` : ""} · ${k(u.output)} ${T("salida", "out")}`;
             };
             const bindCopy = (node) => node.querySelectorAll(".as-copy").forEach(b => b.onclick = () => {
@@ -791,35 +805,96 @@
             };
             const resize = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 220) + "px"; };
 
-            // ---------- Settings: the key (kept encrypted by the Studio, never shown again) and the model.
+            // ---------- Settings: who answers (Claude with its API key, kept encrypted by the Studio and never shown
+            // again, or GitHub Copilot with the person's subscription, through their Copilot CLI) and the model.
+            const pillText = (s) => s.provider === "copilot"
+                ? (copilotInfo?.models?.find(m => m.id === s.model)?.name ? "Copilot · " + copilotInfo.models.find(m => m.id === s.model).name : s.models[0]?.name || "Copilot")
+                : s.models.find(m => m.id === s.model)?.name || s.model;
             const refreshStatus = async () => {
                 try { status = await (await fetch(base + "status")).json(); } catch { status = null; }
-                if (modelPill && status) modelPill.textContent = status.models.find(m => m.id === status.model)?.name || status.model;
+                if (modelPill && status) modelPill.textContent = pillText(status);
                 return status;
+            };
+            let copilotInfo = null;
+            const loadCopilot = async (again) => {
+                if (copilotInfo && !again) return copilotInfo;
+                try { copilotInfo = await (await fetch(base + "copilot")).json(); } catch { copilotInfo = { available: false, message: T("El Studio no respondió.", "The Studio didn't answer.") }; }
+                if (modelPill && status) modelPill.textContent = pillText(status);
+                return copilotInfo;
             };
             const showSettings = (open) => {
                 settingsBox.hidden = !open;
                 if (!open) return;
-                const s = status || { models: [], model: "" };
-                const options = s.models.map(m => `<option value="${escape(m.id)}"${m.id === s.model ? " selected" : ""}>${escape(m.name)}</option>`).join("")
-                    + (s.models.some(m => m.id === s.model) ? "" : `<option value="${escape(s.model)}" selected>${escape(s.model)}</option>`);
+                const s = status || { provider: "claude", models: [], model: "", claudeModels: [], claudeModel: "", copilotModel: "auto" };
+                let provider = s.provider || "claude";
+                const claudeModels = s.claudeModels || s.models;
+                const claudeModel = s.claudeModel || s.model;
+                const options = claudeModels.map(m => `<option value="${escape(m.id)}"${m.id === claudeModel ? " selected" : ""}>${escape(m.name)}</option>`).join("")
+                    + (claudeModels.some(m => m.id === claudeModel) ? "" : `<option value="${escape(claudeModel)}" selected>${escape(claudeModel)}</option>`);
                 const source = s.keySource === "env" ? T("Se usa la clave de la variable ANTHROPIC_API_KEY.", "The key of the ANTHROPIC_API_KEY variable is used.")
                     : s.keySource === "saved" ? T("Hay una clave guardada (cifrada en tu equipo). Escribe otra para cambiarla.", "A key is saved (encrypted on your machine). Type another to change it.")
                     : T("Sin clave todavía.", "No key yet.");
                 settingsBox.innerHTML = `
-                    <label>${escape(T("Clave de API de Claude", "Claude API key"))}<input type="password" autocomplete="off" placeholder="sk-ant-…" data-key></label>
-                    <p>${escape(source)} ${escape(T("Se guarda cifrada en tu equipo (~/.stratum), nunca en el repositorio. Consíguela en", "It's kept encrypted on your machine (~/.stratum), never in the repository. Get one at"))} <a href="https://platform.claude.com" target="_blank" rel="noopener">platform.claude.com</a>.</p>
-                    <label>${escape(T("Modelo", "Model"))}<select data-model>${options}</select></label>
-                    <p>${escape(T("Lo que envías (tu mensaje, el archivo abierto y lo que lean las herramientas) va a la API de Claude con tu clave.", "What you send (your message, the open file and what the tools read) goes to the Claude API with your key."))}</p>
+                    <div class="as-providers" role="radiogroup" aria-label="${escape(T("Quién responde", "Who answers"))}">
+                        <label><input type="radio" name="as-provider" value="claude"${provider === "claude" ? " checked" : ""}><b>Claude</b><small>${escape(T("con tu clave de API", "with your API key"))}</small></label>
+                        <label><input type="radio" name="as-provider" value="copilot"${provider === "copilot" ? " checked" : ""}><b>GitHub Copilot</b><small>${escape(T("con tu suscripción", "with your subscription"))}</small></label>
+                    </div>
+                    <div class="as-claude">
+                        <label>${escape(T("Clave de API de Claude", "Claude API key"))}<input type="password" autocomplete="off" placeholder="sk-ant-…" data-key></label>
+                        <p>${escape(source)} ${escape(T("Se guarda cifrada en tu equipo (~/.stratum), nunca en el repositorio. Consíguela en", "It's kept encrypted on your machine (~/.stratum), never in the repository. Get one at"))} <a href="https://platform.claude.com" target="_blank" rel="noopener">platform.claude.com</a>.</p>
+                        <label>${escape(T("Modelo", "Model"))}<select data-model>${options}</select></label>
+                        <p>${escape(T("Lo que envías (tu mensaje, el archivo abierto y lo que lean las herramientas) va a la API de Claude con tu clave.", "What you send (your message, the open file and what the tools read) goes to the Claude API with your key."))}</p>
+                    </div>
+                    <div class="as-copilot"></div>
                     <div class="row"><button type="button" class="btn btn-primary" data-save>${escape(T("Guardar", "Save"))}</button>${s.keySource === "saved" ? `<button type="button" class="btn" data-forget>${escape(T("Olvidar la clave", "Forget the key"))}</button>` : ""}<button type="button" class="btn" data-close>${escape(T("Cerrar", "Close"))}</button></div>`;
                 const key = settingsBox.querySelector("[data-key]");
+                const claudeBox = settingsBox.querySelector(".as-claude"), copilotBox = settingsBox.querySelector(".as-copilot");
+                const forget = settingsBox.querySelector("[data-forget]");
+                const renderCopilot = (info) => {
+                    if (!info) {
+                        copilotBox.innerHTML = `<p><span class="as-spin"></span> ${escape(T("Comprobando la Copilot CLI… (la primera vez tarda unos segundos)", "Checking the Copilot CLI… (the first time takes a few seconds)"))}</p>`;
+                        return;
+                    }
+                    const again = `<button type="button" class="btn" data-again>${escape(T("Volver a comprobar", "Check again"))}</button>`;
+                    if (!info.available) {
+                        copilotBox.innerHTML = `<p><b>${escape(T("No se encuentra la Copilot CLI.", "The Copilot CLI can't be found."))}</b> ${escape(T("Instálala y, en una consola, inicia sesión con tu cuenta de GitHub (la que tiene Copilot):", "Install it and, in a terminal, sign in with your GitHub account (the one with Copilot):"))}</p>
+                            <pre class="as-cmd">winget install GitHub.Copilot
+copilot login</pre><p>${escape(T("O con Node.js: npm install -g @@github/copilot. Si está en otra carpeta, indícala en la variable STRATUM_COPILOT_CLI.", "Or with Node.js: npm install -g @@github/copilot. If it's in another folder, set it in the STRATUM_COPILOT_CLI variable."))}</p>${again}`;
+                    } else if (!info.signedIn) {
+                        copilotBox.innerHTML = `<p><b>${escape(T("La Copilot CLI no tiene la sesión iniciada.", "The Copilot CLI isn't signed in."))}</b> ${escape(info.message || "")}</p>
+                            <pre class="as-cmd">copilot login</pre><p class="mono">${escape(info.cli || "")}</p>${again}`;
+                    } else {
+                        const current = s.copilotModel || "auto";
+                        const models = info.models || [];
+                        const label = (m) => m.name + (m.multiplier != null ? ` · ×${m.multiplier}` : "");
+                        const choices = models.map(m => `<option value="${escape(m.id)}"${m.id === current ? " selected" : ""}>${escape(label(m))}</option>`).join("")
+                            + (models.some(m => m.id === current) ? "" : `<option value="${escape(current)}" selected>${escape(current)}</option>`);
+                        copilotBox.innerHTML = `<p>✓ ${escape(T("Conectado como", "Signed in as"))} <b>${escape(info.login || "?")}</b> · <span class="mono">${escape(info.cli || "")}</span></p>
+                            <label>${escape(T("Modelo", "Model"))}<select data-copilot-model>${choices}</select></label>
+                            <p>${escape(T("Lo que envías (tu mensaje, el archivo abierto y lo que lean las herramientas) va a GitHub Copilot con tu cuenta. Cada mensaje gasta peticiones premium de tu plan según el modelo (×N); con Auto elige Copilot.", "What you send (your message, the open file and what the tools read) goes to GitHub Copilot with your account. Each message uses premium requests of your plan depending on the model (×N); with Auto, Copilot picks."))}</p>`;
+                    }
+                    copilotBox.querySelector("[data-again]")?.addEventListener("click", async () => { renderCopilot(null); renderCopilot(await loadCopilot(true)); });
+                };
+                const showProvider = async () => {
+                    claudeBox.hidden = provider !== "claude";
+                    copilotBox.hidden = provider !== "copilot";
+                    if (forget) forget.hidden = provider !== "claude";
+                    if (provider === "copilot") { renderCopilot(copilotInfo); if (!copilotInfo) renderCopilot(await loadCopilot()); }
+                };
+                settingsBox.querySelectorAll("input[name=as-provider]").forEach(r => r.addEventListener("change", () => { provider = r.value; showProvider(); }));
+                showProvider();
                 settingsBox.querySelector("[data-save]").onclick = async () => {
-                    await post("settings", { apiKey: key.value.trim() ? key.value.trim() : null, model: settingsBox.querySelector("[data-model]").value });
+                    if (provider === "copilot") {
+                        const chosen = copilotBox.querySelector("[data-copilot-model]")?.value;
+                        await post("settings", { provider: "copilot", apiKey: null, model: chosen ?? null });
+                    } else {
+                        await post("settings", { provider: "claude", apiKey: key.value.trim() ? key.value.trim() : null, model: settingsBox.querySelector("[data-model]").value });
+                    }
                     await refreshStatus(); showSettings(false); input.focus();
                 };
-                settingsBox.querySelector("[data-forget]")?.addEventListener("click", async () => { await post("settings", { apiKey: "", model: null }); await refreshStatus(); showSettings(true); });
+                forget?.addEventListener("click", async () => { await post("settings", { apiKey: "", model: null }); await refreshStatus(); showSettings(true); });
                 settingsBox.querySelector("[data-close]").onclick = () => showSettings(false);
-                (s.configured ? settingsBox.querySelector("[data-model]") : key).focus();
+                (provider === "copilot" ? settingsBox.querySelector("input[value=copilot]") : s.configured ? settingsBox.querySelector("[data-model]") : key).focus();
             };
 
             const mount = () => {

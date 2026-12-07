@@ -9,12 +9,15 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- Only the packages' English resources: with invariant globalization no other language is ever loaded. -->
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- The Copilot SDK (the Studio's assistant) uses the Copilot CLI the person installed: Stratum is a dotnet tool for every
+         platform, so it doesn't bring the SDK's own runtime for one. -->
+    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
 
     <!--
       Single source of truth for the Stratum version: the CLI, the Stratum.* packages and the
       version written into generated services (stratum.json, Directory.Packages.props) all come from here.
     -->
-    <Version>0.63.0</Version>
+    <Version>0.64.0</Version>
     <Authors>Stratum</Authors>
     <PackageTags>dotnet;microservices;aspnetcore;service-defaults;aspire;ddd;messaging;generator</PackageTags>
 

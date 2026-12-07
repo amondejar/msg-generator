@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Threading.Channels;
+using Microsoft.Copilot;
 using Microsoft.Extensions.Logging;
 using Stratum.Studio.Localization;
 using Stratum.Studio.State;
@@ -35,14 +37,24 @@ public sealed class AssistantConversation(string id)
     public string? LastFileSent { get; set; }
 
     public DateTimeOffset Used { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>With Copilot: its session (it keeps the conversation) and the model it was made with.</summary>
+    public CopilotSession? Copilot { get; set; }
+
+    public string? CopilotModel { get; set; }
+
+    /// <summary>With Copilot: where the tools of the turn in progress send what they do.</summary>
+    public Func<JsonObject, Task>? CopilotEmit { get; set; }
 }
 
 /// <summary>
-/// The Studio's assistant: Claude with Stratum's tools (the MCP's, run here) and the Studio's (code, errors).
-/// Everything that changes the system becomes a plan the person applies with a button: the model never applies.
+/// The Studio's assistant: Claude (or GitHub Copilot) with Stratum's tools (the MCP's, run here) and the Studio's
+/// (code, errors). Everything that changes the system becomes a plan the person applies with a button: the model never
+/// applies.
 /// </summary>
 public sealed partial class AssistantChat(
     ClaudeClient claude,
+    CopilotAssistant copilot,
     AssistantSettings settings,
     StudioTools studioTools,
     StudioOptions options,
@@ -52,6 +64,7 @@ public sealed partial class AssistantChat(
     private const int MaxTurns = 16;
     private const int MaxToolResult = 60_000;
     private const int MaxFileLines = 600;
+    private static readonly TimeSpan CopilotTurnLimit = TimeSpan.FromMinutes(20);
 
     private readonly IStratumTools? stratum = stratumTools.FirstOrDefault();
     private readonly ConcurrentDictionary<string, AssistantConversation> conversations = new(StringComparer.Ordinal);
@@ -66,7 +79,10 @@ public sealed partial class AssistantChat(
         {
             foreach (var old in conversations.Values.OrderBy(c => c.Used).Take(conversations.Count - 40).ToList())
             {
-                conversations.TryRemove(old.Id, out _);
+                if (conversations.TryRemove(old.Id, out _))
+                {
+                    EndCopilot(old);
+                }
             }
         }
 
@@ -75,7 +91,13 @@ public sealed partial class AssistantChat(
         return conversation;
     }
 
-    public void Forget(string id) => conversations.TryRemove(id, out _);
+    public void Forget(string id)
+    {
+        if (conversations.TryRemove(id, out var conversation))
+        {
+            EndCopilot(conversation);
+        }
+    }
 
     /// <summary>
     /// One turn: the person's message, then Claude (and the tools it asks for, as many rounds as it needs) until it
@@ -84,6 +106,12 @@ public sealed partial class AssistantChat(
     public async Task RunAsync(string conversationId, string text, AssistantContext context, Func<JsonObject, Task> emit, CancellationToken cancellationToken)
     {
         var conversation = Conversation(conversationId);
+        if (settings.Provider == AssistantSettings.Copilot)
+        {
+            await RunCopilotAsync(conversation, text, context, emit, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
         if (settings.ApiKey() is not { } key)
         {
             await emit(new JsonObject { ["type"] = "error", ["message"] = L("Falta la clave de API de Claude: ponla en Ajustes del asistente (o en la variable ANTHROPIC_API_KEY).", "The Claude API key is missing: set it in the assistant's Settings (or in the ANTHROPIC_API_KEY variable)."), ["settings"] = true }).ConfigureAwait(false);
@@ -203,6 +231,156 @@ public sealed partial class AssistantChat(
 
         await emit(new JsonObject { ["type"] = "usage", ["input"] = usage.Input, ["output"] = usage.Output, ["cacheRead"] = usage.CacheRead, ["model"] = settings.Model }).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// One turn with Copilot: its session (made the first time, and again when the model changes) runs the tool loop
+    /// itself and calls Stratum's tools here; what happens reaches <paramref name="emit"/> in order.
+    /// </summary>
+    private async Task RunCopilotAsync(AssistantConversation conversation, string text, AssistantContext context, Func<JsonObject, Task> emit, CancellationToken cancellationToken)
+    {
+        await conversation.Turn.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var model = settings.CopilotModel;
+        var usage = (Input: 0L, Output: 0L, CacheRead: 0L);
+        string? usedModel = null;
+        var events = Channel.CreateUnbounded<JsonObject>(new UnboundedChannelOptions { SingleReader = true });
+        try
+        {
+            var prompt = UserText(conversation, text, context);
+            lock (conversation.Notes)
+            {
+                conversation.Notes.Clear();
+            }
+
+            if (conversation.Copilot is null || conversation.CopilotModel != model)
+            {
+                EndCopilot(conversation);
+                var tools = Tools;
+                var functions = tools.Select(tool => (Microsoft.Extensions.AI.AIFunction)new StratumFunction(tool, async (id, name, input, token) =>
+                {
+                    var answer = await ExecuteAsync(conversation, tools, id, name, input, item => conversation.CopilotEmit?.Invoke(item) ?? Task.CompletedTask, token).ConfigureAwait(false);
+                    var content = (string?)answer["content"] ?? string.Empty;
+                    return answer["is_error"] is not null ? "Error: " + content : content;
+                })).ToList();
+                conversation.Copilot = await copilot.SessionAsync(model, SystemPrompt(), functions, cancellationToken).ConfigureAwait(false);
+                conversation.CopilotModel = model;
+            }
+
+            var session = conversation.Copilot;
+            conversation.CopilotEmit = item =>
+            {
+                events.Writer.TryWrite(item);
+                return Task.CompletedTask;
+            };
+            var after = false;   // text after a tool starts a new block in the panel
+            using var subscription = session.On<SessionEvent>(e =>
+            {
+                switch (e)
+                {
+                    case AssistantMessageDeltaEvent delta when delta.Data.DeltaContent.Length > 0:
+                        if (after)
+                        {
+                            events.Writer.TryWrite(new JsonObject { ["type"] = "step" });
+                            after = false;
+                        }
+
+                        events.Writer.TryWrite(new JsonObject { ["type"] = "text", ["text"] = delta.Data.DeltaContent });
+                        break;
+                    case ToolExecutionCompleteEvent:
+                        after = true;
+                        break;
+                    case AssistantUsageEvent used:
+                        usage = (usage.Input + (used.Data.InputTokens ?? 0), usage.Output + (used.Data.OutputTokens ?? 0), usage.CacheRead + (used.Data.CacheReadTokens ?? 0));
+                        usedModel = used.Data.Model;
+                        break;
+                    case SessionErrorEvent error:
+                        events.Writer.TryWrite(new JsonObject { ["type"] = "error", ["message"] = CopilotAssistant.Friendly(new InvalidOperationException(error.Data.Message)) });
+                        events.Writer.TryComplete();
+                        break;
+                    case SessionIdleEvent:
+                        events.Writer.TryComplete();
+                        break;
+                }
+            });
+            await using var stop = cancellationToken.Register(() => _ = AbortQuietly(session)).ConfigureAwait(false);
+            await session.SendAsync(new MessageOptions { Prompt = prompt }, cancellationToken).ConfigureAwait(false);
+
+            // A turn that never ends (the CLI died without saying so) gives up after a while.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(CopilotTurnLimit);
+            await foreach (var item in events.Reader.ReadAllAsync(limit.Token).ConfigureAwait(false))
+            {
+                await emit(item).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            EndCopilot(conversation);
+            await copilot.ResetAsync().ConfigureAwait(false);
+            await emit(new JsonObject { ["type"] = "error", ["message"] = L("Copilot no terminó la respuesta: inténtalo otra vez.", "Copilot didn't finish the answer: try again.") }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e) when (CopilotAssistant.IsCopilotFailure(e))
+        {
+            LogCopilotFailed(logger, e);
+            EndCopilot(conversation);
+            if (e is not CopilotUnavailableException)
+            {
+                await copilot.ResetAsync().ConfigureAwait(false);
+            }
+
+            await emit(new JsonObject { ["type"] = "error", ["message"] = CopilotAssistant.Friendly(e), ["settings"] = e is CopilotUnavailableException }).ConfigureAwait(false);
+        }
+        finally
+        {
+            conversation.CopilotEmit = null;
+            conversation.Turn.Release();
+        }
+
+        if (usage.Input + usage.Output > 0)
+        {
+            await emit(new JsonObject { ["type"] = "usage", ["input"] = usage.Input, ["output"] = usage.Output, ["cacheRead"] = usage.CacheRead, ["model"] = usedModel ?? model, ["provider"] = AssistantSettings.Copilot }).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task AbortQuietly(CopilotSession session)
+    {
+        try
+        {
+            await session.AbortAsync().ConfigureAwait(false);
+        }
+        catch (Exception e) when (CopilotAssistant.IsCopilotFailure(e))
+        {
+            // It ended (or the CLI is gone): nothing to stop.
+        }
+    }
+
+    /// <summary>Closes a conversation's Copilot session (the CLI frees it).</summary>
+    private static void EndCopilot(AssistantConversation conversation)
+    {
+        if (conversation.Copilot is not { } session)
+        {
+            return;
+        }
+
+        (conversation.Copilot, conversation.CopilotModel) = (null, null);
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception e) when (CopilotAssistant.IsCopilotFailure(e))
+            {
+                // The CLI went away first.
+            }
+        });
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Copilot turn failed")]
+    private static partial void LogCopilotFailed(ILogger logger, Exception exception);
 
     /// <summary>Applies a plan the model proposed (the person pressed "Apply"): the tool again, with "apply": true.</summary>
     public string Apply(string conversationId, string planId)

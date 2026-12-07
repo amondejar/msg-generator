@@ -1,9 +1,9 @@
 namespace Stratum.Core;
 
 /// <summary>
-/// Finds the command-line tools Stratum runs (git, gh, docker, podman) even when the PATH of this process doesn't have
-/// them: a tool installed after the Studio, the MCP or its AI client started (winget changes the PATH only for the
-/// processes that start later), or one whose folder never made it to the PATH.
+/// Finds the command-line tools Stratum runs (git, gh, docker, podman, copilot) even when the PATH of this process
+/// doesn't have them: a tool installed after the Studio, the MCP or its AI client started (winget changes the PATH
+/// only for the processes that start later), or one whose folder never made it to the PATH.
 /// </summary>
 public static class ToolLocator
 {
@@ -113,12 +113,24 @@ public static class ToolLocator
 
             // winget's per-user command aliases.
             yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WinGet\Links");
+            if (name == "copilot")
+            {
+                // npm install -g @github/copilot
+                yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm");
+            }
         }
         else
         {
             yield return "/opt/homebrew/bin";
             yield return "/usr/local/bin";
             yield return "/usr/bin";
+            if (name == "copilot")
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                yield return Path.Combine(home, ".local", "bin");
+                yield return Path.Combine(home, ".npm-global", "bin");
+            }
+
             if (name == "docker" && OperatingSystem.IsMacOS())
             {
                 yield return "/Applications/Docker.app/Contents/Resources/bin";

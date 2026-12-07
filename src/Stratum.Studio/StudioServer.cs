@@ -51,6 +51,7 @@ public static class StudioServer
         }
 
         builder.Services.AddSingleton<AssistantSettings>();
+        builder.Services.AddSingleton<CopilotAssistant>();
         builder.Services.AddSingleton(new ClaudeClient(new HttpClient { Timeout = TimeSpan.FromMinutes(10) }));
         builder.Services.AddSingleton<StudioTools>();
         builder.Services.AddSingleton<AssistantChat>();

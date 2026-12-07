@@ -6,13 +6,21 @@ using Microsoft.AspNetCore.DataProtection;
 namespace Stratum.Studio.Assistant;
 
 /// <summary>
-/// The assistant's settings, per person (not per system: nothing of this goes to git): the model and the Claude API
+/// The assistant's settings, per person (not per system: nothing of this goes to git): who answers (Claude with an API
+/// key, or GitHub Copilot with the person's subscription through the Copilot CLI), each one's model and the Claude API
 /// key. The key comes from ANTHROPIC_API_KEY when it's set; if not, the one saved from the Studio, encrypted with
 /// ASP.NET's data protection (on Windows its keys are protected with DPAPI, tied to your Windows account).
 /// </summary>
 public sealed class AssistantSettings(IDataProtectionProvider protection)
 {
     public const string DefaultModel = "claude-sonnet-5-5";
+
+    public const string Claude = "claude";
+
+    public const string Copilot = "copilot";
+
+    /// <summary>Copilot chooses the model for each request.</summary>
+    public const string DefaultCopilotModel = "auto";
 
     /// <summary>The models offered (any other can be typed).</summary>
     public static IReadOnlyList<(string Id, string Name)> Models { get; } =
@@ -36,6 +44,31 @@ public sealed class AssistantSettings(IDataProtectionProvider protection)
 
     private static string FilePath => Path.Combine(Home, "assistant.json");
 
+    /// <summary>Who answers: <see cref="Claude"/> (default) or <see cref="Copilot"/>.</summary>
+    public string Provider
+    {
+        get
+        {
+            lock (gate)
+            {
+                return (string?)Read()["provider"] == Copilot ? Copilot : Claude;
+            }
+        }
+    }
+
+    /// <summary>The model with Copilot (one of those its CLI lists for the person's plan).</summary>
+    public string CopilotModel
+    {
+        get
+        {
+            lock (gate)
+            {
+                return (string?)Read()["copilotModel"] is { Length: > 0 } model ? model : DefaultCopilotModel;
+            }
+        }
+    }
+
+    /// <summary>The model with Claude.</summary>
     public string Model
     {
         get
@@ -73,15 +106,31 @@ public sealed class AssistantSettings(IDataProtectionProvider protection)
         }
     }
 
-    /// <summary>Saves the model and, when given, the key (empty: forgets the saved one).</summary>
-    public void Save(string? apiKey, string? model)
+    /// <summary>
+    /// Saves who answers, the model (of that one: <paramref name="provider"/>, or the current one) and, when given, the
+    /// key (empty: forgets the saved one).
+    /// </summary>
+    public void Save(string? apiKey, string? model, string? provider = null)
     {
         lock (gate)
         {
             var settings = Read();
+            var copilot = (provider ?? (string?)settings["provider"]) == Copilot;
+            if (provider is not null)
+            {
+                settings["provider"] = copilot ? Copilot : Claude;
+            }
+
             if (model is not null)
             {
-                settings["model"] = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
+                if (copilot)
+                {
+                    settings["copilotModel"] = string.IsNullOrWhiteSpace(model) ? DefaultCopilotModel : model.Trim();
+                }
+                else
+                {
+                    settings["model"] = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
+                }
             }
 
             if (apiKey is not null)

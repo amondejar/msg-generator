@@ -8,14 +8,15 @@ using Stratum.Studio.Localization;
 namespace Stratum.Studio.Assistant;
 
 /// <summary>
-/// The assistant's side panel (App.razor, stratumAssistant) talks to these: its settings, a turn of the conversation
-/// (streamed as JSON lines while Claude answers and the tools run) and the plans applied with "Apply".
+/// The assistant's side panel (App.razor, stratumAssistant) talks to these: its settings (Claude or Copilot, and what
+/// Copilot's CLI says), a turn of the conversation (streamed as JSON lines while the model answers and the tools run)
+/// and the plans applied with "Apply".
 /// </summary>
 public static class AssistantApi
 {
     public const string BasePath = "/_studio/assistant";
 
-    public sealed record SettingsRequest(string? ApiKey, string? Model);
+    public sealed record SettingsRequest(string? ApiKey, string? Model, string? Provider);
 
     public sealed record ChatRequest(
         string Conversation, string Message, string? Page, string? Service, string? ServiceName, string? File, string? FileText, bool FileDirty);
@@ -41,20 +42,50 @@ public static class AssistantApi
         api.MapGet("/status", (AssistantSettings settings, AssistantChat chat) =>
         {
             var key = settings.ApiKey();
+            var provider = settings.Provider;
+            var copilotCli = CopilotAssistant.CliPath();
+            var copilot = provider == AssistantSettings.Copilot;
             return Results.Ok(new
             {
-                configured = key is not null,
+                provider,
+                configured = copilot ? copilotCli is not null : key is not null,
                 keySource = key?.Source,
-                model = settings.Model,
-                models = AssistantSettings.Models.Select(m => new { id = m.Id, name = m.Name }),
+                model = copilot ? settings.CopilotModel : settings.Model,
+                models = copilot
+                    ? new[] { new { id = settings.CopilotModel, name = settings.CopilotModel == AssistantSettings.DefaultCopilotModel ? "Copilot (Auto)" : "Copilot · " + settings.CopilotModel } }
+                    : AssistantSettings.Models.Select(m => new { id = m.Id, name = m.Name }).ToArray(),
+                claudeModel = settings.Model,
+                claudeModels = AssistantSettings.Models.Select(m => new { id = m.Id, name = m.Name }),
+                copilotModel = settings.CopilotModel,
+                copilotCli,
                 tools = chat.Tools.Count,
                 language = I18n.Current,
             });
         });
 
+        // What the Copilot CLI says (it starts it: a few seconds the first time): signed in or not, and its models.
+        api.MapGet("/copilot", async (CopilotAssistant copilot, HttpContext http) =>
+        {
+            var status = await copilot.StatusAsync(http.RequestAborted).ConfigureAwait(false);
+            return Results.Ok(new
+            {
+                available = status.Available,
+                cli = status.Cli,
+                signedIn = status.SignedIn,
+                login = status.Login,
+                message = status.Message,
+                models = status.Models.Select(m => new { id = m.Id, name = m.Name, multiplier = m.Multiplier }),
+            });
+        });
+
         api.MapPost("/settings", (SettingsRequest request, AssistantSettings settings) =>
         {
-            settings.Save(request.ApiKey, request.Model);
+            if (request.Provider is { Length: > 0 } provider && provider != AssistantSettings.Claude && provider != AssistantSettings.Copilot)
+            {
+                return Results.BadRequest();
+            }
+
+            settings.Save(request.ApiKey, request.Model, string.IsNullOrEmpty(request.Provider) ? null : request.Provider);
             return Results.NoContent();
         });
 

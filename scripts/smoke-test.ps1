@@ -1256,6 +1256,23 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and -not $asFile.Contains('test-key') -and $asForeign -eq 403) {
         Pass 'studio assistant: asks for the key, keeps it encrypted, refuses other sites'
     } else { Stop-Process -Id $studio.Id -Force; Fail "studio assistant: $asStatus | $asNoKey | $asSaved | $asForeign" }
+    # The assistant with GitHub Copilot: the setting (only claude or copilot) and what the Copilot CLI says, whether it's installed or not.
+    $cpHttp = New-Object System.Net.Http.HttpClient
+    $cpHttp.Timeout = [TimeSpan]::FromSeconds(90)
+    function Send-CopilotSetting([string]$json) {
+        $content = New-Object System.Net.Http.StringContent($json, [Text.Encoding]::UTF8, 'application/json')
+        [int]$cpHttp.PostAsync("$studioBase/_studio/assistant/settings", $content).GetAwaiter().GetResult().StatusCode
+    }
+    $cpBad = Send-CopilotSetting '{"provider":"gemini"}'
+    $null = Send-CopilotSetting '{"provider":"copilot","model":"auto"}'
+    $cpStatus = $cpHttp.GetStringAsync("$studioBase/_studio/assistant/status").GetAwaiter().GetResult()
+    $cpInfo = $cpHttp.GetStringAsync("$studioBase/_studio/assistant/copilot").GetAwaiter().GetResult()
+    $null = Send-CopilotSetting '{"provider":"claude"}'
+    $cpBack = $cpHttp.GetStringAsync("$studioBase/_studio/assistant/status").GetAwaiter().GetResult()
+    $cpHttp.Dispose()
+    if ($cpBad -eq 400 -and $cpStatus.Contains('"provider":"copilot"') -and $cpStatus.Contains('"model":"auto"') -and $cpInfo.Contains('"available":') -and $cpBack.Contains('"provider":"claude"')) {
+        Pass 'studio assistant with Copilot: the setting and the Copilot CLI status'
+    } else { Stop-Process -Id $studio.Id -Force; Fail "studio assistant with Copilot: $cpBad | $cpStatus | $cpInfo | $cpBack" }
     if (([regex]::Matches($eventsHtml, 'class="ev-mini')).Count -ge 3 -and $eventsHtml -like '*orders.order-created*' -and $eventsHtml -like '*href="/designer"*') { Pass 'studio event map: compact summary of services and events, link to the designer' }
     else { Stop-Process -Id $studio.Id -Force; Fail 'studio: event map' }
 

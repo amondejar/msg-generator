@@ -24,6 +24,17 @@
     <ProjectReference Include="..\Stratum.Core\Stratum.Core.csproj" />
   </ItemGroup>
 
+  <!-- The assistant with GitHub Copilot (Assistant/CopilotAssistant.cs): the official SDK, which drives the Copilot CLI
+       the person has installed (without the SDK's own CLI download: Directory.Build.props). -->
+  <ItemGroup Condition="'$(StratumCopilotFromLocal)' == ''">
+    <PackageReference Include="Microsoft.Copilot.SDK" />
+  </ItemGroup>
+  <!-- Building without nuget.org: the SDK and Microsoft.Extensions.AI.Abstractions built from their sources (folder). -->
+  <ItemGroup Condition="'$(StratumCopilotFromLocal)' != ''">
+    <Reference Include="Microsoft.Copilot.SDK" HintPath="$(StratumCopilotFromLocal)\Microsoft.Copilot.SDK.dll" />
+    <Reference Include="Microsoft.Extensions.AI.Abstractions" HintPath="$(StratumCopilotFromLocal)\Microsoft.Extensions.AI.Abstractions.dll" />
+  </ItemGroup>
+
   <!-- The editor's IntelliSense (Editor/Code*.cs): the C# compiler's API (Roslyn), without MSBuild or Visual Studio. -->
   <ItemGroup Condition="'$(StratumRoslynFromSdk)' != 'true'">
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />

@@ -1168,7 +1168,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(401); self.send_header("Content-Type", "application/json"); self.end_headers()
             self.wfile.write(json.dumps({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}).encode()); return
         last = body["messages"][-1]
-        blocks = last["content"]
+        blocks = last["content"] if isinstance(last["content"], list) else [{"type": "text", "text": last["content"]}]
         events = [{"type": "message_start", "message": {"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"], "content": [], "stop_reason": None, "usage": {"input_tokens": 120, "output_tokens": 1, "cache_read_input_tokens": 0}}}]
         stop = "end_turn"
         n = len(body["messages"])
@@ -1178,7 +1178,7 @@ class Handler(BaseHTTPRequestHandler):
             summary = first.strip().splitlines()[0][:80] if first.strip() else "(vacío)"
             events += text_blocks(0, f"Hecho. **Resultado**: `{summary}`")
         else:
-            text = blocks[-1]["text"]
+            text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text")
             ask = text.split("</contexto>")[-1].split("</context>")[-1].strip().lower()
             if "servicios" in ask:
                 events += text_blocks(0, "Miro los servicios del sistema.")
@@ -1201,7 +1201,11 @@ ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 PY
 python3 "$WORK/fake-claude.py" $FAKE_PORT "$WORK/fake-claude.log" >/dev/null 2>&1 &
 FAKE_PID=$!
+# The assistant with Copilot is checked when there's a Copilot CLI here (copilot, or STRATUM_COPILOT_CLI), with the
+# same fake as its model (STRATUM_COPILOT_TEST_PROVIDER: no GitHub sign-in).
+COPILOT_CLI="${STRATUM_COPILOT_CLI:-$(command -v copilot 2>/dev/null || true)}"
 env -u ANTHROPIC_API_KEY ANTHROPIC_BASE_URL="http://127.0.0.1:$FAKE_PORT" \
+  STRATUM_COPILOT_CLI="$COPILOT_CLI" STRATUM_COPILOT_TEST_PROVIDER="anthropic|http://127.0.0.1:$FAKE_PORT|test-key" COPILOT_HOME="$WORK/copilot-home" \
   STRATUM_HOME="$WORK/home" STRATUM_STUDIO_LANGUAGE=es "${MSG[@]}" studio --path "$SYS" --port $STUDIO_PORT --no-browser >"$WORK/studio.log" 2>&1 &
 PID=$!
 for _ in $(seq 1 50); do curl -sf "http://127.0.0.1:$STUDIO_PORT/" >/dev/null 2>&1 && break; sleep 0.2; done
@@ -1397,6 +1401,27 @@ AS_FOREIGN="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$AS/chat" -H 'Cont
   && pass "studio assistant: key kept encrypted, streamed answers, tools, plans applied only by the person, other sites refused" \
   || fail "studio assistant: $AS_STATUS | $AS_NOKEY | $AS_SAVED | ${AS_TOOLS:0:400} | ${AS_PLAN:0:400} | $AS_APPLY | $AS_AGAIN | $AS_FOREIGN"
 "${MSG[@]}" entity remove Invoice --path "$SYS/orders" --delete-own-files >/dev/null
+# The same assistant with GitHub Copilot (its SDK driving the Copilot CLI): the setting, and a turn when there's a CLI.
+CP_BAD="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$AS/settings" -H 'Content-Type: application/json' -d '{"provider":"gemini"}')"
+curl -s -o /dev/null -X POST "$AS/settings" -H 'Content-Type: application/json' -d '{"provider":"copilot","model":"test-model"}'
+CP_STATUS="$(curl -s "$AS/status")"
+CP_INFO="$(curl -s --max-time 90 "$AS/copilot")"
+cp_chat() { curl -s -N --max-time 120 -X POST "$AS/chat" -H 'Content-Type: application/json' -d "{\"conversation\":\"smoke-copilot\",\"message\":\"$1\"}"; }
+if [[ -n "$COPILOT_CLI" ]]; then
+  CP_TOOLS="$(cp_chat "¿qué servicios hay?")"
+  CP_PLAN="$(cp_chat "añade una entidad al servicio orders")"
+  CP_FOREIGN_TOOLS="$(tail -1 "$WORK/fake-claude.log" | python3 -c 'import json,sys; names=[t["name"] for t in json.loads(sys.stdin.read())["body"]["tools"]]; print(",".join(n for n in names if n in ("bash","powershell","edit","create","view","str_replace_editor","web_fetch")) or "none")')"
+  [[ "$CP_BAD" == 400 && "$CP_STATUS" == *'"provider":"copilot"'*'"model":"test-model"'* && "$CP_INFO" == *'"available":true'*'"signedIn":true'* ]] \
+    && [[ "$CP_TOOLS" == *'"name":"list_services","title":"Servicios del sistema","status":"done"'* && "$CP_TOOLS" == *'Hecho.'* && "$CP_TOOLS" == *'"provider":"copilot"'* ]] \
+    && [[ "$CP_PLAN" == *'"type":"plan"'* && "$CP_FOREIGN_TOOLS" == none ]] && ! grep -q '"Invoice"' "$SYS/orders/stratum.json" \
+    && pass "studio assistant with Copilot: the Copilot CLI through its SDK, only Stratum's tools, plans the person applies" \
+    || fail "studio assistant with Copilot: $CP_BAD | $CP_STATUS | $CP_INFO | ${CP_TOOLS:0:400} | ${CP_PLAN:0:300} | $CP_FOREIGN_TOOLS"
+else
+  [[ "$CP_BAD" == 400 && "$CP_STATUS" == *'"provider":"copilot"'* && "$CP_INFO" == *'"available":'* ]] \
+    && pass "studio assistant with Copilot: the setting and the CLI's status (no Copilot CLI here: its turn isn't checked)" \
+    || fail "studio assistant with Copilot (no CLI): $CP_BAD | $CP_STATUS | $CP_INFO"
+fi
+curl -s -o /dev/null -X POST "$AS/settings" -H 'Content-Type: application/json' -d '{"provider":"claude"}'
 kill "$FAKE_PID" 2>/dev/null || true; FAKE_PID=""
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
 # The same Studio in English.

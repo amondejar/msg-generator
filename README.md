@@ -1264,10 +1264,11 @@ stratum mcp config            # configuración lista para pegar en Claude Deskto
 - Mientras lo ejecutas desde el código fuente, un cliente MCP abierto bloquea `stratum.dll` en Windows: ciérralo antes
   de recompilar.
 
-### Asistente en el Studio (Claude)
+### Asistente en el Studio (Claude o GitHub Copilot)
 
 El botón **Asistente** de la barra superior abre un chat al lado de cualquier página del Studio: preguntas sobre tu
-sistema o pides cambios, y Claude responde mientras escribe.
+sistema o pides cambios, y el modelo responde mientras escribe. En los ajustes del panel (⚙) eliges quién responde:
+**Claude**, con tu clave de API, o **GitHub Copilot**, con tu suscripción.
 
 - **Usa las mismas herramientas que el MCP**, ejecutadas dentro del Studio: lee los servicios, el modelo, el mapa de
   eventos y la especificación. También tiene herramientas propias para leer archivos, buscar en el código y ver los
@@ -1275,14 +1276,21 @@ sistema o pides cambios, y Claude responde mientras escribe.
 - **Sabe dónde estás**: el servicio abierto, la página y el archivo del editor, con lo que tiene en ese momento aunque
   no esté guardado.
 - **Nunca cambia nada por su cuenta**: lo que cambia el sistema (servicios, entidades, relaciones, eventos…) aparece
-  como una tarjeta con el plan y un botón **Aplicar**. Solo se aplica cuando lo pulsas, y Claude lo ve en tu siguiente
-  mensaje. Los cambios que borran piden confirmación.
+  como una tarjeta con el plan y un botón **Aplicar**. Solo se aplica cuando lo pulsas, y el modelo lo ve en tu
+  siguiente mensaje. Los cambios que borran piden confirmación.
 - **Código**: de momento propone el código con su archivo para copiarlo, y comprueba si compila cuando se lo pides.
 - **La clave**: pon tu clave de API de Claude en los ajustes del panel (⚙). Se guarda cifrada en tu equipo
   (`~/.stratum`, con DPAPI en Windows) y nunca en el repositorio. También puedes usar la variable
   `ANTHROPIC_API_KEY`. En los ajustes eliges el modelo: Sonnet 5.5 por defecto, Opus 5.5, Haiku 5.5 o Fable 5.2.
 - **Qué se envía**: tu mensaje, el archivo abierto y lo que lean las herramientas van a la API de Claude con tu
   clave. Cada respuesta muestra los tokens usados. `ANTHROPIC_BASE_URL` lo dirige a un proxy de tu empresa.
+- **Con GitHub Copilot**: usa el SDK oficial de Copilot, que maneja la **Copilot CLI** que tengas instalada y con la
+  sesión iniciada, así que no hace falta ninguna clave. Instálala con `winget install GitHub.Copilot` (o
+  `npm install -g @github/copilot`) e inicia sesión con `copilot login`. Los ajustes dicen con qué cuenta está
+  conectada y ofrecen los modelos de tu plan (GPT, Claude, Gemini…), con lo que gasta cada uno en peticiones premium;
+  con **Auto** elige Copilot. Solo tiene las herramientas de Stratum: ninguna de la CLI (consola, editar archivos…),
+  así que cambia el sistema igual que con Claude, con planes que aplicas tú. Si la CLI está en otra carpeta, indícala
+  en `STRATUM_COPILOT_CLI`.
 
 ## Qué genera
 
@@ -1497,7 +1505,8 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 53. ✅ IntelliSense en el editor del Studio (Roslyn: sugerencias de tipos y miembros, documentación, parámetros y errores mientras escribes).
 54. ⏳ Caché, fases 2 y 3: tareas programadas en una sola instancia (bloqueo en Redis), sesión del gateway BFF compartida y caché de salida en el gateway.
 55. ✅ Asistente en el Studio, fase A: chat lateral con Claude, las herramientas del MCP y las del Studio, contexto de la página y planes que aplicas tú.
-56. ⏳ Asistente, fases B y C: editar código con diff y comprobación de Roslyn, «Explicar este error», Copilot (Copilot SDK) y modelos locales (Ollama), historial por sistema.
+56. ⏳ Asistente, fases B y C: editar código con diff y comprobación de Roslyn, «Explicar este error», modelos locales (Ollama), historial por sistema.
 57. ✅ Explorador de archivos en Tu código, como el de Visual Studio: árbol de proyectos, pestañas, menús contextuales, plantillas, errores por archivo y protecciones.
 58. ⏳ Explorador, fase B: arrastrar y soltar (con el namespace), renombrar una clase con Roslyn en todo el código, Ctrl+P para abrir por nombre.
+59. ✅ GitHub Copilot en el asistente del Studio (Copilot SDK con la Copilot CLI de la persona), con las mismas herramientas y planes que Claude.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
