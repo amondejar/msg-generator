@@ -15,6 +15,71 @@ public static partial class ModelRules
     private static partial Regex Pascal();
 
     /// <summary>A worker has no public API: no entities (their CRUD is an API), no OpenAPI, MCP or authentication.</summary>
+    /// <summary>
+    /// What's wrong with how the backoffice shows an entity ("stratum backoffice entity"): names that aren't its
+    /// properties, a hidden required one (a new row couldn't be created), a display that isn't a simple value.
+    /// Not strict (any change of the service): a name that's gone (a property removed or renamed) is ignored, the
+    /// backoffice leaves it out; strict ("stratum backoffice entity"): it's a mistake.
+    /// </summary>
+    public static IEnumerable<string> BackofficeProblems(EntityDefinition entity, bool strict = true)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        if (entity.Backoffice is not { } settings)
+        {
+            yield break;
+        }
+
+        var names = entity.Properties.Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+        string Known(string where) => $"{entity.Name} (backoffice, {where}): las propiedades son {string.Join(", ", names)}";
+        if (settings.Display is { } display)
+        {
+            var property = entity.Properties.FirstOrDefault(p => p.Name == display);
+            if (property is null)
+            {
+                if (strict)
+                {
+                    yield return $"{Known("--display")}; no hay '{display}'.";
+                }
+            }
+            else if (property.IsList || property.Type == PropertyTypes.ObjectType)
+            {
+                yield return $"{entity.Name}.{display} no puede nombrar las filas en el backoffice (--display): es una lista o un objeto. Elige un dato simple (un texto, un número...).";
+            }
+        }
+
+        foreach (var column in settings.Columns ?? [])
+        {
+            if (strict && !names.Contains(column) && column is not ("Id" or "CreatedAt" or "UpdatedAt"))
+            {
+                yield return $"{Known("--columns")} (y Id, CreatedAt, UpdatedAt); no hay '{column}'.";
+            }
+        }
+
+        foreach (var hidden in settings.Hidden ?? [])
+        {
+            var property = entity.Properties.FirstOrDefault(p => p.Name == hidden);
+            if (property is null)
+            {
+                if (strict)
+                {
+                    yield return $"{Known("--hide")}; no hay '{hidden}'.";
+                }
+            }
+            else if (!property.Nullable && !property.IsList && property.Type != "bool")
+            {
+                yield return $"{entity.Name}.{hidden} es obligatoria: el backoffice no puede ocultarla (no se podrían crear {entity.Plural}). Hazla opcional o no la ocultes.";
+            }
+        }
+
+        foreach (var group in settings.Groups ?? [])
+        {
+            foreach (var name in group.Fields.Where(f => strict && !names.Contains(f)))
+            {
+                yield return $"{Known($"--groups '{group.Title}'")}; no hay '{name}'.";
+            }
+        }
+    }
+
     private static void ValidateKind(ServiceDefinition definition)
     {
         if (definition.Kind is { } kind)
@@ -58,6 +123,11 @@ public static partial class ModelRules
         ValidateTypes(definition, names);
         ValidatePublishedOperations(definition);
         ValidatePropertyRules(definition);
+        if (definition.Entities.SelectMany(e => BackofficeProblems(e, strict: false)).ToList() is { Count: > 0 } backofficeProblems)
+        {
+            throw new StratumException(string.Join("\n", backofficeProblems));
+        }
+
         if (Replicas.Problems(definition).ToList() is { Count: > 0 } replicaProblems)
         {
             throw new StratumException(string.Join("\n", replicaProblems));

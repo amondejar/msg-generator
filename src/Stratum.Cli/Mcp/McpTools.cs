@@ -332,6 +332,26 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["mode"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("proxy", "bff", "none"), ["description"] = "proxy, bff, o none para quitarlo." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("set_backoffice", "Backoffice del sistema",
+            "Activa o quita el backoffice del sistema: una aplicación React + TypeScript + Vite (<Sistema>.Backoffice) generada de los stratum.json de los servicios y servida por el gateway en /backoffice/. Cada entidad tiene listado (paginado, con orden, búsqueda y filtros por referencia), detalle (con sus referencias como enlaces y pestañas con lo relacionado), formulario de alta y edición (con las mismas reglas que la API, selectores con búsqueda para las referencias, value objects y listas de elementos) y un botón por operación del agregado. Inicia sesión a través del gateway en modo BFF cuando hay proveedor de identidad (lo activa si hace falta). En aspire run, Aspire instala sus paquetes (npm) y arranca Vite; desplegado, npm run build lo deja en wwwroot/backoffice del gateway. Lo regenera stratum aspire; src/custom es del usuario. Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: lo añade; false: lo quita del AppHost (la carpeta se conserva)." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
+        new("set_backoffice_entity", "Cómo se ve una entidad en el backoffice",
+            "Cambia cómo muestra el backoffice una entidad (se guarda en su stratum.json, sección backoffice): display (la propiedad que nombra cada fila, p. ej. Number), columns (las columnas del listado, en orden; admite Id, CreatedAt, UpdatedAt), hidden (propiedades que no se muestran; solo opcionales), labels (\"Propiedad=Texto\"; con el nombre de la entidad o su plural, su título) y groups (secciones del formulario: \"Título: A, B; Otro: C\"). Una lista vacía (\"\") lo vuelve al valor por defecto; reset lo borra todo. Sin apply muestra cómo se ve ahora. " + PlanNote,
+            new JsonObject
+            {
+                ["entity"] = Text("La entidad: Order, o servicio.Entidad si hay varias con ese nombre."),
+                ["display"] = Text("Propiedad que nombra cada fila."),
+                ["columns"] = Text("Columnas del listado: \"Number, CustomerId, Total\"."),
+                ["hidden"] = Text("Propiedades ocultas: \"Notes\"."),
+                ["labels"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Etiquetas \"Propiedad=Texto\" (Texto vacío: quita la etiqueta)." },
+                ["groups"] = Text("Secciones del formulario: \"Datos: Number, CustomerId; Importes: Total\"."),
+                ["reset"] = new JsonObject { ["type"] = "boolean", ["description"] = "Vuelve a mostrarla toda por defecto." },
+                ["apply"] = Apply(),
+            }, ["entity"], ReadOnly: false),
         new("set_monolith", "Monolito modular",
             "Ejecuta el sistema como un monolito modular (on) o como microservicios (off). En monolito, el gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio Program (el código del usuario, sus migraciones) y su base de datos en el mismo servidor; los eventos van de un módulo a otro dentro del proceso (sin Kafka, con el outbox y el inbox de cada uno). Los servicios no cambian: se puede volver a microservicios cuando se quiera. Activa el gateway (proxy) si no lo había. Con extract / include (y el monolito ya activo) saca un solo servicio del monolito a su propio microservicio, con su base de datos, o lo vuelve a meter; si un servicio de fuera usa mensajería, los eventos de todos pasan por el broker del sistema. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -492,6 +512,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_deploy" => SetDeploy(args, apply),
             "set_gateway" => SetGateway(args, apply),
             "set_monolith" => SetMonolith(args, apply),
+            "set_backoffice" => SetBackoffice(args, apply),
+            "set_backoffice_entity" => SetBackofficeEntity(args, apply),
             "github_status" => Run(["github", "status", "--path", root]),
             "github_repos" => Run(["github", "repos", .. args["owner"] is JsonValue who && who.GetValue<string>() is { Length: > 0 } login ? new[] { "--owner", login } : []]),
             "github_connect" => apply
@@ -922,6 +944,54 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return Run(mode == "none" ? ["gateway", "off", "--path", root] : ["gateway", "on", mode, "--path", root]);
+    }
+
+    private ToolOutcome SetBackoffice(JsonObject args, bool apply)
+    {
+        var on = args["on"]?.GetValue<bool>();
+        if (!apply || on is null)
+        {
+            var output = new StringWriter();
+            global::Stratum.Cli.Cli.Run(["backoffice", "status", "--path", root], output);
+            return new(output.ToString().TrimEnd() + (on is null ? string.Empty
+                : $"\n{(on == true ? "Se añadiría el backoffice (y el gateway, si no lo hay)" : "Se quitaría el backoffice del AppHost (la carpeta se conserva)")}. Repite con \"apply\": true."));
+        }
+
+        return Run(["backoffice", on == true ? "on" : "off", "--path", root]);
+    }
+
+    private ToolOutcome SetBackofficeEntity(JsonObject args, bool apply)
+    {
+        var command = new List<string> { "backoffice", "entity", Str(args, "entity"), "--path", root };
+        if (!apply)
+        {
+            var output = new StringWriter();
+            global::Stratum.Cli.Cli.Run([.. command], output);
+            return new(output.ToString().TrimEnd() + "\n(Plan: no se ha cambiado nada. Repite con \"apply\": true.)");
+        }
+
+        foreach (var (key, option) in new[] { ("display", "--display"), ("columns", "--columns"), ("hidden", "--hide"), ("groups", "--groups") })
+        {
+            if (args[key] is JsonValue value && value.TryGetValue<string>(out var text))
+            {
+                command.AddRange([option, text]);
+            }
+        }
+
+        if (args["labels"] is JsonArray labels)
+        {
+            foreach (var label in labels)
+            {
+                command.AddRange(["--label", label!.GetValue<string>()]);
+            }
+        }
+
+        if (args["reset"]?.GetValue<bool>() == true)
+        {
+            command.Add("--reset");
+        }
+
+        return Run([.. command]);
     }
 
     private ToolOutcome SetIdentity(JsonObject args, bool apply)

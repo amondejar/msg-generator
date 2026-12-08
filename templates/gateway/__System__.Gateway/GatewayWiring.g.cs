@@ -24,6 +24,10 @@ namespace {{System}}.Gateway;
 /// <item><c>/api/v1/&lt;entities&gt;/...</c> → the service that has that entity (GatewayRoutes.g.cs).</item>
 /// <item><c>/services/&lt;service&gt;/...</c> → any endpoint of a service, without the prefix (Scalar, MCP, health...).</item>
 /// <item>The frontend: the files of wwwroot (a single-page app), or its dev server (Gateway:Frontend:Url).</item>
+// @stratum:if backoffice
+/// <item>The backoffice ("stratum backoffice") at /backoffice/: its dev server (Gateway:Backoffice:Url, set by the AppHost)
+/// or its build in wwwroot/backoffice.</item>
+// @stratum:end
 // @stratum:if bff
 /// <item>The frontend's session (BFF): /bff/login, /bff/logout and /bff/user; the gateway keeps the tokens in an
 /// encrypted cookie and sends the access token to the services. API calls need the X-CSRF header.</item>
@@ -54,6 +58,12 @@ internal static class GatewayWiring
     private const string CorsPolicy = "gateway-frontend";
 
     private const string FrontendCluster = "frontend";
+    // @stratum:if backoffice
+
+    public const string BackofficePrefix = "/backoffice";
+
+    private const string BackofficeCluster = "backoffice";
+    // @stratum:end
 
     public static WebApplicationBuilder AddGateway(this WebApplicationBuilder builder)
     {
@@ -67,8 +77,13 @@ internal static class GatewayWiring
         // @stratum:end
 
         var frontend = builder.Configuration["Gateway:Frontend:Url"];
+        var routes = Routes(frontend);
+        var clusters = Clusters(frontend);
+        // @stratum:if backoffice
+        Backoffice(builder.Configuration["Gateway:Backoffice:Url"], routes, clusters);
+        // @stratum:end
         builder.Services.AddReverseProxy()
-            .LoadFromMemory(Routes(frontend), Clusters(frontend))
+            .LoadFromMemory(routes, clusters)
             .AddServiceDiscoveryDestinationResolver()
             .AddTransforms(transforms => transforms.AddRequestTransform(ForwardAsync));
 
@@ -107,8 +122,18 @@ internal static class GatewayWiring
         app.Use(RequireCsrfHeader);
         // @stratum:end
 
+        // @stratum:if backoffice
+        // With its dev server ("aspire run"), /backoffice/ is the server's: never an old build left in wwwroot/backoffice.
+        var backofficeServer = !string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]);
+        app.UseWhen(context => !backofficeServer || !context.Request.Path.StartsWithSegments(BackofficePrefix), files =>
+        {
+            files.UseDefaultFiles();
+            files.UseStaticFiles();                     // the frontend's build, in wwwroot (and the backoffice's, in wwwroot/backoffice)
+        });
+        // @stratum:else
         app.UseDefaultFiles();
         app.UseStaticFiles();                           // the frontend's build, in wwwroot
+        // @stratum:end
 
         app.MapStratumDefaultEndpoints();               // /health/live, /health/ready
         // @stratum:if bff
@@ -127,6 +152,14 @@ internal static class GatewayWiring
             app.MapGet("/gateway/routes", () => Results.Ok(Describe(app.Configuration))).ExcludeFromDescription();
         }
 
+        // @stratum:if backoffice
+        app.MapGet(BackofficePrefix, () => Results.Redirect(BackofficePrefix + "/")).ExcludeFromDescription();
+        if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]))
+        {
+            app.MapFallbackToFile(BackofficePrefix + "/{**rest}", "backoffice/index.html");   // its build (npm run build): its routes load its index.html
+        }
+
+        // @stratum:end
         if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Frontend:Url"]))
         {
             app.MapFallbackToFile("index.html");        // a single-page app: its own routes (/orders/42) load index.html
@@ -197,12 +230,33 @@ internal static class GatewayWiring
         return clusters;
     }
 
+    // @stratum:if backoffice
+    /// <summary>The backoffice's dev server (in "aspire run"): /backoffice/... goes to it, before the frontend.</summary>
+    private static void Backoffice(string? url, List<RouteConfig> routes, List<ClusterConfig> clusters)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return;   // deployed: its build, in wwwroot/backoffice
+        }
+
+        routes.Add(new RouteConfig { RouteId = BackofficeCluster, ClusterId = BackofficeCluster, Order = 900, Match = new RouteMatch { Path = BackofficePrefix + "/{**rest}" } });
+        clusters.Add(new ClusterConfig
+        {
+            ClusterId = BackofficeCluster,
+            Destinations = new Dictionary<string, DestinationConfig>(StringComparer.Ordinal) { [BackofficeCluster] = new() { Address = url } },
+        });
+    }
+
+    // @stratum:end
     private static object Describe(IConfiguration configuration) => new
     {
         mode = Mode,
         api = GatewayRoutes.Entities.Select(e => new { path = $"{ApiPrefix}/v1/{e.Route}", service = e.Service }),
         services = GatewayRoutes.Services.Keys.Select(s => new { path = $"{ServicesPrefix}/{s}", service = s }),
         frontend = string.IsNullOrWhiteSpace(configuration["Gateway:Frontend:Url"]) ? "wwwroot" : configuration["Gateway:Frontend:Url"],
+        // @stratum:if backoffice
+        backoffice = string.IsNullOrWhiteSpace(configuration["Gateway:Backoffice:Url"]) ? "wwwroot/backoffice" : configuration["Gateway:Backoffice:Url"],
+        // @stratum:end
         cors = Origins(configuration),
     };
 

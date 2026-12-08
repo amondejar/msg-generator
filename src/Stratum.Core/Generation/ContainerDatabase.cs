@@ -133,7 +133,7 @@ public static class ContainerDatabase
             return ((running.Count > 0 ? running : candidates).OrderByDescending(r => r.Created).First(), null);
         }
 
-        return (null, $"Hay varios contenedores de {server} ({string.Join(", ", candidates.Select(r => r.Name))}) y no sé cuál es el de este sistema. " +
+        return (null, $"Hay varios contenedores de {server} ({string.Join(", ", candidates.Select(r => r.Name))}) y no sé cuál es el de este sistema{(appHost is null ? string.Empty : $" (ninguno tiene la etiqueta {AppHostLabel}={appHost} ni un volumen de {appHost})")}. " +
                       "Ejecuta el sistema una vez con esta versión de Stratum (Ejecutar sistema o aspire run): su contenedor queda marcado y no habrá dudas.");
     }
 

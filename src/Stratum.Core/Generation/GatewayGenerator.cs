@@ -149,7 +149,8 @@ public static partial class GatewayGenerator
 
     /// <summary>Creates or updates the gateway project; returns the notes for the user (routes left out).</summary>
     internal static IReadOnlyList<string> Generate(
-        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, MonolithLayout? layout = null)
+        string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, MonolithLayout? layout = null,
+        bool backoffice = false)
     {
         var monolith = layout is not null;
         var modules = layout?.Modules(services) ?? [];
@@ -188,6 +189,7 @@ public static partial class GatewayGenerator
             {
                 "bff" => forMode == Bff,
                 "monolith" => monolith,
+                "backoffice" => backoffice,
                 _ => throw new StratumException($"Condición desconocida '{feature}' en la plantilla gateway/{file.Path}."),
             }, $"gateway/{file.Path}");
 

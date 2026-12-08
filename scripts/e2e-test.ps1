@@ -100,7 +100,19 @@ function Remove-E2eContainers([string]$runtime) {
     }
 }
 
-function Short([string]$text) { if ($text -and $text.Length -gt 400) { $text.Substring(0, 400) + '...' } else { $text } }
+# What the container runtime has (every container: state, how long, labels, volumes), when the system doesn't start or
+# Stratum can't find its database server: most of those failures come from Docker itself (stopped, out of disk or memory).
+function Show-Containers([string]$runtime) {
+    Write-Host '  --- containers ---'
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $runtime ps -a --no-trunc --format '{{.Names}} | {{.Image}} | {{.Status}} | {{.Labels}} | {{.Mounts}}' 2>&1 | ForEach-Object { "  $_" } | Out-Host
+        & $runtime system df 2>&1 | ForEach-Object { "  $_" } | Out-Host
+    } finally { $ErrorActionPreference = $eap }
+}
+
+function Short([string]$text) { if ($text -and $text.Length -gt 1500) { $text.Substring(0, 1500) + '...' } else { $text } }
 
 try {
     Write-Host '> End to end (a system running for real)' -ForegroundColor Cyan
@@ -197,7 +209,14 @@ try {
         if ($elapsed -ge $nextNote) { Write-Host "  ... ${elapsed}s"; $nextNote += 60 }
         Start-Sleep -Seconds 5
     }
-    if (-not $ready) { Fail "the system isn't ready after ${TimeoutSeconds}s" }
+    if (-not $ready) {
+        foreach ($url in @("$gateway/health/ready", "$gateway/services/catalog/health/ready", "$gateway/services/orders/health/ready", "$worker/health/ready")) {
+            $check = Call GET $url
+            Write-Host "  $url -> $($check.Status) $(Short $check.Body)"
+        }
+        Show-Containers $runtime
+        Fail "the system isn't ready after ${TimeoutSeconds}s"
+    }
     Pass 'running: gateway, Catalog, Orders and the Mailer worker ready (Postgres and Kafka in containers)'
 
     # Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
@@ -285,7 +304,7 @@ try {
         if ($health.Status -eq 200) { $ready = $true; break }   # the gateway is ready when every module is
         Start-Sleep -Seconds 5
     }
-    if (-not $ready) { Fail "the monolith isn't ready after ${TimeoutSeconds}s: $(Short $health.Body)" }
+    if (-not $ready) { Show-Containers $runtime; Fail "the monolith isn't ready after ${TimeoutSeconds}s: $(Short $health.Body)" }
     Pass 'monolith running: one process, ready when its modules are'
 
     $desk = Call POST "$gateway/api/v1/products" '{"name":"Desk","price":120}'
@@ -331,7 +350,11 @@ try {
     Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 10
     $extracted = Get-DotnetOutput $Stratum monolith extract Orders --move-data --yes --path $sys
-    if ($LASTEXITCODE -ne 0 -or -not $extracted.Contains('Orders: esquema orders movido de e2e-db a orders-db')) { $extracted | Out-Host; Fail 'stratum monolith extract Orders --move-data' }
+    if ($LASTEXITCODE -ne 0 -or -not $extracted.Contains('Orders: esquema orders movido de e2e-db a orders-db')) {
+        $extracted | Out-Host
+        Show-Containers $runtime
+        Fail 'stratum monolith extract Orders --move-data'
+    }
     Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
     $AppHost = Start-AppHost
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)

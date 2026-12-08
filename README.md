@@ -335,6 +335,44 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
 - Traza única: frontend → gateway → servicio en el dashboard de Aspire, con el mismo `X-Correlation-ID`.
 - En el Studio: **Ejecutar → Gateway (BFF)**. Asistentes de IA: `set_gateway`.
 
+### Backoffice (`stratum backoffice`) (0.68)
+
+Un panel de gestión de todo el sistema, generado de los `stratum.json` de sus servicios y servido por el gateway en
+**`/backoffice/`**: React + TypeScript + Vite, en la carpeta `Shop.Backoffice` junto al AppHost.
+
+```bash
+stratum backoffice on            # crea Shop.Backoffice, lo añade al AppHost y trae el gateway (BFF con Keycloak)
+stratum backoffice               # estado y dirección
+stratum backoffice entity Order --display Number --columns "Number, CustomerId, Total" --hide Notes \
+  --label "Number=Nº de pedido" --label "Orders=Pedidos" --groups "Datos: Number, CustomerId; Importes: Total, Lines"
+stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
+```
+
+| Página | Qué hace |
+| --- | --- |
+| Inicio | Las entidades de cada servicio, con cuántas filas tienen. |
+| Listado | Paginado, columnas ordenables, buscador y filtros por referencia (`?customerId=`), como la API. |
+| Detalle | Sus datos (las referencias como enlaces con su nombre, los value objects y las listas de elementos), pestañas con lo que apunta a él (los pedidos de un cliente, con «Nuevo» ya enlazado), editar, borrar y un botón por operación del agregado (con sus parámetros y el 422 de tu regla). |
+| Formulario | Alta y edición con las mismas reglas que la API mientras escribes (obligatorio, longitud, formato, patrón, mínimo y máximo); los 400 de la API se marcan en su campo. Enumerados en desplegable, referencias con un buscador, N–M como fichas, value objects y elementos juntos, fechas con calendario. |
+
+- **Sesión**: con el gateway en modo BFF, se inicia sesión con su proveedor (en local, el Keycloak del sistema: `demo` /
+  `demo`); el backoffice manda `X-CSRF` y la cookie se queda en el gateway. Sin proveedor de identidad, el gateway va en
+  modo proxy y el backoffice no pide sesión.
+- **Arrancarlo**: `aspire run`. Aspire instala sus paquetes (`npm install`) y arranca Vite (recarga en caliente); el
+  gateway le pasa `/backoffice/`. Hace falta Node.js 22 o posterior.
+- **Desplegarlo**: `npm run build` en `Shop.Backoffice` comprueba los tipos y lo deja en `Shop.Gateway/wwwroot/backoffice`:
+  se despliega con el gateway.
+- **Lo generado** (`src/stratum/*.g.*`, se regenera con `stratum aspire`): el modelo del sistema, las páginas y un
+  **cliente tipado** de la API de cada servicio (`import { orders } from "./stratum/api/index.g"`), útil también para tus
+  frontends.
+- **Lo tuyo** (`src/custom/`, Stratum no lo toca): el título, páginas propias en el menú (`routes`), sustituir el listado,
+  el detalle o el formulario de una entidad (`pages`), cómo se ve o se edita un campo (`cells`, `fields`) y tus estilos
+  (las variables `--bo-*`). `package.json`, `vite.config.ts` y `src/main.tsx` también son tuyos.
+- **Sin código**, en el `stratum.json` de cada servicio (sección `backoffice` de la entidad): el campo que nombra cada fila
+  (por defecto, su primer texto: `Name`, `Title`...), las columnas, los campos ocultos (solo opcionales), las etiquetas y
+  los grupos del formulario. Asistentes de IA: `set_backoffice` y `set_backoffice_entity`.
+
+
 ### Monolito modular (`stratum monolith`)
 
 El mismo sistema, desplegado como **un solo proceso**: el gateway ejecuta cada servicio como un módulo suyo.
@@ -1611,4 +1649,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 61. ✅ Escenarios, fase A: flujos de negocio de punta a punta (`scenarios/*.scenario.json`) ejecutados contra el sistema arrancado, desde la CLI (con informe JUnit), el Studio (editor con esquema y progreso en vivo, «Guardar como escenario» desde las trazas) y el MCP.
 62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
 63. ✅ Value objects: `stratum valueobject` (records iguales por valor y válidos desde su constructor, con un archivo tuyo para su comportamiento), guardados como *complex types* de EF Core 10 (columnas de la entidad, opcionales, listas en JSON) y los de un solo campo como una columna con conversión; en el Studio y en MCP.
+64. ✅ Backoffice, fase A: `stratum backoffice`, React + TypeScript + Vite generado de los servicios y servido por el gateway (listados, detalle con lo relacionado, formularios con las reglas de la API, operaciones), cliente tipado de la API, ajustes por entidad y `src/custom` para lo tuyo.
+65. ⏳ Backoffice, fase B: permisos por rol del realm, una página Backoffice en el Studio y tests de pantalla generados. Fase C: historial de cambios, exportar a CSV y acciones en lote.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

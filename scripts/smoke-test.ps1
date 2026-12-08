@@ -1017,6 +1017,40 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($realmText.Contains('"clientId": "shop-scenarios"') -and $realmText.Contains('"directAccessGrantsEnabled": true')) {
         Pass 'identity: the realm has the scenarios'' client (password grant, for "as" in scenario requests)'
     } else { Fail 'identity scenarios client' }
+    # Backoffice (stratum backoffice): React + TypeScript + Vite from the services, served by the gateway at /backoffice/.
+    # Stays on: the online AppHost build below compiles it (AddViteApp) and the gateway's routes for it.
+    $boOut = Get-DotnetOutput $StratumDll backoffice on --path $sys
+    $bo = Join-Path $sys 'Shop.Backoffice'
+    $boEntity = Get-DotnetOutput $StratumDll backoffice entity Order --display Number --columns 'Number, Total, CreatedAt' --label 'Number=Num' --path $sys
+    $boBad = Get-DotnetOutput $StratumDll backoffice entity Order --hide Number --path $sys
+    $boModel = Get-Content (Join-Path $bo 'src\stratum\model.g.ts') -Raw
+    $boHost = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if ($boOut -like '*backoffice Shop.Backoffice*BFF*' -and $boEntity -like '*columnas: Number, Total, CreatedAt*' -and $boBad -like '*no puede ocultarla*' `
+        -and $boHost -like '*builder.AddViteApp("backoffice", "../Shop.Backoffice")*' -and $boHost -like '*Gateway__Backoffice__Url*' `
+        -and $boModel -like '*"key": "orders.Order"*' -and $boModel -like '*"label": "Num"*' `
+        -and (Test-Path (Join-Path $bo 'package.json')) -and (Test-Path (Join-Path $bo 'src\custom\index.tsx')) -and (Test-Path (Join-Path $bo 'src\stratum\api\orders.g.ts'))) {
+        Pass 'backoffice: React + Vite app from the model (typed client, AppHost with Vite, gateway at /backoffice/), entity settings'
+    } else { Write-Host $boOut; Write-Host $boEntity; Write-Host $boBad; Fail 'backoffice' }
+    if (Get-Command npm -ErrorAction SilentlyContinue) {
+        Push-Location $bo
+        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # npm writes its warnings to stderr
+        try {
+            & npm install --no-audit --no-fund 2>&1 | ForEach-Object { "$_" } | Set-Content (Join-Path $work 'npm.log')
+            $npmInstall = $LASTEXITCODE
+            $npmBuild = 1
+            if ($npmInstall -eq 0) {
+                & npm run build 2>&1 | ForEach-Object { "$_" } | Set-Content (Join-Path $work 'backoffice-build.log')
+                $npmBuild = $LASTEXITCODE
+            }
+        } finally { $ErrorActionPreference = $eap; Pop-Location }
+        if ($npmInstall -ne 0) {
+            Write-Host '  - backoffice build skipped (npm install failed: see npm.log)'
+        } elseif ($npmBuild -eq 0 -and (Test-Path (Join-Path $sys 'Shop.Gateway\wwwroot\backoffice\index.html'))) {
+            Pass 'backoffice: npm run build (TypeScript checks the generated model and client) into the gateway wwwroot/backoffice'
+        } else { Get-Content (Join-Path $work 'backoffice-build.log') -Tail 30 | Write-Host; Fail 'backoffice build' }
+    } else {
+        Write-Host '  - backoffice build skipped (Node.js / npm not installed)'
+    }
     # Scenarios: written against the model (stratum scenario new / check). Running them needs the system running.
     $scFolder = Join-Path $sys 'scenarios'
     New-Item -ItemType Directory -Force -Path $scFolder | Out-Null

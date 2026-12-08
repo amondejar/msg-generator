@@ -136,6 +136,9 @@ public sealed record EntityDefinition
     /// <summary>Business operations of the aggregate (clean-ddd only).</summary>
     public IReadOnlyList<EntityOperation>? Operations { get; init; }
 
+    /// <summary>How the system's backoffice shows it ("stratum backoffice entity"): null = everything by default.</summary>
+    public BackofficeSettings? Backoffice { get; init; }
+
     /// <summary>References to one row of another entity (1–N, 1–1): a foreign key column.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public IEnumerable<PropertyDefinition> References => Properties.Where(p => p.References is not null && !p.IsList);
@@ -337,4 +340,37 @@ public sealed record ReplicaDefinition
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string Plural => Entity + "Replicas";
+}
+
+/// <summary>
+/// How the backoffice ("stratum backoffice") shows an entity. Every field is optional: without it, the entity is shown
+/// whole, in the order of its properties, with labels made from their names.
+/// </summary>
+public sealed record BackofficeSettings
+{
+    /// <summary>The property that names a row where it's referenced ("Customer: Ana López"); by default its first text (Name, Title...).</summary>
+    public string? Display { get; init; }
+
+    /// <summary>The columns of its list, in order; by default the display property and its first simple fields.</summary>
+    public IReadOnlyList<string>? Columns { get; init; }
+
+    /// <summary>Properties it doesn't show (lists, details and forms): they keep their value when edited.</summary>
+    public IReadOnlyList<string>? Hidden { get; init; }
+
+    /// <summary>Labels of its properties ("Number" → "Nº de pedido"), and of the entity itself under its own name.</summary>
+    public IReadOnlyDictionary<string, string>? Labels { get; init; }
+
+    /// <summary>Sections of its form, in order ("Datos": Number, CustomerId); what isn't in any goes at the end.</summary>
+    public IReadOnlyList<BackofficeGroup>? Groups { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsEmpty => Display is null && Columns is null && Hidden is null && Labels is null && Groups is null;
+}
+
+/// <summary>A section of the backoffice's form of an entity.</summary>
+public sealed record BackofficeGroup
+{
+    public required string Title { get; init; }
+
+    public required IReadOnlyList<string> Fields { get; init; }
 }

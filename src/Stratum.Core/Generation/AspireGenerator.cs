@@ -22,6 +22,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
     /// <summary>The identity provider for development (keycloak), or null.</summary>
     public string? Identity { get; init; }
 
+    /// <summary>The system has its backoffice ("stratum backoffice"), served by the gateway at /backoffice/.</summary>
+    public bool Backoffice { get; init; }
+
     /// <summary>Things to know (routes of the gateway left out...).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 
@@ -262,7 +265,7 @@ public static class AspireGenerator
     /// <param name="cache">The cache server (redis, valkey or garnet) of the services with "cache"; null keeps the AppHost's.</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -328,6 +331,24 @@ public static class AspireGenerator
             : CacheStores.FirstOrDefault(c => c.Equals(cache.Trim(), StringComparison.OrdinalIgnoreCase))
               ?? throw new StratumException($"No conozco el servidor de caché '{cache}'. Hay: {string.Join(", ", CacheStores)}.");
 
+        // The backoffice ("stratum backoffice") is served by the gateway: it brings one, in BFF mode when there is an
+        // identity provider (the gateway signs the user in and keeps the session).
+        var withBackoffice = backoffice ?? BackofficeGenerator.Enabled(root, appHostName);
+        if (withBackoffice)
+        {
+            if (gateway is null)
+            {
+                gateway = gatewayRequested is not null && gatewayRequested.Trim().ToLowerInvariant() is "" or "none" or "off"
+                    ? throw new StratumException("El backoffice lo sirve el gateway, así que no se puede quitar. Primero: stratum backoffice off.")
+                    : identity is not null ? GatewayGenerator.Bff : GatewayGenerator.Proxy;
+            }
+            else if (gateway == GatewayGenerator.Proxy && identity is not null)
+            {
+                throw new StratumException("El backoffice inicia sesión a través del gateway en modo BFF, y el gateway está en modo proxy (el frontend manda su propio token). " +
+                                           "Pásalo a BFF con stratum gateway on bff (cambia también cómo inicia sesión tu frontend) o quita el backoffice (stratum backoffice off).");
+            }
+        }
+
         var appHost = $"{appHostName}.AppHost";
         var created = new List<string>();
         var updated = new List<string>();
@@ -356,7 +377,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -377,6 +398,11 @@ public static class AspireGenerator
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumMonolith>[^<]*</StratumMonolith>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumExtracted>[^<]*</StratumExtracted>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumCache>[^<]*</StratumCache>[ \t]*\r?\n?", string.Empty);
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumBackoffice>[^<]*</StratumBackoffice>[ \t]*\r?\n?", string.Empty);
+            if (!withBackoffice)
+            {
+                cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<PackageReference Include=\"Aspire\\.Hosting\\.JavaScript\"[^>]*/>[ \t]*\r?\n?", string.Empty);
+            }
             if (UsesCache(services))
             {
                 // Another cache server chosen ("stratum cache store"): its package replaces the previous one.
@@ -387,7 +413,7 @@ public static class AspireGenerator
             }
 
             var extractedValue = asMonolith && outside.Count > 0 ? string.Join(';', outside.Order(StringComparer.Ordinal)) : null;
-            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway), ("StratumCache", cache) })
+            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway), ("StratumCache", cache), ("StratumBackoffice", withBackoffice ? "true" : null) })
             {
                 if (value is not null
                     && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
@@ -472,15 +498,21 @@ public static class AspireGenerator
             }
         }
 
-        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout);
+        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout, withBackoffice);
+        if (withBackoffice)
+        {
+            BackofficeGenerator.Generate(root, appHostName, services, gateway!, created, updated);
+        }
+
         var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache));
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Notes = notes, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
-    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null)
+    private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null,
+        bool backoffice = false)
     {
         var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -540,7 +572,12 @@ public static class AspireGenerator
             + (layout is null ? string.Empty : "    <StratumMonolith>true</StratumMonolith>\n")
             + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
             + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n")
-            + (cache is null ? string.Empty : $"    <StratumCache>{cache}</StratumCache>\n");
+            + (cache is null ? string.Empty : $"    <StratumCache>{cache}</StratumCache>\n")
+            + (backoffice ? "    <StratumBackoffice>true</StratumBackoffice>\n" : string.Empty);
+        if (backoffice)
+        {
+            packages.Append($"    <PackageReference Include=\"Aspire.Hosting.JavaScript\" Version=\"{AspireVersion}\" />\n");
+        }
 
         // Relative to the AppHost folder; absolute for a service on another drive.
         var projects = string.Concat(services.Select(s =>
@@ -603,7 +640,8 @@ public static class AspireGenerator
             """;
     }
 
-    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null)
+    private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null,
+        bool backoffice = false)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -834,6 +872,11 @@ public static class AspireGenerator
         {
             var property = services.Any(s => Property(s) == "Gateway") ? "SystemGateway" : "Gateway";
             body.Append(GatewayGenerator.AppHostLines(appHostName, services, "systemGateway", Variable, layout, SharedVariable));
+            if (backoffice)
+            {
+                body.Append(BackofficeGenerator.AppHostLines(appHostName, services, "systemGateway"));
+            }
+
             if (replicaReferences.Count > 0 && monolith)
             {
                 body.Append(string.Concat(replicaReferences)).Append('\n');   // after the gateway: they may need its address

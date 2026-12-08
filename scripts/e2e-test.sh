@@ -247,7 +247,7 @@ done
 # One module out ("stratum monolith extract Orders --move-data"): Orders becomes a microservice next to the monolith, with
 # its schema in its own database (orders-db); its events, and the other modules', go through Kafka again.
 stop_apphost
-"${MSG[@]}" monolith extract Orders --move-data --yes --path "$SYS" >"$WORK/extract.log" 2>&1 || { cat "$WORK/extract.log"; fail "stratum monolith extract Orders --move-data"; }
+"${MSG[@]}" monolith extract Orders --move-data --yes --path "$SYS" >"$WORK/extract.log" 2>&1 || { cat "$WORK/extract.log"; "$RUNTIME" ps -a --no-trunc --filter name=postgres --format '{{.Names}} | {{.State}} | {{.Labels}} | {{.Mounts}}' 2>&1 | sed 's/^/  /'; fail "stratum monolith extract Orders --move-data"; }
 grep -q 'Orders: esquema orders movido de e2e-db a orders-db' "$WORK/extract.log" || { cat "$WORK/extract.log"; fail "extract: orders' data not moved"; }
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds with Orders out of the monolith"; }
 start_apphost

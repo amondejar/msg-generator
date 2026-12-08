@@ -95,6 +95,8 @@ internal static partial class Cli
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
           stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
+          stratum backoffice [status] | on | off | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
+                                                 Backoffice del sistema (React + Vite) servido por el gateway en /backoffice/
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
                                                  Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
@@ -212,6 +214,7 @@ internal static partial class Cli
             "monolith" => Monolith(args[1..], output),
             "github" => GitHub(args[1..], output),
             "scenario" or "scenarios" => Scenarios(args[1..], output),
+            "backoffice" => Backoffice(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
             "identity" => Identity(args[1..], output),
             "cache" => CacheCommand(args[1..], output),
@@ -1185,6 +1188,242 @@ internal static partial class Cli
             default:
                 throw new StratumException(usage);
         }
+    }
+
+    /// <summary>
+    /// "stratum backoffice": the system's backoffice (Shop.Backoffice, React + TypeScript + Vite), generated from the
+    /// stratum.json of its services and served by the gateway at /backoffice/. "entity" sets how an entity is shown.
+    /// </summary>
+    private static int Backoffice(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum backoffice [status] | on | off | entity <Entidad|servicio.Entidad> [--display Propiedad] [--columns \"A, B\"] [--hide \"C\"] [--label \"A=Texto\"]... [--groups \"Título: A, B; Otro: C\"] [--reset]  [--path <carpeta del sistema>]";
+        var root = ".";
+        var positional = new List<string>();
+        string? display = null, columns = null, hide = null, groups = null;
+        var labels = new List<string>();
+        var reset = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": root = Value(args, ref i, args[i]); break;
+                case "--display": display = Value(args, ref i, args[i]); break;
+                case "--columns": columns = Value(args, ref i, args[i]); break;
+                case "--hide": hide = Value(args, ref i, args[i]); break;
+                case "--groups": groups = Value(args, ref i, args[i]); break;
+                case "--label": labels.Add(Value(args, ref i, args[i])); break;
+                case "--reset": reset = true; break;
+                default:
+                    if (args[i].StartsWith('-'))
+                    {
+                        throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+                    }
+
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        if (ServiceGenerator.FindDefinition(root) is not null)
+        {
+            throw new StratumException("Esta carpeta es un servicio. El backoffice es del sistema: ejecútalo en la carpeta que contiene tus servicios (o usa --path).");
+        }
+
+        var action = positional.Count == 0 ? "status" : positional[0].ToLowerInvariant();
+        var name = AspireGenerator.DefaultSystemName(root);
+        var services = AspireGenerator.Discover(root);
+        switch (action)
+        {
+            case "status":
+                if (!BackofficeGenerator.Enabled(root, name))
+                {
+                    output.WriteLine("El sistema no tiene backoffice. Añádelo: stratum backoffice on (React + Vite, servido por el gateway en /backoffice/).");
+                    return 0;
+                }
+
+                PrintBackoffice(output, root, name, services);
+                return 0;
+
+            case "on" or "off":
+            {
+                if (positional.Count > 1)
+                {
+                    throw new StratumException(usage);
+                }
+
+                var result = AspireGenerator.Generate(root, name, services, backoffice: action == "on");
+                output.WriteLine(result.Backoffice
+                    ? $"✔ {result.AppHostName}: backoffice {BackofficeGenerator.ProjectName(name)}, servido por el gateway ({(result.Gateway == GatewayGenerator.Bff ? "BFF: inicia sesión con el proveedor de identidad" : "proxy: sin inicio de sesión")})"
+                    : $"✔ {result.AppHostName}: sin backoffice (la carpeta {BackofficeGenerator.ProjectName(name)} se conserva: bórrala si ya no la quieres)");
+                foreach (var file in result.Created.Where(f => !f.Contains("/src/stratum/", StringComparison.Ordinal)))
+                {
+                    output.WriteLine($"  + {file}");
+                }
+
+                var runtime = result.Created.Concat(result.Updated).Count(f => f.Contains("/src/stratum/", StringComparison.Ordinal));
+                if (runtime > 0)
+                {
+                    output.WriteLine($"  ~ {runtime} archivo(s) generados en {BackofficeGenerator.ProjectName(name)}/src/stratum");
+                }
+
+                foreach (var file in result.Updated.Where(f => !f.Contains("/src/stratum/", StringComparison.Ordinal)))
+                {
+                    output.WriteLine($"  ~ {file}");
+                }
+
+                if (result.Backoffice)
+                {
+                    output.WriteLine();
+                    PrintBackoffice(output, root, name, services);
+                }
+
+                return 0;
+            }
+
+            case "entity":
+            {
+                if (positional.Count != 2)
+                {
+                    throw new StratumException(usage);
+                }
+
+                var (service, entity) = FindBackofficeEntity(services, positional[1]);
+                var current = entity.Backoffice ?? new BackofficeSettings();
+                string Property(string text, string option) =>
+                    entity.Properties.FirstOrDefault(p => p.Name.Equals(text.Trim(), StringComparison.OrdinalIgnoreCase))?.Name
+                    ?? (option == "--columns" && text.Trim().ToLowerInvariant() is "id" or "createdat" or "updatedat" ? ServiceName.Normalize(text.Trim()) : null)
+                    ?? throw new StratumException($"{entity.Name} no tiene la propiedad '{text.Trim()}' ({option}). Tiene: {string.Join(", ", entity.Properties.Select(p => p.Name))}.");
+                List<string>? Names(string? text, string option) => text is null ? null
+                    : text.Trim().Length == 0 ? []
+                    : [.. text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(n => Property(n, option))];
+
+                var updatedSettings = reset ? new BackofficeSettings() : current;
+                if (display is not null)
+                {
+                    updatedSettings = updatedSettings with { Display = display.Trim().Length == 0 ? null : Property(display, "--display") };
+                }
+
+                if (Names(columns, "--columns") is { } chosenColumns)
+                {
+                    updatedSettings = updatedSettings with { Columns = chosenColumns.Count == 0 ? null : chosenColumns };
+                }
+
+                if (Names(hide, "--hide") is { } hidden)
+                {
+                    updatedSettings = updatedSettings with { Hidden = hidden.Count == 0 ? null : hidden };
+                }
+
+                if (groups is not null)
+                {
+                    updatedSettings = updatedSettings with
+                    {
+                        Groups = groups.Trim().Length == 0 ? null
+                            : [.. groups.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(g =>
+                            {
+                                var colon = g.IndexOf(':', StringComparison.Ordinal);
+                                return colon <= 0
+                                    ? throw new StratumException($"Cada grupo es \"Título: Propiedad, Propiedad\" (separados por ;): '{g}'.")
+                                    : new BackofficeGroup { Title = g[..colon].Trim(), Fields = Names(g[(colon + 1)..], "--groups") ?? [] };
+                            })],
+                    };
+                }
+
+                if (labels.Count > 0)
+                {
+                    var all = new Dictionary<string, string>(updatedSettings.Labels ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+                    foreach (var label in labels)
+                    {
+                        var equals = label.IndexOf('=', StringComparison.Ordinal);
+                        if (equals <= 0)
+                        {
+                            throw new StratumException($"--label es \"Propiedad=Texto\" (o \"{entity.Name}=Texto\", \"{entity.Plural}=Texto\" para la entidad): '{label}'.");
+                        }
+
+                        var key = label[..equals].Trim();
+                        key = key.Equals(entity.Name, StringComparison.OrdinalIgnoreCase) ? entity.Name
+                            : key.Equals(entity.Plural, StringComparison.OrdinalIgnoreCase) ? entity.Plural
+                            : Property(key, "--label");
+                        var text = label[(equals + 1)..].Trim();
+                        if (text.Length == 0)
+                        {
+                            all.Remove(key);
+                        }
+                        else
+                        {
+                            all[key] = text;
+                        }
+                    }
+
+                    updatedSettings = updatedSettings with { Labels = all.Count == 0 ? null : all };
+                }
+
+                var changed = reset || display is not null || columns is not null || hide is not null || groups is not null || labels.Count > 0;
+                if (changed)
+                {
+                    var withSettings = entity with { Backoffice = updatedSettings.IsEmpty ? null : updatedSettings };
+                    if (ModelRules.BackofficeProblems(withSettings).ToList() is { Count: > 0 } problems)
+                    {
+                        throw new StratumException(string.Join("\n", problems));
+                    }
+
+                    var directory = Path.Combine(Path.GetFullPath(root), service.RelativeDirectory);
+                    var definition = ServicePlanner.Load(directory);
+                    var updated = definition with { Entities = [.. definition.Entities.Select(e => e.Name == entity.Name ? withSettings : e)] };
+                    ServicePlanner.Plan(directory, definition, updated, new GenerationOptions { Team = TeamTemplates.Find(directory) }).Apply();
+                    entity = withSettings;
+                    if (BackofficeGenerator.Enabled(root, name))
+                    {
+                        AspireGenerator.Generate(root, name, AspireGenerator.Discover(root));
+                    }
+                }
+
+                var shown = entity.Backoffice;
+                output.WriteLine($"{(changed ? "✔ " : string.Empty)}{service.Name}.{entity.Name} en el backoffice:");
+                output.WriteLine($"  nombre de cada fila: {BackofficeGenerator.Display(entity) ?? "su id"}{(shown?.Display is null ? " (por defecto)" : string.Empty)}");
+                output.WriteLine($"  columnas: {(shown?.Columns is { } c ? string.Join(", ", c) : "por defecto")}");
+                output.WriteLine($"  ocultas: {(shown?.Hidden is { Count: > 0 } h ? string.Join(", ", h) : "ninguna")}");
+                output.WriteLine($"  etiquetas: {(shown?.Labels is { Count: > 0 } l ? string.Join(", ", l.Select(x => $"{x.Key}={x.Value}")) : "las de sus nombres")}");
+                output.WriteLine($"  grupos del formulario: {(shown?.Groups is { Count: > 0 } g ? string.Join("; ", g.Select(x => $"{x.Title}: {string.Join(", ", x.Fields)}")) : "ninguno")}");
+                if (changed && !BackofficeGenerator.Enabled(root, name))
+                {
+                    output.WriteLine("Guardado en su stratum.json; el sistema aún no tiene backoffice: stratum backoffice on.");
+                }
+
+                return 0;
+            }
+
+            default:
+                throw new StratumException(usage);
+        }
+    }
+
+    private static (AspireService Service, EntityDefinition Entity) FindBackofficeEntity(IReadOnlyList<AspireService> services, string text)
+    {
+        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        var serviceName = dot > 0 ? text[..dot] : null;
+        var entityName = dot > 0 ? text[(dot + 1)..] : text;
+        var matches = services
+            .Where(s => serviceName is null || s.Name.Equals(serviceName, StringComparison.OrdinalIgnoreCase) || s.ResourceName.Equals(serviceName, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(s => s.Definition.Entities.Where(e => e.Name.Equals(entityName, StringComparison.OrdinalIgnoreCase)).Select(e => (s, e)))
+            .ToList();
+        return matches.Count switch
+        {
+            1 => matches[0],
+            0 => throw new StratumException($"No hay ninguna entidad '{text}' en el sistema."),
+            _ => throw new StratumException($"Hay varias entidades '{entityName}': {string.Join(", ", matches.Select(m => $"{m.s.ResourceName}.{m.e.Name}"))}. Di cuál: servicio.Entidad."),
+        };
+    }
+
+    private static void PrintBackoffice(TextWriter output, string root, string name, IReadOnlyList<AspireService> services)
+    {
+        var shown = BackofficeGenerator.Shown(services);
+        var gateway = ServiceUrls.Gateway(Path.GetFullPath(root));
+        output.WriteLine($"Backoffice ({BackofficeGenerator.ProjectName(name)}): {shown.Sum(s => s.Definition.Entities.Count)} entidad(es) de {shown.Count} servicio(s).");
+        output.WriteLine($"  Con el sistema arrancado (aspire run): {(gateway is null ? "<gateway>" : gateway.TrimEnd('/'))}{BackofficeGenerator.BasePath}");
+        output.WriteLine("  Aspire instala sus paquetes (npm) y arranca Vite; hace falta Node.js 22 o posterior.");
+        output.WriteLine($"  Para desplegarlo: npm run build en {BackofficeGenerator.ProjectName(name)} (lo deja en {GatewayGenerator.ProjectName(name)}/wwwroot/backoffice).");
+        output.WriteLine("  Cómo se ve cada entidad: stratum backoffice entity <Entidad> --display, --columns, --hide, --label, --groups.");
+        output.WriteLine($"  Tus cambios en código: {BackofficeGenerator.ProjectName(name)}/src/custom (Stratum no los toca).");
     }
 
     /// <summary>

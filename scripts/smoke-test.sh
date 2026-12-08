@@ -1045,6 +1045,32 @@ grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REA
   && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
 grep -q '"clientId": "shop-scenarios"' "$REALM" && grep -A12 '"clientId": "shop-scenarios"' "$REALM" | grep -q '"directAccessGrantsEnabled": true' \
   && pass "identity: the realm has the scenarios' client (password grant, for \"as\" in scenario requests)" || fail "identity scenarios client"
+# Backoffice (stratum backoffice): React + TypeScript + Vite from the services' stratum.json, served by the gateway at
+# /backoffice/ (BFF: it signs in through the gateway). Stays on: the online AppHost build compiles it (AddViteApp).
+BO_OUT="$("${MSG[@]}" backoffice on --path "$SYS" 2>&1)"
+BO="$SYS/Shop.Backoffice"
+BO_ENTITY="$("${MSG[@]}" backoffice entity Order --display Number --columns "Number, Total, CreatedAt" --label "Number=Nº" --path "$SYS" 2>&1)"
+BO_BAD="$("${MSG[@]}" backoffice entity Order --hide Number --path "$SYS" 2>&1 || true)"
+BO_GW="$("${MSG[@]}" gateway off --path "$SYS" 2>&1 || true)"
+[[ "$BO_OUT" == *"backoffice Shop.Backoffice"*"BFF"* && "$BO_ENTITY" == *"columnas: Number, Total, CreatedAt"* && "$BO_BAD" == *"no puede ocultarla"* && "$BO_GW" == *"stratum backoffice off"* ]] \
+  && grep -q '<StratumBackoffice>true</StratumBackoffice>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && grep -q 'Aspire.Hosting.JavaScript' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
+  && grep -q 'builder.AddViteApp("backoffice", "../Shop.Backoffice")' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q 'systemGateway.WithEnvironment("Gateway__Backoffice__Url", systemBackoffice.GetEndpoint("http"))' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q 'BackofficePrefix + "/{\*\*rest}"' "$SYS/Shop.Gateway/GatewayWiring.g.cs" \
+  && grep -q '"key": "orders.Order"' "$BO/src/stratum/model.g.ts" && grep -q '"label": "Nº"' "$BO/src/stratum/model.g.ts" && grep -q '"login": true' "$BO/src/stratum/model.g.ts" \
+  && grep -q 'export interface OrderRequest' "$BO/src/stratum/api/orders.g.ts" && grep -q 'export \* as billing' "$BO/src/stratum/api/index.g.ts" \
+  && [[ -f "$BO/package.json" && -f "$BO/vite.config.ts" && -f "$BO/src/custom/index.tsx" && -f "$BO/.gitignore" && -f "$BO/src/stratum/Backoffice.g.tsx" ]] \
+  && grep -q '"display": "Number"' "$SYS/orders/stratum.json" \
+  && pass "backoffice: React + Vite app from the model (typed client, AppHost with Vite, gateway at /backoffice/), entity settings" \
+  || { echo "$BO_OUT"; echo "$BO_ENTITY"; echo "$BO_BAD"; echo "$BO_GW"; fail "backoffice"; }
+if command -v npm >/dev/null 2>&1 && (cd "$BO" && npm install --no-audit --no-fund >"$WORK/npm.log" 2>&1); then
+  (cd "$BO" && npm run build >"$WORK/backoffice-build.log" 2>&1) && [[ -f "$SYS/Shop.Gateway/wwwroot/backoffice/index.html" ]] \
+    && grep -q '/backoffice/assets/' "$SYS/Shop.Gateway/wwwroot/backoffice/index.html" \
+    && pass "backoffice: npm run build (TypeScript checks the generated model and client) into the gateway's wwwroot/backoffice" \
+    || { tail -30 "$WORK/backoffice-build.log"; fail "backoffice build"; }
+else
+  echo "  – backoffice build skipped (npm, or the npm registry, not available)"
+fi
 DB_LIST="$("${MSG[@]}" database --path "$SYS" 2>&1)"; DB_DROP="$("${MSG[@]}" database drop orders-db --path "$SYS" 2>&1)"
 [[ "$DB_LIST" != *Exception* && "$DB_DROP" == *"Repite con --yes"* ]] \
   && pass "stratum database: lists the system's databases; drop asks for --yes" || fail "stratum database: $DB_LIST / $DB_DROP"

@@ -1,0 +1,6 @@
+/*
+ * Your styles for the backoffice: they go after Stratum's (src/stratum/backoffice.g.css), so they win.
+ * The colors are variables, e.g.:
+ *
+ * :root { --bo-accent: #7c3aed; }
+ */
