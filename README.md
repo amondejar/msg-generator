@@ -780,6 +780,20 @@ stratum valueobject list
 | API | Uno de varios campos viaja como objeto (`"price": { "currency": "EUR", "value": 19.95 }`, con su contrato `MoneyContract` y sus reglas: 400); uno de un solo campo, como su valor (`"contact": "ana@example.com"`). |
 | Eventos y documentación | En los eventos de integración, un record anidado (`ProductCreated.Money`) o el valor; en la especificación, su propio apartado. |
 
+**Dentro de los elementos de una lista** (0.70): un tipo de elemento puede llevar value objects, como el precio de cada
+línea de un pedido.
+
+```bash
+stratum type add OrderLine --props "Sku:string, Quantity:int, UnitPrice:Money, Discount:Money?, Contact:Email"
+stratum entity update Order --props "Number:string, Lines:OrderLine[], Total:Money"
+```
+
+En la base de datos, cada línea sigue en su tabla (`order_lines`) y su `UnitPrice` es una columna con el value object en
+JSON (`{"Currency":"EUR","Value":9.95}`; al leerlo, su constructor lo comprueba de nuevo); `Contact`, una columna con su
+valor. En la API y en los eventos van igual que en una entidad (`"unitPrice": { ... }` con `MoneyContract`,
+`OrderCreated.Money` anidado), y en el backoffice cada línea se edita en su tarjeta. Un value object no puede llevar otro
+dentro: sus campos son de tipos básicos y enumerados.
+
 Sus campos son tipos básicos y enumerados (sin referencias ni listas). Uno de un solo campo tiene ese campo obligatorio y
 de tipo básico; uno que se usa como opcional (`Money?`) necesita al menos un campo obligatorio (así EF Core distingue
 "sin Money" de "un Money vacío"). Si añades uno obligatorio a una entidad con filas, la migración les deja las columnas
@@ -1694,4 +1708,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 65. ⏳ Backoffice, fase B: permisos por rol del realm y tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: historial de cambios, exportar a CSV y acciones en lote.
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
+68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

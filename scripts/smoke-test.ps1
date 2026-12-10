@@ -403,7 +403,9 @@ public sealed partial class Product
     Invoke-Dotnet $StratumDll rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path $full
     Invoke-Dotnet $StratumDll valueobject add EmailAddress --props 'Value:string' --path $full
     Invoke-Dotnet $StratumDll rule set EmailAddress.Value --format email --path $full
-    Invoke-Dotnet $StratumDll add entity Wallet --path $full --props 'Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[]'
+    # A value object inside the items of a list (0.70): Receipt.Amount:Money as JSON in its column, Receipt.Mail as its value.
+    Invoke-Dotnet $StratumDll type add Receipt --props 'Label:string, Amount:Money, Tip:Money?, Mail:EmailAddress' --path $full
+    Invoke-Dotnet $StratumDll add entity Wallet --path $full --props 'Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[], Receipts:Receipt[]'
     Invoke-Dotnet $StratumDll valueobject add Money --props 'Currency:string, Amount:decimal' --path $clean
     Invoke-Dotnet $StratumDll add entity Offer --path $clean --props 'Title:string, Cost:Money, Extra:Money?'
     Invoke-Dotnet $StratumDll entity operation add Offer Reprice --params 'Cost:Money' --path $clean
@@ -413,6 +415,9 @@ public sealed partial class Product
         -and (Test-Path (Join-Path $rf 'ValueObjects\Money.cs')) -and (Test-Path (Join-Path $clean 'src\Catalog.Domain\ValueObjects\Money.cs')) `
         -and $walletConfig -like '*ComplexProperty(e => e.Credit*' -and $walletConfig -like '*ComplexCollection(e => e.Prices*' `
         -and $walletConfig -like '*HasConversion(v => v!.Value, v => new EmailAddress(v))*' `
+        -and $walletConfig -like '*items.Property(i => i.Amount).HasConversion(*' -and $walletConfig -like '*Deserialize<Money>*' `
+        -and $walletConfig -like '*items.Property(i => i.Mail).HasConversion(v => v!.Value, v => new EmailAddress(v))*' `
+        -and $voTypes -like '*MoneyContract Amount,*' -and $voTypes -like '*Tip = Tip?.ToItem(),*' `
         -and (Get-Content (Join-Path $rf 'Wallets\WalletContracts.g.cs') -Raw) -like '*IReadOnlyList<string> Contacts*' `
         -and (Get-Content (Join-Path $clean 'src\Catalog.Infrastructure\Persistence\Offers\OfferConfiguration.g.cs') -Raw) -like '*ComplexProperty(e => e.Cost*'
     $null = Get-DotnetOutput $StratumDll valueobject add Bad --props 'Value:string?' --path $full   # expected to fail: a single value is required

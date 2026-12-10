@@ -261,9 +261,26 @@ function ObjectsEditor({ env, field, value, onChange }: EditorProps) {
   const fields = env.service.types[field.type ?? ""]?.fields ?? [];
   const items = Array.isArray(value) ? (value as Record<string, unknown>[]) : [];
   const set = (i: number, name: string, v: unknown) => onChange(items.map((item, j) => (j === i ? { ...item, [name]: v } : item)));
+  const remove = (i: number) => onChange(items.filter((_, j) => j !== i));
+  // Items with an object inside (a value object: OrderLine.UnitPrice) or many fields don't fit a row: one card each.
+  const stacked = fields.length > 5 || fields.some((f) => f.kind === "object");
   return (
     <div className="bo-objects">
-      {items.length > 0 ? (
+      {items.length > 0 && stacked ? (
+        <div className="bo-cards">
+          {items.map((item, i) => (
+            <fieldset key={i} className="bo-card">
+              <legend>
+                {t(`Elemento ${i + 1}`, `Item ${i + 1}`)}
+                <button type="button" className="bo-link" aria-label={t(`Quitar el elemento ${i + 1}`, `Remove item ${i + 1}`)} onClick={() => remove(i)}>×</button>
+              </legend>
+              {fields.map((f) => (
+                <FieldRow key={f.name} env={env} field={f} value={item[f.name]} onChange={(v) => set(i, f.name, v)} />
+              ))}
+            </fieldset>
+          ))}
+        </div>
+      ) : items.length > 0 ? (
         <table className="bo-subtable">
           <thead><tr>{fields.map((f) => <th key={f.name}>{f.label}{f.required && f.kind !== "bool" ? " *" : ""}</th>)}<th /></tr></thead>
           <tbody>
@@ -272,7 +289,7 @@ function ObjectsEditor({ env, field, value, onChange }: EditorProps) {
                 {fields.map((f) => (
                   <td key={f.name}><Editor env={env} field={f} value={item[f.name]} onChange={(v) => set(i, f.name, v)} /></td>
                 ))}
-                <td><button type="button" className="bo-link" aria-label={t("Quitar", "Remove")} onClick={() => onChange(items.filter((_, j) => j !== i))}>×</button></td>
+                <td><button type="button" className="bo-link" aria-label={t("Quitar", "Remove")} onClick={() => remove(i)}>×</button></td>
               </tr>
             ))}
           </tbody>

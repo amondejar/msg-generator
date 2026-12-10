@@ -235,19 +235,7 @@ public static partial class AsyncApiDocument
             JsonObject items;
             if (property.IsObjectList)
             {
-                var fields = new JsonObject();
-                foreach (var field in property.Fields ?? [])
-                {
-                    fields[JsonNamingPolicy.CamelCase.ConvertName(field.Name)] = Type(field);
-                }
-
-                items = new JsonObject
-                {
-                    ["type"] = "object",
-                    ["title"] = property.Of,
-                    ["properties"] = fields,
-                    ["required"] = new JsonArray([.. (property.Fields ?? []).Where(f => !f.Nullable).Select(f => (JsonNode)JsonNamingPolicy.CamelCase.ConvertName(f.Name))]),
-                };
+                items = ObjectSchema(property with { List = null, Nullable = false });
             }
             else
             {
@@ -255,6 +243,11 @@ public static partial class AsyncApiDocument
             }
 
             return new JsonObject { ["type"] = "array", ["items"] = items };
+        }
+
+        if (property.Type == PropertyTypes.ObjectType)
+        {
+            return ObjectSchema(property);   // a value object (Price), also inside an item (OrderLine.UnitPrice)
         }
 
         var (type, format) = property.Type.ToLowerInvariant() switch
@@ -278,6 +271,24 @@ public static partial class AsyncApiDocument
         }
 
         return schema;
+    }
+
+    /// <summary>An object of the event (an item, a value object) with its fields, which may hold objects themselves.</summary>
+    private static JsonObject ObjectSchema(PropertyDefinition property)
+    {
+        var fields = new JsonObject();
+        foreach (var field in property.Fields ?? [])
+        {
+            fields[JsonNamingPolicy.CamelCase.ConvertName(field.Name)] = Type(field);
+        }
+
+        return new JsonObject
+        {
+            ["type"] = property.Nullable ? new JsonArray("object", "null") : JsonValue.Create("object"),
+            ["title"] = property.Of,
+            ["properties"] = fields,
+            ["required"] = new JsonArray([.. (property.Fields ?? []).Where(f => !f.Nullable).Select(f => (JsonNode)JsonNamingPolicy.CamelCase.ConvertName(f.Name))]),
+        };
     }
 
     /// <summary>"orders.order-created" → "ordersOrderCreated" (AsyncAPI ids must be usable in $ref and code generators).</summary>

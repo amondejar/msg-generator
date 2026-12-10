@@ -286,7 +286,10 @@ grep -q 'WithOne().HasForeignKey<global::Orders.Api.Features.Profiles.Profile>(e
 "${MSG[@]}" rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path "$WORK/full" >/dev/null
 "${MSG[@]}" valueobject add EmailAddress --props "Value:string" --path "$WORK/full" >/dev/null
 "${MSG[@]}" rule set EmailAddress.Value --format email --path "$WORK/full" >/dev/null
-"${MSG[@]}" add entity Wallet --path "$WORK/full" --props "Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[]" >/dev/null
+# A value object inside the items of a list (0.70): Receipt.Amount:Money as JSON in its column, Receipt.Mail as its value.
+"${MSG[@]}" type add Receipt --props "Label:string, Amount:Money, Tip:Money?, Mail:EmailAddress" --path "$WORK/full" >/dev/null
+"${MSG[@]}" add entity Wallet --path "$WORK/full" --props "Owner:string, Credit:Money, Discount:Money?, Prices:Money[], Contact:EmailAddress, Backup:EmailAddress?, Contacts:EmailAddress[], Receipts:Receipt[]" >/dev/null
+VO_NEST="$("${MSG[@]}" valueobject add Nested --props "Inner:Money" --path "$WORK/full" 2>&1 || true)"
 "${MSG[@]}" valueobject add Money --props "Currency:string, Amount:decimal" --path "$WORK/clean" >/dev/null
 "${MSG[@]}" add entity Offer --path "$WORK/clean" --props "Title:string, Cost:Money, Extra:Money?" >/dev/null
 "${MSG[@]}" entity operation add Offer Reprice --params "Cost:Money" --path "$WORK/clean" >/dev/null
@@ -302,9 +305,13 @@ grep -q 'public sealed partial record Money' "$RF/Types.g.cs" && grep -q 'global
   && grep -q 'EmailAddress\] string Contact,' "$WALLET/WalletContracts.g.cs" && grep -q 'IReadOnlyList<string> Contacts' "$WALLET/WalletContracts.g.cs" \
   && grep -q 'public sealed partial record Money' "$WORK/clean/src/Catalog.Domain/Types.g.cs" && [[ -f "$WORK/clean/src/Catalog.Domain/ValueObjects/Money.cs" ]] \
   && grep -q 'ComplexProperty(e => e.Cost' "$WORK/clean/src/Catalog.Infrastructure/Persistence/Offers/OfferConfiguration.g.cs" \
+  && grep -q 'items.Property(i => i.Amount).HasConversion(' "$WALLET/WalletConfiguration.g.cs" && grep -q 'Deserialize<Money>' "$WALLET/WalletConfiguration.g.cs" \
+  && grep -q 'items.Property(i => i.Mail).HasConversion(v => v!.Value, v => new EmailAddress(v))' "$WALLET/WalletConfiguration.g.cs" \
+  && grep -rq '\[property: Required\] MoneyContract Amount,' "$RF" && grep -rq 'Tip = Tip?.ToItem(),' "$RF" \
+  && [[ "$VO_NEST" == *"un value object solo tiene campos de tipos básicos y enumerados"* ]] \
   && [[ "$VO_BAD" == *"un value object de un solo campo"* && "$VO_TYPE" == *"Money es un value object"* && "$VO_LIST" == *"Money: Currency:string, Value:decimal  ← Wallet.Credit, Wallet.Discount, Wallet.Prices"* ]] \
   && pass "value objects: partial records valid from their constructor, complex types (one, optional, JSON list), single-value as a column" \
-  || { echo "$VO_BAD"; echo "$VO_TYPE"; echo "$VO_LIST"; fail "value objects"; }
+  || { echo "$VO_BAD"; echo "$VO_TYPE"; echo "$VO_LIST"; echo "$VO_NEST"; fail "value objects"; }
 # Validation rules (stratum rule): length, format, pattern and range, in the API (400), the domain, the column and the tests.
 "${MSG[@]}" rule set Supplier.Name --min-length 2 --max-length 80 --path "$WORK/full" >/dev/null
 "${MSG[@]}" rule set Product.Stock --min 0 --max 10000 --path "$WORK/full" >/dev/null

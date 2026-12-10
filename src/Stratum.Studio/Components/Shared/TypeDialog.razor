@@ -13,8 +13,12 @@
         <span class="hint">@L(@<text>Lo usan <span class="mono">@string.Join(", ", Usages)</span>: para renombrarlo, cambia antes el tipo de esas listas.</text>, @<text>Used by <span class="mono">@string.Join(", ", Usages)</span>: to rename it, first change the type of those lists.</text>)</span>
     }
     <div class="stack" style="gap: 6px">
-        <span class="hint" style="font-weight: 600">@L("Propiedades", "Properties") <span style="font-weight: 400">@L("(tipos básicos y enumerados)", "(basic types and enumerations)")</span></span>
-        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" AllowLists="false" AddLabel="@L("+ Añadir propiedad", "+ Add property")" NamePlaceholder="@(Editor.ValueObject ? "Currency" : "Quantity")" />
+        <span class="hint" style="font-weight: 600">@L("Propiedades", "Properties") <span style="font-weight: 400">@(Editor.ValueObject
+            ? L("(tipos básicos y enumerados)", "(basic types and enumerations)")
+            : L("(tipos básicos, enumerados y value objects ◆)", "(basic types, enumerations and value objects ◆)"))</span></span>
+        @* An item can hold value objects (OrderLine.UnitPrice: ◆ Money); a value object only basic values (one level). *@
+        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" Types="ValueObjectChoices" ValueObjects="Draft.ValueObjectNames" AllowLists="false"
+                         AddLabel="@L("+ Añadir propiedad", "+ Add property")" NamePlaceholder="@(Editor.ValueObject ? "Currency" : "Quantity")" />
     </div>
     @if (Editor.ValueObject)
     {
@@ -46,8 +50,14 @@
 
     private IReadOnlyList<string> Enums => [.. Draft.Enums.Where(e => !string.IsNullOrWhiteSpace(e.Name)).Select(e => e.Name.Trim())];
 
+    /// <summary>The value objects an item type can hold (none for a value object).</summary>
+    private IReadOnlyList<string> ValueObjectChoices => Editor.ValueObject ? [] :
+        [.. Draft.ValueObjectNames.Where(n => Editor.Original is null || n != Editor.Original.Name.Trim()).Order(StringComparer.Ordinal)];
+
     private IReadOnlyList<string> Usages => Editor.Original is null ? [] :
-        [.. Draft.Entities.Where(e => !e.Removed).SelectMany(e => e.Properties.Where(p => p.Item is { } n && (n == Editor.Original.Name.Trim() || n == Editor.Original.OriginalName)).Select(p => $"{e.Name}.{p.Name}"))];
+        [.. Draft.Entities.Where(e => !e.Removed).SelectMany(e => e.Properties.Where(p => p.Item is { } n && (n == Editor.Original.Name.Trim() || n == Editor.Original.OriginalName)).Select(p => $"{e.Name}.{p.Name}")),
+         .. Draft.Types.Where(t => t != Editor.Original).SelectMany(t => EntityEditors.ParseRows(t.Properties)
+             .Where(r => r.Type == Editor.Original.Name.Trim() || r.Type == Editor.Original.OriginalName).Select(r => $"{t.Name}.{r.Name}"))];
 
     private string? Error => Editor.Validate(Draft, Enums);
 

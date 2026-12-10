@@ -360,11 +360,14 @@ public static class ServicePlanner
         return updated;
     }
 
-    /// <summary>"ProductId:guid, Quantity:int" → properties of an item type (basic types and enumerations).</summary>
+    /// <summary>
+    /// "ProductId:guid, Quantity:int, UnitPrice:Money" → properties of an item type: basic types, enumerations and (in an
+    /// item type, not in a value object) value objects. The model rules say which of the service's types fit where.
+    /// </summary>
     public static IReadOnlyList<PropertyDefinition> ParseTypeProperties(ServiceDefinition current, string spec)
     {
         ArgumentNullException.ThrowIfNull(current);
-        return PropertyTypes.Parse(spec, current.EnumNames);
+        return PropertyTypes.Parse(spec, current.EnumNames, current.TypeNames);
     }
 
     public static ServiceDefinition RemoveType(ServiceDefinition current, string name)

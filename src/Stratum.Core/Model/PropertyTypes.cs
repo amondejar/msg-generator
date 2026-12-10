@@ -80,7 +80,8 @@ public static partial class PropertyTypes
         {
             var item = types?.FirstOrDefault(t => t.Name == property.Of)
                 ?? throw new StratumException($"Falta el tipo {property.Of} de la propiedad {property.Name}.");
-            return property with { Of = WireRecord(property), Fields = [.. item.Properties.Select(p => OnTheWire(p))] };
+            // Its fields as they travel too: a value object inside an item (OrderLine.UnitPrice) goes with its own fields.
+            return property with { Of = WireRecord(property), Fields = [.. item.Properties.Select(p => OnTheWire(p, types))] };
         }
 
         return property;
@@ -106,7 +107,7 @@ public static partial class PropertyTypes
         {
             var item = types!.First(t => t.Name == property.Of);
             var record = WireRecord(property);
-            string Args(string owner) => string.Join(", ", item.Properties.Select(f => WireValue(f, owner)));
+            string Args(string owner) => string.Join(", ", item.Properties.Select(f => WireValue(f, owner, eventType, types)));
             return property.IsList ? $"[.. {value}.Select(i => new {eventType}.{record}({Args("i")}))]"
                 : property.Nullable ? $"{value} is null ? null : new {eventType}.{record}({Args(value)})"
                 : $"new {eventType}.{record}({Args(value)})";
@@ -222,8 +223,8 @@ public static partial class PropertyTypes
             }
 
             return contract
-                ? $"[new {ContractName(item.Name)}({string.Join(", ", item.Properties.Select(p => $"{p.Name}: {Sample(p, changed: changed)}"))})]"
-                : $"[new {item.Name} {{ {string.Join(", ", item.Properties.Select(p => $"{p.Name} = {Sample(p, changed: changed)}"))} }}]";
+                ? $"[new {ContractName(item.Name)}({string.Join(", ", item.Properties.Select(p => $"{p.Name}: {Sample(p, types, contract, changed)}"))})]"
+                : $"[new {item.Name} {{ {string.Join(", ", item.Properties.Select(p => $"{p.Name} = {Sample(p, types, changed: changed)}"))} }}]";
         }
 
         if (changed && property.Nullable && !property.IsList)
@@ -236,8 +237,8 @@ public static partial class PropertyTypes
             var item = types?.FirstOrDefault(t => t.Name == property.Of);
             return item is null ? "null!"
                 : contract
-                    ? $"new {ContractName(item.Name)}({string.Join(", ", item.Properties.Select(p => $"{p.Name}: {Sample(p, changed: changed)}"))})"
-                    : $"new {item.Name} {{ {string.Join(", ", item.Properties.Select(p => $"{p.Name} = {Sample(p, changed: changed)}"))} }}";
+                    ? $"new {ContractName(item.Name)}({string.Join(", ", item.Properties.Select(p => $"{p.Name}: {Sample(p, types, contract, changed)}"))})"
+                    : $"new {item.Name} {{ {string.Join(", ", item.Properties.Select(p => $"{p.Name} = {Sample(p, types, changed: changed)}"))} }}";
         }
 
         if (ValueRules.IsText(property) && property.Rules is not null)

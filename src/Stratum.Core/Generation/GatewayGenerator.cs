@@ -59,6 +59,12 @@ public static partial class GatewayGenerator
     /// <summary>Same as Microsoft.AspNetCore.Authentication.JwtBearer in StratumKit.ServiceDefaults.Authentication.</summary>
     public const string OpenIdConnectVersion = "10.0.15";
 
+    /// <summary>
+    /// What OpenID Connect brings through Microsoft.IdentityModel.Tokens is 10.0.2, affected by GHSA-jhxf-6qff-p2jg
+    /// (CVE-2026-128145, high): the gateway references the fixed version, as StratumKit.ServiceDefaults.Authentication does.
+    /// </summary>
+    public const string BclCryptographyVersion = "10.0.16";
+
     [GeneratedRegex("<StratumGateway>(?<m>[^<]*)</StratumGateway>")]
     private static partial Regex Property();
 
@@ -173,6 +179,7 @@ public static partial class GatewayGenerator
             ["YarpVersion"] = YarpVersion,
             ["ServiceDiscoveryVersion"] = ServiceDiscoveryYarpVersion,
             ["OpenIdConnectVersion"] = OpenIdConnectVersion,
+            ["BclCryptographyVersion"] = BclCryptographyVersion,
             ["GatewayPort"] = port.ToString(CultureInfo.InvariantCulture),
             ["GatewayHttpsPort"] = (port + 1000).ToString(CultureInfo.InvariantCulture),
             ["GatewayServices"] = string.Join("\n", Behind(services).OrderBy(s => s.ResourceName, StringComparer.Ordinal)

@@ -306,6 +306,7 @@ public static partial class ModelRules
     {
         var types = definition.Types ?? [];
         var enumNames = definition.EnumNames.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var valueObjects = types.Where(t => t.IsValueObject).Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var type in types)
         {
@@ -334,6 +335,18 @@ public static partial class ModelRules
                 if (p.References is not null)
                 {
                     throw new StratumException($"{type.Name}.{p.Name}: un tipo de elemento no puede apuntar a otra entidad. Guarda el id como guid ({p.Name}:guid).");
+                }
+
+                // A value object inside an item (OrderLine.UnitPrice:Money); not inside another value object (one level).
+                if (p.Type == PropertyTypes.ObjectType && type.IsValueObject)
+                {
+                    throw new StratumException($"{type.Name}.{p.Name}: un value object solo tiene campos de tipos básicos y enumerados (no otro value object ni un tipo de elemento).");
+                }
+
+                if (p.Type == PropertyTypes.ObjectType && (p.Of is null || !valueObjects.Contains(p.Of)))
+                {
+                    throw new StratumException($"{type.Name}.{p.Name}: dentro de un tipo de elemento solo caben tipos básicos, enumerados y value objects ◆ " +
+                                               $"({(valueObjects.Count == 0 ? "el servicio no tiene ninguno" : string.Join(", ", valueObjects.Order(StringComparer.Ordinal)))}); '{p.Of}' no es un value object.");
                 }
 
                 if (p.Name is "Id" && !type.IsValueObject)
@@ -439,12 +452,13 @@ public static partial class ModelRules
         }
     }
 
-    /// <summary>Lists that use the item type: "Order.Items".</summary>
+    /// <summary>What uses the item type or value object: "Order.Items", "Order.Ship(Lines)", "OrderLine.UnitPrice".</summary>
     public static IReadOnlyList<string> TypeUsages(ServiceDefinition definition, string typeName)
     {
         ArgumentNullException.ThrowIfNull(definition);
         return [.. definition.Entities.SelectMany(e => e.Properties.Where(p => p.Of == typeName).Select(p => $"{e.Name}.{p.Name}")
-            .Concat((e.Operations ?? []).SelectMany(o => o.Parameters.Where(p => p.Of == typeName).Select(p => $"{e.Name}.{o.Name}({p.Name})"))))];
+            .Concat((e.Operations ?? []).SelectMany(o => o.Parameters.Where(p => p.Of == typeName).Select(p => $"{e.Name}.{o.Name}({p.Name})"))))
+            .Concat((definition.Types ?? []).SelectMany(t => t.Properties.Where(p => p.Of == typeName).Select(p => $"{t.Name}.{p.Name}")))];
     }
 
     /// <summary>Properties and operation parameters that use the enumeration: "Order.Status".</summary>

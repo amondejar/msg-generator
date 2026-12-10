@@ -208,6 +208,23 @@ public static class Relations
             }
         }
 
+        // A value object added as required to an item type already in use: its rows get an empty column, which can't be
+        // read back (as JSON, or by the value object's constructor).
+        foreach (var type in (updated.Types ?? []).Where(t => !t.IsValueObject))
+        {
+            var before = (current.Types ?? []).FirstOrDefault(t => t.Name == type.Name);
+            if (before is null || ModelRules.TypeUsages(current, type.Name).Count == 0)
+            {
+                continue;
+            }
+
+            foreach (var field in type.Properties.Where(p => p.Type == PropertyTypes.ObjectType && !p.Nullable && before.Properties.All(b => b.Name != p.Name)))
+            {
+                warnings.Add($"{type.Name}.{field.Name} es un value object obligatorio y nuevo: los elementos que ya existan tendrán su columna vacía y fallarán al leerlos. " +
+                             $"Dale en la migración un valor válido (defaultValue) o hazlo opcional.");
+            }
+        }
+
         return warnings;
     }
 

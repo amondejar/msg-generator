@@ -440,7 +440,10 @@ public static partial class EntityCodeGen
     public static string ContractBody(IEnumerable<PropertyDefinition> wireProperties)
     {
         ArgumentNullException.ThrowIfNull(wireProperties);
-        var items = wireProperties.Where(p => p.Type == PropertyTypes.ObjectType && p.Fields is not null).DistinctBy(p => p.Of).ToList();
+        // The records of the items and of the value objects inside them (OrderCreated.OrderLine, OrderCreated.Money).
+        static IEnumerable<PropertyDefinition> Nested(IEnumerable<PropertyDefinition> properties) =>
+            properties.Where(p => p.Type == PropertyTypes.ObjectType && p.Fields is not null).SelectMany(p => Nested(p.Fields!).Prepend(p));
+        var items = Nested(wireProperties).DistinctBy(p => p.Of).ToList();
         return items.Count == 0 ? ";"
             : "\n{\n" + string.Join("\n\n", items.Select(p =>
                 $"    public sealed record {p.Of}({string.Join(", ", p.Fields!.Select(f => $"{PropertyTypes.ToCSharp(f)} {f.Name}"))});")) + "\n}";
@@ -580,7 +583,7 @@ public static partial class EntityCodeGen
             $"/// <summary>Item of a list (stratum.json \"types\"). Stored in the table of the list, one row per item.</summary>\n" +
             $"public sealed class {t.Name}\n{{\n" +
             string.Join("\n\n", t.Properties.Select(p =>
-                $"    public {PropertyTypes.ToCSharp(p)} {p.Name} {{ get; init; }}{PropertyTypes.EntityInitializer(p)}")) +
+                $"    public {PropertyTypes.ToCSharp(p)} {p.Name} {{ get; init; }}{PropertyTypes.EntityInitializer(p, definition.Types)}")) +
             "\n}"));
     }
 
@@ -613,17 +616,20 @@ public static partial class EntityCodeGen
     public static string TypeContracts(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return string.Join("\n\n", (definition.Types ?? []).Where(t => !t.IsSingleValue).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t =>
+        var types = definition.Types ?? [];
+        return string.Join("\n\n", types.Where(t => !t.IsSingleValue).OrderBy(t => t.Name, StringComparer.Ordinal).Select(t =>
         {
+            // A value object inside an item (OrderLine.UnitPrice:Money) travels as its contract (MoneyContract), or as
+            // its value when it has a single field: the same as in an entity.
             var name = PropertyTypes.ContractName(t.Name);
             var toItem = t.IsValueObject
                 ? $"    public {t.Name} ToItem() => new({string.Join(", ", t.Properties.Select(p => p.Name))});\n\n"
-                : $"    public {t.Name} ToItem() => new()\n    {{\n{string.Join("\n", t.Properties.Select(p => $"        {p.Name} = {p.Name},"))}\n    }};\n\n";
+                : $"    public {t.Name} ToItem() => new()\n    {{\n{string.Join("\n", t.Properties.Select(p => $"        {p.Name} = {PropertyTypes.FromRequest(p, p.Name, types)},"))}\n    }};\n\n";
             return $"/// <summary>A {t.Name} in requests and responses.</summary>\n" +
-                $"public sealed record {name}(\n{string.Join(",\n", t.Properties.Select(p => $"    {ValidationAttributes(p)}{PropertyTypes.ToCSharp(p)} {p.Name}"))})\n{{\n" +
+                $"public sealed record {name}(\n{string.Join(",\n", t.Properties.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}"))})\n{{\n" +
                 toItem +
                 $"    public static {name} From({t.Name} item)\n    {{\n        ArgumentNullException.ThrowIfNull(item);\n" +
-                $"        return new({string.Join(", ", t.Properties.Select(p => $"item.{p.Name}"))});\n    }}\n}}";
+                $"        return new({string.Join(", ", t.Properties.Select(p => PropertyTypes.ToApi(p, $"item.{p.Name}", types)))});\n    }}\n}}";
         }));
     }
 
@@ -810,7 +816,7 @@ public static partial class EntityCodeGen
                 "            items.Property<int>(\"Id\");",
                 "            items.HasKey(\"Id\");",
             };
-            lines.AddRange((item?.Properties ?? []).Select(x => Configuration(x, "items", "i", "            ")).Where(l => l.Length > 0));
+            lines.AddRange((item?.Properties ?? []).Select(x => ItemFieldConfiguration(x, "items", "i", "            ", types)).Where(l => l.Length > 0));
             return $"        builder.OwnsMany(e => e.{p.Name}, items =>\n        {{\n{string.Join("\n", lines)}\n        }});";
         }
 
@@ -818,7 +824,7 @@ public static partial class EntityCodeGen
         {
             // One item inside the entity: its columns in the entity's table (ShippingAddress_Street…).
             var item = types.FirstOrDefault(t => t.Name == p.Of);
-            var lines = (item?.Properties ?? []).Select(x => Configuration(x, "item", "i", "            ")).Where(l => l.Length > 0).ToList();
+            var lines = (item?.Properties ?? []).Select(x => ItemFieldConfiguration(x, "item", "i", "            ", types)).Where(l => l.Length > 0).ToList();
             var owns = lines.Count == 0
                 ? $"        builder.OwnsOne(e => e.{p.Name});"
                 : $"        builder.OwnsOne(e => e.{p.Name}, item =>\n        {{\n{string.Join("\n", lines)}\n        }});";
@@ -865,6 +871,38 @@ public static partial class EntityCodeGen
         return p.IsList
             ? $"        builder.ComplexCollection(e => e.{p.Name}, value =>\n        {{\n            value.ToJson();\n{string.Join("\n", lines)}\n        }});"
             : $"        builder.ComplexProperty(e => e.{p.Name}, value =>\n        {{\n{string.Join("\n", lines)}\n        }});";
+    }
+
+    /// <summary>
+    /// A field of an item type (an owned type in EF Core): a value object in it (OrderLine.UnitPrice:Money) is a column
+    /// with a conversion: its value when it has a single field, or its fields as JSON (Money: {"Currency":"EUR","Amount":9.95}).
+    /// Owned types can't hold complex types, and an owned type would make the value object an entity (two items couldn't
+    /// share the same Money).
+    /// </summary>
+    private static string ItemFieldConfiguration(PropertyDefinition p, string builder, string lambda, string indent, IReadOnlyList<ItemTypeDefinition> types)
+    {
+        if (PropertyTypes.ValueObjectOf(p, types) is not { } valueObject)
+        {
+            return Configuration(p, builder, lambda, indent);
+        }
+
+        var required = p.Nullable ? ";" : ".IsRequired();";
+        if (valueObject.IsSingleValue)
+        {
+            var field = valueObject.Properties[0];
+            var facet = field.Type switch
+            {
+                "string" => $".HasMaxLength({ValueRules.MaxLength(field)})",
+                "decimal" => ".HasPrecision(18, 2)",
+                _ => string.Empty,
+            };
+            return $"{indent}{builder}.Property({lambda} => {lambda}.{p.Name}).HasConversion(v => v!.{field.Name}, v => new {valueObject.Name}(v)){facet}{required}";
+        }
+
+        // Its constructor checks it again when it's read (its enumerations go as text: [JsonConverter] on them).
+        return $"{indent}{builder}.Property({lambda} => {lambda}.{p.Name}).HasConversion(\n" +
+               $"{indent}    v => global::System.Text.Json.JsonSerializer.Serialize(v, (global::System.Text.Json.JsonSerializerOptions?)null),\n" +
+               $"{indent}    v => global::System.Text.Json.JsonSerializer.Deserialize<{valueObject.Name}>(v, (global::System.Text.Json.JsonSerializerOptions?)null)!){required}";
     }
 
     private static string Configuration(PropertyDefinition p, string builder, string lambda, string indent) => p.Type.ToLowerInvariant() switch

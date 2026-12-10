@@ -21,6 +21,7 @@
     <PackageReference Include="Microsoft.Extensions.ServiceDiscovery.Yarp" Version="{{ServiceDiscoveryVersion}}" />
     <!-- @stratum:if bff -->
     <PackageReference Include="Microsoft.AspNetCore.Authentication.OpenIdConnect" Version="{{OpenIdConnectVersion}}" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="{{BclCryptographyVersion}}" />
     <!-- @stratum:end -->
   </ItemGroup>
 

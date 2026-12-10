@@ -289,10 +289,14 @@ public sealed class ServiceDraft
         [.. Types.Where(t => !string.IsNullOrWhiteSpace(t.Name)).Select(t => new ItemTypeDefinition
         {
             Name = ServiceName.Normalize(t.Name),
-            Properties = string.IsNullOrWhiteSpace(t.Properties) ? [] : [.. PropertyTypes.Parse(t.Properties, enums).Select(p =>
+            // An item's fields may be value objects of the service (the model rules check which ones fit where).
+            Properties = string.IsNullOrWhiteSpace(t.Properties) ? [] : [.. PropertyTypes.Parse(t.Properties, enums, TypeNames).Select(p =>
                 t.OriginalFields.FirstOrDefault(o => o.Name == p.Name && o.Type == p.Type && o.IsList == p.IsList) is { Rules: { } rules } ? p with { Rules = rules } : p)],
             ValueObject = t.ValueObject ? true : null,
         })];
+
+    /// <summary>The item types and value objects of the draft, by name.</summary>
+    private IReadOnlyList<string> TypeNames => [.. Types.Where(t => !string.IsNullOrWhiteSpace(t.Name)).Select(t => ServiceName.Normalize(t.Name))];
 
     /// <summary>The value objects of the draft (◆ in the type lists).</summary>
     public IReadOnlySet<string> ValueObjectNames => Types.Where(t => t.ValueObject && !string.IsNullOrWhiteSpace(t.Name)).Select(t => t.Name.Trim()).ToHashSet(StringComparer.Ordinal);

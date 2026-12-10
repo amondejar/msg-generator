@@ -540,7 +540,16 @@ public static partial class EntityEditors
 
             try
             {
-                var fields = PropertyTypes.Parse(Spec, enums);
+                // An item can hold the service's value objects (OrderLine.UnitPrice:Money); a value object can't.
+                var valueObjects = ValueObject ? [] : draft.ValueObjectNames.Where(n => Original is null || n != Original.Name.Trim()).ToList();
+                var fields = PropertyTypes.Parse(Spec, enums, valueObjects);
+                if (fields.FirstOrDefault(f => f.References is not null) is { } unknown)
+                {
+                    return ValueObject
+                        ? L($"{unknown.References}: un value object solo tiene campos de tipos básicos y enumerados.", $"{unknown.References}: a value object only has fields of basic types and enumerations.")
+                        : L($"{unknown.References} no es un tipo básico, un enumerado ni un value object del servicio.", $"{unknown.References} isn't a basic type, an enumeration or a value object of the service.");
+                }
+
                 if (ValueObject && fields is [{ } single] && (single.Nullable || single.Type == PropertyTypes.EnumType))
                 {
                     return L("Un value object de un solo campo es ese valor: su campo es obligatorio y de un tipo básico (p. ej. Value: string).",

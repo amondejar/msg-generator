@@ -173,3 +173,8 @@ fieldset.bo-card { min-width: 0; }
   .bo-main { padding: 60px 16px 40px; }
   .bo-search { min-width: 0; flex: 1; }
 }
+
+/* The items of a list of objects that don't fit a row (a value object inside, many fields): one card each. */
+.bo-cards { display: grid; gap: 12px; margin-bottom: 10px; align-self: stretch; }
+.bo-card { border: 1px solid var(--bo-line); border-radius: var(--bo-radius); padding: 8px 16px 4px; margin: 0; background: var(--bo-panel); width: 100%; min-inline-size: 0; box-sizing: border-box; }
+.bo-card legend { display: flex; align-items: center; gap: 10px; padding: 0 6px; font-weight: 600; color: var(--bo-muted); font-size: 13px; }

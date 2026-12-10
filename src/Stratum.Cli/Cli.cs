@@ -155,7 +155,7 @@ internal static partial class Cli
         Tipos de --props: string, int, long, decimal, bool, guid, date, datetime. Añade ? si es opcional.
         Referencia a otra entidad del servicio (clave ajena): "CustomerId:Customer" (o "CustomerId:Customer?").
         Enumerado del servicio (stratum enum add): "Status:OrderStatus".
-        Listas: "Tags:string[]", "Statuses:OrderStatus[]" o de objetos "Items:OrderItem[]" (stratum type add OrderItem --props "...").
+        Listas: "Tags:string[]", "Statuses:OrderStatus[]" o de objetos "Items:OrderItem[]" (stratum type add OrderItem --props "..."; un tipo de elemento puede llevar value objects: "UnitPrice:Money").
           stratum add entity Product --props "Name:string, Price:decimal, Description:string?"
         """;
 
