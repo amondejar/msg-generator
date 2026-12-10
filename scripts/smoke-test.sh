@@ -1329,7 +1329,7 @@ done
 pass "studio pages render"
 CW="$(curl -s "http://127.0.0.1:$STUDIO_PORT/window/code")"
 RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
-[[ "$CW" == *'data-stratum-files'* && "$CW" == *'data-fill="true"'* && "$CW" == *'class="cw-bar"'* && "$CW" != *'class="sidebar"'* ]] \
+[[ "$CW" == *'data-stratum-files'* && "$CW" == *'data-fill="true"'* && "$CW" == *'class="cw-bar"'* && "$CW" == *'data-code-window="'* && "$CW" == *'stratumCodeWindow'* && "$CW" != *'class="sidebar"'* ]] \
   || { grep -o 'data-stratum-files[^>]*\|class="cw-bar"\|class="sidebar"\|<title>[^<]*' <<<"$CW" | head -5; tail -5 "$WORK/studio.log"; fail "studio: the code window"; }
 [[ "$RUN_HTML" == *'Backoffice (React '* && "$RUN_HTML" == *'Shop.Backoffice'* ]] \
   || { grep -o 'Backoffice[^<]\{0,60\}' <<<"$RUN_HTML" | head -5; fail "studio: the backoffice in Run"; }

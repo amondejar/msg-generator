@@ -10,9 +10,9 @@
             @if (Folders.Count > 0)
             {
                 var target = Folders.FirstOrDefault(f => f.Name == folder) ?? Folders[0];
-                <a class="btn" href="@($"/window/code?folder={Uri.EscapeDataString(target.Name)}")" target="stratum-code" style="text-decoration: none"
+                <a class="btn" href="@($"/window/code?folder={Uri.EscapeDataString(target.Name)}")" target="_blank" style="text-decoration: none"
                    title="@L("El explorador y el editor en una ventana aparte, a todo su tamaño (como las trazas)", "The explorer and the editor in a separate window, at its full size (like the traces)")"
-                   onclick="window.open(this.href, 'stratum-code', 'popup,width=1600,height=1000'); return false;"><Icon Name="edit" /> @L("Abrir en ventana", "Open in a window")</a>
+                   onclick="return window.stratumCodeWindow.fromLink(this)"><Icon Name="edit" /> @L("Abrir en ventana", "Open in a window")</a>
             }
         </div>
         <p class="lead">@L(@<text>Tus archivos del AppHost y del gateway: <span class="mono">AppHost.cs</span> (tus recursos de Aspire), el realm de Keycloak, el <span class="mono">Program.cs</span> y el <span class="mono">appsettings.json</span> del gateway (su proveedor de identidad, CORS, el frontend)… Lo que termina en <span class="mono">.g.cs</span> es de Stratum y se regenera con el AppHost.</text>,

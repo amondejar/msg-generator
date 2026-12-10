@@ -9,14 +9,16 @@
    gateway (?folder=<its folder>). The same explorer (Editor/files.js) as the pages: what's saved here, they see. *@
 <PageTitle>@(current?.Name ?? L("Código", "Code")) · @L("Código", "Code") · Stratum</PageTitle>
 
-<div class="cw">
+@* data-code-window: this window is the one of its folder (App.razor names it so): the Studio finds it by that name and
+   brings it to the front instead of opening another, also when it was opened from a link or without ?folder=. *@
+<div class="cw" data-code-window="@current?.Key" data-title="@($"{current?.Name ?? L("Código", "Code")} · {L("Código", "Code")} · Stratum")">
     <header class="cw-bar">
         <span class="cw-brand"><Logo /> <b>Stratum</b> <small>@L("Código", "Code")</small></span>
         <label class="cw-pick">
-            <span class="hint">@L("Carpeta", "Folder")</span>
-            @* A plain reload of the window (works the same before Blazor connects): the explorer starts over in that folder. *@
-            <select aria-label="@L("Carpeta del sistema", "System folder")" value="@current?.Key"
-                    onchange="location.replace('/window/code?folder=' + encodeURIComponent(this.value))">
+            <span class="hint">@L("Abrir", "Open")</span>
+            @* Another folder opens in its own window (or brings its window to the front): this one keeps its folder. *@
+            <select aria-label="@L("Abrir otra carpeta en su ventana", "Open another folder in its window")" value="@current?.Key"
+                    onchange="const f = this.value; this.value = this.dataset.current; window.stratumCodeWindow.open(f)" data-current="@current?.Key">
                 @if (Folders.Any(f => f.Service))
                 {
                     <optgroup label="@L("Servicios", "Services")">

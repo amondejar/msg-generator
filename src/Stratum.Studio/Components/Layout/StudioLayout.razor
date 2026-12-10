@@ -25,8 +25,8 @@
             </NavLink>
             <NavLink class="nav" href="system/scenarios" ActiveClass="active"><Icon Name="scenarios" /> @L("Escenarios", "Scenarios")</NavLink>
             <NavLink class="nav" href="system/files" ActiveClass="active"><Icon Name="edit" /> @L("Código del sistema", "System code")</NavLink>
-            <a class="nav" href="@(State.Current is { IsNew: false } coded ? $"/window/code?folder={Uri.EscapeDataString(coded.Directory)}" : "/window/code")" target="stratum-code" title="@L("Tu código y el del sistema en una ventana aparte, a todo su tamaño", "Your code and the system's in a separate window, at its full size")"
-               onclick="window.open(this.href, 'stratum-code', 'popup,width=1600,height=1000'); return false;"><Icon Name="code" /> @L("Código en ventana", "Code in a window") <span class="badge">⧉</span></a>
+            <a class="nav" href="@(State.Current is { IsNew: false } coded ? $"/window/code?folder={Uri.EscapeDataString(coded.Directory)}" : "/window/code")" target="_blank" title="@L("Tu código y el del sistema en una ventana aparte, a todo su tamaño", "Your code and the system's in a separate window, at its full size")"
+               onclick="return window.stratumCodeWindow.fromLink(this)"><Icon Name="code" /> @L("Código en ventana", "Code in a window") <span class="badge">⧉</span></a>
             <NavLink class="nav" href="system/databases" ActiveClass="active"><Icon Name="database" /> @L("Bases de datos", "Databases")</NavLink>
             <NavLink class="nav" href="system/github" ActiveClass="active"><Icon Name="github" /> GitHub</NavLink>
             <NavLink class="nav" href="templates" ActiveClass="active">

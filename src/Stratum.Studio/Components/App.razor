@@ -574,6 +574,29 @@
     <script src="/_studio/files.js"></script>
     <script src="/_studio/scenarios.js"></script>
     <script>
+        // The code in a window of its own (/window/code): one window per folder (service, AppHost, gateway). Opening the
+        // code of a folder that already has its window only brings it to the front (it isn't reloaded: open files and
+        // unsaved changes stay); another folder gets a new window, and the ones already open aren't touched.
+        window.stratumCodeWindow = (() => {
+            const nameOf = (folder) => "stratum-code-" + String(folder || "").replace(/[^A-Za-z0-9_-]/g, "_");
+            const open = (folder) => {
+                const url = "/window/code" + (folder ? "?folder=" + encodeURIComponent(folder) : "");
+                // An empty address finds the window with that name without navigating it; a new one starts blank.
+                const win = window.open("", nameOf(folder), "popup,width=1600,height=1000");
+                if (!win) { location.href = url; return false; }   // popups blocked: here, in this tab
+                let blank = true;
+                try { blank = !win.location.pathname.startsWith("/window/code"); } catch { }
+                if (blank) win.location.replace(url);
+                win.focus();
+                return false;
+            };
+            const fromLink = (link) => open(new URL(link.href, location.href).searchParams.get("folder"));
+            const own = document.querySelector("[data-code-window]");
+            if (own && own.dataset.codeWindow) window.name = nameOf(own.dataset.codeWindow);
+            if (own && own.dataset.title) document.title = own.dataset.title;   // minimized, each window says its folder
+            return { open, fromLink, nameOf };
+        })();
+
         // The assistant (Claude) in a side panel: plain DOM talking to /_studio/assistant (Assistant/AssistantApi.cs).
         // The conversation lives in the Studio (its id in this tab's sessionStorage); what's shown is kept here too, so
         // reloading the page doesn't lose it.

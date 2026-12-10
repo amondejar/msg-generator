@@ -31,9 +31,11 @@ base de datos). Y si una base de datos se creó así en una ejecución anterior 
 **Tu código** es un explorador como el de Visual Studio, también con el Studio en otra máquina:
 
 - **En su propia ventana** (0.69), como las trazas: **Abrir en ventana** en Tu código o en Código del sistema, o
-  **Código en ventana** en el menú. El explorador y el editor ocupan toda la ventana (sin el menú del Studio) y arriba
-  eliges la carpeta: cualquier servicio, el AppHost o el gateway. Lo que guardas ahí lo ves en el Studio, y al volver a
-  una ventana recarga los archivos que cambió la otra.
+  **Código en ventana** en el menú. El explorador y el editor ocupan toda la ventana (sin el menú del Studio). **Cada
+  carpeta tiene su ventana** (0.69.1): abrir el código de otro servicio abre otra, y volver a abrir el de uno que ya la
+  tiene solo la trae al frente, sin recargarla (sus pestañas y lo que no has guardado siguen ahí). Arriba, «Abrir» lleva
+  a la ventana de otra carpeta: cualquier servicio, el AppHost o el gateway. Lo que guardas ahí lo ves en el Studio, y al
+  volver a una ventana recarga los archivos que cambió la otra.
 
 - **Árbol**: los proyectos (cada carpeta con su `.csproj`), sus carpetas y archivos, con un icono por tipo. Los `*.g.cs`
   de Stratum salen dentro de su mitad (`Order.cs` › `Order.g.cs`) y, los sueltos, con el botón **Mostrar los archivos
