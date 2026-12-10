@@ -1,0 +1,241 @@
+@* How the system's backoffice shows one entity (stratum.json: "backoffice"; the CLI's "stratum backoffice entity"):
+   what names its rows, the columns of its list, what it hides, its labels and the sections of its form. *@
+<Modal Title="@L($"{Entity.Name} en el backoffice", $"{Entity.Name} in the backoffice")"
+       Subtitle="@L("Se guarda en su stratum.json y se aplica con el resto de cambios. Lo que dejes vacío se queda por defecto.", "Saved in its stratum.json and applied with the rest of the changes. What you leave empty stays as the default.")"
+       Error="@(attempted ? Error : null)" Width="720" OnSave="Save" OnClose="OnClose"
+       Note="@(HasBackoffice ? null : L("El sistema aún no tiene backoffice: actívalo en Ejecutar.", "The system has no backoffice yet: turn it on in Run."))">
+    <label class="field">
+        @L("Nombre de cada fila", "Name of each row")
+        <select @bind="display">
+            <option value="">@L($"Por defecto ({DefaultDisplay ?? "su id"})", $"Default ({DefaultDisplay ?? "its id"})")</option>
+            @foreach (var p in Simple)
+            {
+                <option value="@p.Name">@p.Name</option>
+            }
+        </select>
+        <span class="hint">@L("Lo que se ve donde otra entidad la referencia y en el título de su detalle.", "What shows where another entity references it and in the title of its details.")</span>
+    </label>
+
+    <div class="stack" style="gap: 6px">
+        <span class="hint" style="font-weight: 600">@L("Columnas del listado", "Columns of the list") <span style="font-weight: 400">@(columns.Count == 0 ? L($"(por defecto: {string.Join(", ", DefaultColumns)})", $"(default: {string.Join(", ", DefaultColumns)})") : null)</span></span>
+        <div class="rows">
+            @for (var i = 0; i < columns.Count; i++)
+            {
+                var index = i;
+                <div class="r" style="grid-template-columns: 22px 1fr 32px 32px">
+                    <span class="hint mono" style="text-align: right">@(index + 1)</span>
+                    <span class="mono">@columns[index]</span>
+                    <button type="button" class="icon-btn edit" aria-label="@L("Subir", "Move up")" disabled="@(index == 0)" @onclick="() => Up(index)">↑</button>
+                    <button type="button" class="icon-btn" aria-label="@L($"Quitar {columns[index]}", $"Remove {columns[index]}")" @onclick="() => columns.RemoveAt(index)">×</button>
+                </div>
+            }
+            @{ var available = ColumnChoices.Where(c => !columns.Contains(c)).ToList(); }
+            @if (available.Count > 0)
+            {
+                <select aria-label="@L("Añadir columna", "Add column")" value="" @onchange="AddColumn" style="align-self: flex-start">
+                    <option value="">@L("+ Añadir columna…", "+ Add column…")</option>
+                    @foreach (var c in available)
+                    {
+                        <option value="@c">@c</option>
+                    }
+                </select>
+            }
+        </div>
+    </div>
+
+    @if (Hideable.Count > 0)
+    {
+        <div class="stack" style="gap: 6px">
+            <span class="hint" style="font-weight: 600">@L("Ocultas", "Hidden") <span style="font-weight: 400">@L("(ni en listados, ni en el detalle, ni en el formulario; al editar conservan su valor)", "(not in lists, details or forms; editing keeps their value)")</span></span>
+            <div class="row" style="gap: 14px; flex-wrap: wrap">
+                @foreach (var p in Hideable)
+                {
+                    <label class="row" style="gap: 6px; align-items: center">
+                        <input type="checkbox" checked="@hidden.Contains(p.Name)" @onchange="e => Toggle(hidden, p.Name, e.Value is true)" />
+                        <span class="mono">@p.Name</span>
+                    </label>
+                }
+            </div>
+            <span class="hint">@L("Solo las opcionales, las listas y los sí/no: una obligatoria tiene que poder rellenarse.", "Only optional ones, lists and yes/no: a required one has to be fillable.")</span>
+        </div>
+    }
+
+    <div class="stack" style="gap: 6px">
+        <span class="hint" style="font-weight: 600">@L("Etiquetas", "Labels")</span>
+        <div class="rows">
+            @foreach (var key in LabelKeys)
+            {
+                <div class="r" style="grid-template-columns: 200px 1fr">
+                    <span class="mono">@key@(key == Entity.Name ? L(" (singular)", " (singular)") : key == Entity.Plural ? L(" (plural)", " (plural)") : null)</span>
+                    <input type="text" value="@(labels.GetValueOrDefault(key))" placeholder="@BackofficeGenerator.Humanize(key)" autocomplete="off"
+                           @onchange="e => SetLabel(key, e.Value?.ToString())" />
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="stack" style="gap: 6px">
+        <span class="hint" style="font-weight: 600">@L("Secciones del formulario", "Sections of the form") <span style="font-weight: 400">@L("(lo que no esté en ninguna va al final)", "(what isn't in any goes at the end)")</span></span>
+        <div class="rows">
+            @for (var i = 0; i < groups.Count; i++)
+            {
+                var index = i;
+                <div class="r" style="grid-template-columns: 180px 1fr 32px">
+                    <input type="text" value="@groups[index].Title" placeholder="@L("Datos", "Details")" aria-label="@L("Título de la sección", "Section title")" autocomplete="off"
+                           @onchange="e => groups[index] = groups[index] with { Title = e.Value?.ToString() ?? string.Empty }" />
+                    <input type="text" value="@groups[index].Fields" placeholder="@string.Join(", ", Entity.Properties.Select(p => p.Name).Take(2))" aria-label="@L("Propiedades, separadas por comas", "Properties, comma separated")" autocomplete="off"
+                           @onchange="e => groups[index] = groups[index] with { Fields = e.Value?.ToString() ?? string.Empty }" />
+                    <button type="button" class="icon-btn" aria-label="@L("Quitar sección", "Remove section")" @onclick="() => groups.RemoveAt(index)">×</button>
+                </div>
+            }
+            <button type="button" class="btn btn-dashed" style="align-self: flex-start; min-height: 34px" @onclick="() => groups.Add(new(string.Empty, string.Empty))">@L("+ Añadir sección", "+ Add section")</button>
+        </div>
+    </div>
+
+    <button type="button" class="btn" style="align-self: flex-start" @onclick="Reset">@L("Volver a todo por defecto", "Back to all defaults")</button>
+</Modal>
+
+@code {
+    private sealed record GroupRow(string Title, string Fields);
+
+    private bool attempted;
+    private string display = string.Empty;
+    private List<string> columns = [];
+    private HashSet<string> hidden = new(StringComparer.Ordinal);
+    private Dictionary<string, string> labels = new(StringComparer.Ordinal);
+    private List<GroupRow> groups = [];
+
+    [Parameter, EditorRequired] public EntityDraft Entity { get; set; } = default!;
+
+    /// <summary>The system has a backoffice (otherwise the settings are kept for when it does).</summary>
+    [Parameter] public bool HasBackoffice { get; set; }
+
+    [Parameter] public EventCallback OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>The entity as it would be saved (names as they are now in the editor).</summary>
+    private EntityDefinition Definition
+    {
+        get
+        {
+            try
+            {
+                return Entity.ToDefinition();
+            }
+            catch (StratumException)
+            {
+                return new EntityDefinition { Name = Entity.Name, Plural = Entity.Plural, Properties = [] };
+            }
+        }
+    }
+
+    private IReadOnlyList<PropertyDefinition> Simple => [.. Definition.Properties.Where(p => !p.IsList && p.Type != PropertyTypes.ObjectType)];
+
+    private IReadOnlyList<PropertyDefinition> Hideable => [.. Definition.Properties.Where(p => p.Nullable || p.IsList || p.Type == "bool")];
+
+    private IReadOnlyList<string> ColumnChoices => ["Id", .. Simple.Select(p => p.Name), "CreatedAt", "UpdatedAt"];
+
+    private IReadOnlyList<string> LabelKeys => [Entity.Name, Entity.Plural, .. Definition.Properties.Select(p => p.Name)];
+
+    private string? DefaultDisplay => BackofficeGenerator.Display(Definition);
+
+    private IReadOnlyList<string> DefaultColumns => BackofficeGenerator.DefaultColumns(Definition with { Backoffice = new BackofficeSettings { Hidden = [.. hidden] } });
+
+    protected override void OnInitialized()
+    {
+        // The stored names follow this edit's renames (the editor shows the new ones).
+        var renames = Entity.Properties.Where(p => p.IsRenamed).ToDictionary(p => p.OriginalName!, p => p.Name.Trim(), StringComparer.Ordinal);
+        var settings = Entity.Backoffice?.Renamed(renames) ?? new BackofficeSettings();
+        display = settings.Display ?? string.Empty;
+        columns = [.. settings.Columns ?? []];
+        hidden = new HashSet<string>(settings.Hidden ?? [], StringComparer.Ordinal);
+        labels = new Dictionary<string, string>(settings.Labels ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        groups = [.. (settings.Groups ?? []).Select(g => new GroupRow(g.Title, string.Join(", ", g.Fields)))];
+    }
+
+    private BackofficeSettings Settings => new()
+    {
+        Display = string.IsNullOrWhiteSpace(display) ? null : display,
+        Columns = columns.Count == 0 ? null : [.. columns],
+        Hidden = hidden.Count == 0 ? null : [.. Definition.Properties.Select(p => p.Name).Where(hidden.Contains)],
+        Labels = labels.Count == 0 ? null : labels.ToDictionary(l => l.Key, l => l.Value, StringComparer.Ordinal),
+        Groups = groups.Count(g => !string.IsNullOrWhiteSpace(g.Title) || !string.IsNullOrWhiteSpace(g.Fields)) == 0 ? null
+            : [.. groups.Where(g => !string.IsNullOrWhiteSpace(g.Title) || !string.IsNullOrWhiteSpace(g.Fields)).Select(g => new BackofficeGroup
+            {
+                Title = g.Title.Trim(),
+                Fields = [.. g.Fields.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(f => Definition.Properties.FirstOrDefault(p => p.Name.Equals(f, StringComparison.OrdinalIgnoreCase))?.Name ?? f)],
+            })],
+    };
+
+    private string? Error
+    {
+        get
+        {
+            if (groups.Any(g => string.IsNullOrWhiteSpace(g.Title) && !string.IsNullOrWhiteSpace(g.Fields)))
+            {
+                return L("Cada sección necesita un título.", "Each section needs a title.");
+            }
+
+            var problems = ModelRules.BackofficeProblems(Definition with { Backoffice = Settings }).ToList();
+            return problems.Count == 0 ? null : string.Join(" ", problems);
+        }
+    }
+
+    private void AddColumn(ChangeEventArgs e)
+    {
+        if (e.Value?.ToString() is { Length: > 0 } column && !columns.Contains(column))
+        {
+            columns.Add(column);
+        }
+    }
+
+    private void Up(int index) => (columns[index - 1], columns[index]) = (columns[index], columns[index - 1]);
+
+    private static void Toggle(HashSet<string> set, string name, bool on)
+    {
+        if (on)
+        {
+            set.Add(name);
+        }
+        else
+        {
+            set.Remove(name);
+        }
+    }
+
+    private void SetLabel(string key, string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            labels.Remove(key);
+        }
+        else
+        {
+            labels[key] = text.Trim();
+        }
+    }
+
+    private void Reset()
+    {
+        display = string.Empty;
+        columns = [];
+        hidden.Clear();
+        labels.Clear();
+        groups = [];
+    }
+
+    private async Task Save()
+    {
+        attempted = true;
+        if (Error is not null)
+        {
+            return;
+        }
+
+        var settings = Settings;
+        Entity.Backoffice = settings.IsEmpty ? null : settings;
+        await OnSaved.InvokeAsync();
+    }
+}

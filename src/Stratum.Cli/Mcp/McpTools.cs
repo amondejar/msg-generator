@@ -24,6 +24,9 @@ internal sealed class McpTools(string root, string? packageSource)
         new("event_map", "Mapa de eventos",
             "Quién publica y quién escucha cada evento de integración, con avisos (contratos desactualizados, brokers distintos, eventos que nadie publica).",
             [], [], ReadOnly: true),
+        new("check_event_contracts", "¿Se rompe algún evento?",
+            "Comprueba el sistema entero: lo que cada servicio que escucha un evento espera recibir (su copia del contrato) contra lo que su publicador publica ahora. Dice qué se rompe (campos que ya no llegan, que cambian de tipo o pasan a ser opcionales, eventos que ya no se publican), con los archivos del consumidor que los usan, y qué es compatible (datos nuevos que aún no recoge). Úsala después de cambiar un agregado que publica eventos. Cada cambio que rompe se avisa también en el plan del cambio (impacts).",
+            [], [], ReadOnly: true),
         new("get_specification", "Especificación e historias de usuario",
             "Especificación funcional en Markdown (en español) generada del modelo: entidades con sus reglas, API con respuestas, ejemplos, operaciones, eventos que publica y escucha, y dónde va cada cosa. Sin \"service\", la del sistema (servicios y eventos entre ellos, con diagrama). Con \"story\" (p. ej. \"ORD-06\") devuelve esa historia de usuario: criterios de aceptación en Gherkin y reglas por completar. Úsala antes de implementar reglas o handlers.",
             new JsonObject
@@ -458,6 +461,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "list_services" => ListServices(),
             "get_service" => new(File.ReadAllText(ServiceGenerator.FindDefinition(Folder(args, "service"))!)),
             "event_map" => EventMapOutcome(),
+            "check_event_contracts" => EventContractsOutcome(),
             "get_asyncapi" => AsyncApi(args["save"]?.GetValue<bool>() ?? false),
             "get_specification" => Specification(args),
             "generate_docs" => Cli(apply, ["spec", "--path", string.IsNullOrWhiteSpace(args["service"]?.GetValue<string>()) ? root : Folder(args, "service")]),
@@ -704,6 +708,27 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return new(text.ToString().TrimEnd(), new JsonObject { ["root"] = root, ["services"] = list });
+    }
+
+    private ToolOutcome EventContractsOutcome()
+    {
+        var impacts = ContractChanges.WithUses(ContractChanges.Check(AspireGenerator.Discover(root).Select(s => s.Definition)), root);
+        var output = new StringWriter();
+        global::Stratum.Cli.Cli.Run(["events", "check", "--path", root], output);
+        return new(output.ToString().TrimEnd(), new JsonObject
+        {
+            ["breaking"] = impacts.Any(i => i.Breaking),
+            ["impacts"] = new JsonArray([.. impacts.Select(i => (JsonNode)new JsonObject
+            {
+                ["consumer"] = i.Consumer,
+                ["event"] = i.EventClass,
+                ["field"] = i.Field,
+                ["breaking"] = i.Breaking,
+                ["gone"] = i.Gone,
+                ["detail"] = i.Detail,
+                ["uses"] = new JsonArray([.. i.Uses.Select(u => (JsonNode)u)]),
+            })]),
+        });
     }
 
     private ToolOutcome EventMapOutcome()

@@ -191,6 +191,18 @@ public sealed class EntityDraft
 
     public List<OperationDraft> Operations { get; } = [];
 
+    /// <summary>How the system's backoffice shows it (stratum.json: "backoffice"); null for the defaults.</summary>
+    public BackofficeSettings? Backoffice { get; set; }
+
+    /// <summary>The settings it had when opened (to know whether they changed).</summary>
+    public BackofficeSettings? OriginalBackoffice { get; init; }
+
+    /// <summary>The backoffice settings were changed in this edit (only then they're written).</summary>
+    public bool BackofficeChanged => !Equals(Json(Backoffice), Json(OriginalBackoffice));
+
+    private static string Json(BackofficeSettings? settings) =>
+        settings is null || settings.IsEmpty ? string.Empty : System.Text.Json.JsonSerializer.Serialize(settings);
+
     /// <summary>Operations as stratum.json defines them (throws <see cref="StratumException"/> on invalid parameters).</summary>
     public IReadOnlyList<EntityOperation>? ToOperations(IReadOnlyCollection<string>? enums = null, IReadOnlyCollection<string>? types = null) => Operations.Count == 0 ? null :
         [.. Operations
@@ -213,7 +225,11 @@ public sealed class EntityDraft
 
     public static EntityDraft From(EntityDefinition entity, bool isNew = false)
     {
-        var draft = new EntityDraft { Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes, Cache = entity.Cache != false };
+        var draft = new EntityDraft
+        {
+            Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes, Cache = entity.Cache != false,
+            Backoffice = entity.Backoffice, OriginalBackoffice = isNew ? null : entity.Backoffice,
+        };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
         draft.Operations.AddRange((entity.Operations ?? []).Select(OperationDraft.From));
         return draft;

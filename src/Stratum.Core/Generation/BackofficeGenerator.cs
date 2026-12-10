@@ -309,6 +309,13 @@ public static partial class BackofficeGenerator
                ?? entity.Properties.FirstOrDefault(ValueRules.IsText)?.Name;
     }
 
+    /// <summary>The columns of its list when none are chosen.</summary>
+    public static IReadOnlyList<string> DefaultColumns(EntityDefinition entity)
+    {
+        ArgumentNullException.ThrowIfNull(entity);
+        return DefaultColumns(entity, Display(entity));
+    }
+
     /// <summary>Columns by default: the display field and the next simple ones (up to five).</summary>
     private static IReadOnlyList<string> DefaultColumns(EntityDefinition entity, string? display)
     {

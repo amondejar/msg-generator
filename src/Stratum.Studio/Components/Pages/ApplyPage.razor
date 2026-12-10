@@ -26,12 +26,16 @@ else
             @if (plan is null || changes.Count > 0)
             {
                 <div class="stack" style="gap: 4px; align-items: flex-end">
-                    <button type="button" class="btn btn-primary" style="min-height: 44px" disabled="@(plan is null)" @onclick="Apply">
+                    <button type="button" class="btn btn-primary" style="min-height: 44px" disabled="@(plan is null || (plan.BreaksConsumers && !acceptBreaking))" @onclick="Apply">
                         @L("Aplicar al repositorio", "Apply to the repository")
                     </button>
                     @if (plan is null)
                     {
                         <span class="hint" style="color: var(--err)">@L("Corrige los problemas de abajo para poder aplicar.", "Fix the problems below to be able to apply.")</span>
+                    }
+                    else if (plan.BreaksConsumers && !acceptBreaking)
+                    {
+                        <span class="hint" style="color: var(--err)">@L("Rompe eventos de otros servicios: confírmalo abajo para poder aplicar.", "It breaks other services' events: confirm it below to be able to apply.")</span>
                     }
                 </div>
             }
@@ -66,6 +70,19 @@ else
         }
 
         <ProblemList />
+
+        @if (plan is { Impacts.Count: > 0 } touching && changes.Count > 0)
+        {
+            <ContractImpacts Impacts="touching.Impacts" Followed="@(followConsumers ? [.. touching.Consumers.Select(c => c.Service)] : null)">
+                @if (touching.BreaksConsumers)
+                {
+                    <label class="row" style="gap: 8px; align-items: center; color: var(--text)">
+                        <input type="checkbox" @bind="acceptBreaking" />
+                        <span>@L("Lo sé: aplicar igualmente", "I know: apply anyway")</span>
+                    </label>
+                }
+            </ContractImpacts>
+        }
 
         @if (plan is not null && changes.Count == 0)
         {
@@ -131,7 +148,9 @@ else
                 </section>
             }
 
-            @foreach (var warning in plan.Warnings)
+            @* The contract warnings are the block above (ContractImpacts), not repeated here. *@
+            var contractWarnings = ContractChanges.Warnings(plan.Impacts, [.. plan.Consumers.Select(c => c.Service)]).ToHashSet(StringComparer.Ordinal);
+            @foreach (var warning in plan.Warnings.Where(w => !contractWarnings.Contains(w)))
             {
                 <div class="msg warn" role="note" style="white-space: pre-line">⚠ @warning</div>
             }
@@ -185,6 +204,7 @@ else
     }
 
     private bool followConsumers = true;
+    private bool acceptBreaking;
     private string? initial;
     private string? initialNote;
     private bool initialOk;
@@ -195,6 +215,7 @@ else
         initial = initialNote = null;
         State.ApplyPlan(followConsumers);
         followConsumers = true;
+        acceptBreaking = false;
         if (State.InitialMigrationFor is { } directory)
         {
             initial = directory;

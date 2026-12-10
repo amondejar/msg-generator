@@ -1,0 +1,15 @@
+@inherits StudioLayoutComponent
+@implements IDisposable
+
+@* The layout of the Studio's floating windows (the code): no menu, no top bar, the whole window for the page. *@
+<div class="window-app">
+    <div style="display: contents" @key="I18n.Current">@Body</div>
+</div>
+
+@code {
+    protected override void OnInitialized() => I18n.Changed += OnChanged;
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose() => I18n.Changed -= OnChanged;
+}

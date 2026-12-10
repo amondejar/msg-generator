@@ -23,9 +23,11 @@ public static class EventMap
             }
         }
 
+        // What each consumer expects against what is published now: says whether a changed contract breaks it or not.
+        var impacts = ContractChanges.Check(all);
         foreach (var consumer in all)
         {
-            var problems = ServicePlanner.CheckSubscriptions(consumer, all).ToDictionary(c => c.Subscription.Topic, c => c.Problem, StringComparer.Ordinal);
+            var problems = ServicePlanner.CheckSubscriptions(consumer, all).ToDictionary(c => c.Subscription.Topic, c => Described(consumer, c.Subscription, c.Problem, impacts), StringComparer.Ordinal);
             foreach (var subscription in consumer.Subscriptions ?? [])
             {
                 if (!routes.TryGetValue(subscription.Topic, out var route))
@@ -51,5 +53,20 @@ public static class EventMap
         return [.. routes
             .Select(r => new EventRoute(r.Key, r.Value.EventClass, r.Value.Publisher, r.Value.Consumers, r.Value.Problem))
             .OrderBy(r => r.Topic, StringComparer.Ordinal)];
+    }
+
+    /// <summary>"Catalog ha cambiado los datos de ProductUpdated", with whether that breaks it and what.</summary>
+    private static string Described(ServiceDefinition consumer, Subscription subscription, string problem, IReadOnlyList<ContractImpact> impacts)
+    {
+        var mine = impacts.Where(i => i.Consumer == consumer.Service.Name && i.EventClass == subscription.EventClass && !i.Gone).ToList();
+        if (mine.Count == 0)
+        {
+            return problem;
+        }
+
+        var broken = mine.Where(i => i.Breaking && i.Field is not null).Select(i => i.Field!).Distinct().ToList();
+        return broken.Count > 0
+            ? $"{problem}: se rompe ({string.Join(", ", broken)}); stratum events check"
+            : $"{problem}: compatible (datos nuevos que aún no recoge)";
     }
 }

@@ -346,7 +346,8 @@
         const fit = () => {
             if (state.destroyed) return;
             const top = el.getBoundingClientRect().top + scrollY;
-            el.style.height = Math.max(480, innerHeight - top - 24) + "px";
+            // data-fill (the floating code window): down to the bottom of the window, without a margin.
+            el.style.height = (el.dataset.fill ? Math.max(280, innerHeight - top) : Math.max(480, innerHeight - top - 24)) + "px";
         };
         fit();
 

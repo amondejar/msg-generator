@@ -39,7 +39,8 @@
   .plan { font-size: 12.5px; display: flex; flex-direction: column; gap: 6px; }
   .plan .svc { padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
   .plan .err { color: var(--err); }
-  .plan .warn { color: var(--warn); }
+  .plan .warn { color: var(--warn); white-space: pre-line; }
+  .plan .breaks { color: #FECACA; background: #3B1215; border: 1px solid #7F1D1D; border-radius: 8px; padding: 8px 10px; }
   #viewport { position: relative; overflow: hidden; background-color: var(--bg);
     background-image: radial-gradient(circle, #1F2632 1px, transparent 1px); background-size: 24px 24px; cursor: grab; }
   #viewport.panning { cursor: grabbing; }
@@ -340,9 +341,10 @@
     const p = lastPlan;
     if (!p) { $("plan").innerHTML = ""; renderStatus(); return; }
     const errors = (p.errors || []).map((e) => `<div class="err">✘ ${esc(e)}</div>`).join("");
+    const breaks = p.breaks && p.breaks.length ? `<div class="breaks">✕ {{Este cambio rompe eventos que escucha::This change breaks events listened to by}} <b>${p.breaks.map(esc).join(", ")}</b>. {{Lee el detalle antes de guardar.::Read the details before saving.}}</div>` : "";
     const warnings = (p.warnings || []).map((w) => `<div class="warn">⚠ ${esc(w)}</div>`).join("");
     const files = p.files && p.files.length ? `<div class="svc">${p.files.length} {{archivo(s) se escriben al guardar.::file(s) are written when saving.}}${p.needsMigration ? " {{Después: crea la migración en <b>Datos y migraciones</b> (y revísala).::Then: create the migration in <b>Data and migrations</b> (and review it).}}" : ""}</div>` : "";
-    $("plan").innerHTML = errors + warnings + files;
+    $("plan").innerHTML = errors + breaks + warnings + files;
     renderStatus();
   }
 

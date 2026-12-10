@@ -64,6 +64,7 @@ internal static partial class Cli
                                                  Servicio (o entidades nuevas) desde una especificación OpenAPI
           stratum events map [--path <sistema>]          Quién publica y quién escucha cada evento
           stratum events asyncapi [--path] [-o <fichero>] AsyncAPI 3.1 de los eventos (asyncapi.yaml, o .json)
+          stratum events check [--path <sistema>]        ¿Algún servicio espera de un evento lo que ya no llega? (código 1 si se rompe)
           stratum service remove <carpeta del servicio> [--path <sistema>] [--keep-files] [--drop-database] [--yes]
                                                  Elimina un servicio y lo que cuelga de él (suscripciones de otros
                                                  servicios, AppHost, stratum.workspace.json). Sin --yes solo lo muestra
@@ -3061,6 +3062,11 @@ internal static partial class Cli
             return EventsAsyncApi(args[1..], output);
         }
 
+        if (args.Length > 0 && args[0] == "check")
+        {
+            return EventsCheck(args[1..], output);
+        }
+
         const string usage = "Uso: stratum events on|off <Entidad>... [--path <carpeta>] [--dry-run]";
         if (args.Length < 2 || args[0] is not ("on" or "off"))
         {
@@ -3253,6 +3259,64 @@ internal static partial class Cli
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// "stratum events check": what each service that listens expects (its copy of the contract) against what its
+    /// publisher publishes now. Exit code 1 when something breaks (for CI).
+    /// </summary>
+    private static int EventsCheck(string[] args, TextWriter output)
+    {
+        var root = ".";
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--path")
+            {
+                root = Value(args, ref i, args[i]);
+            }
+            else
+            {
+                throw new StratumException($"Argumento inesperado '{args[i]}'. Uso: stratum events check [--path <sistema>]");
+            }
+        }
+
+        root = Path.GetFullPath(root);
+        if (ServiceGenerator.FindDefinition(root) is not null && Path.GetDirectoryName(root) is { } parent)
+        {
+            root = parent;   // inside a service: its system
+        }
+
+        var services = AspireGenerator.Discover(root);
+        var impacts = ContractChanges.WithUses(ContractChanges.Check(services.Select(s => s.Definition)), root);
+        string Folder(string service) => services.FirstOrDefault(s => s.Definition.Service.Name == service)?.RelativeDirectory.Replace('\\', '/') ?? ServiceName.ToKebab(service);
+        if (impacts.Count == 0)
+        {
+            output.WriteLine("✔ Los contratos de eventos están al día: cada servicio que escucha recibe lo que espera.");
+            return 0;
+        }
+
+        foreach (var consumer in impacts.GroupBy(i => i.Consumer))
+        {
+            var breaking = consumer.Any(i => i.Breaking);
+            output.WriteLine(breaking ? $"✕ {consumer.Key}: se rompe lo que escucha" : $"· {consumer.Key}: compatible, con datos que aún no recoge");
+            foreach (var impact in consumer)
+            {
+                output.WriteLine($"  {(impact.Breaking ? "✕" : "·")} {impact.Detail}");
+                if (impact.Uses.Count > 0)
+                {
+                    output.WriteLine($"      lo usa: {string.Join(", ", impact.Uses)}");
+                }
+            }
+
+            output.WriteLine(consumer.Any(i => i.Gone)
+                ? $"  → stratum subscribe --sync --prune --path {Folder(consumer.Key)}   (y revisa sus handlers)"
+                : $"  → stratum subscribe --sync --path {Folder(consumer.Key)}{(breaking ? "   (y revisa sus handlers)" : string.Empty)}");
+        }
+
+        var count = impacts.Where(i => i.Breaking).Select(i => i.Consumer).Distinct().Count();
+        output.WriteLine();
+        output.WriteLine(count == 0 ? "✔ Nada roto." : $"✕ {count} servicio(s) recibirían eventos que no esperan.");
+        return count == 0 ? 0 : 1;
     }
 
     private static int EventsAsyncApi(string[] args, TextWriter output)
@@ -4185,6 +4249,12 @@ internal static partial class Cli
                 output.WriteLine($"  → La tabla de su réplica cambia: crea su migración (Studio: {consumer.Service} → Migraciones; o dotnet ef migrations add … y stratum migration review). " +
                                  "Al arrancar, la réplica se recarga sola desde el publicador.");
             }
+        }
+
+        if (plan.BreaksConsumers)
+        {
+            output.WriteLine();
+            output.WriteLine($"✕ ESTE CAMBIO ROMPE EVENTOS QUE ESCUCHAN {string.Join(", ", plan.Impacts.Where(i => i.Breaking).Select(i => i.Consumer).Distinct()).ToUpperInvariant()} (detalle abajo; comprueba el sistema con: stratum events check)");
         }
 
         foreach (var warning in plan.Warnings)

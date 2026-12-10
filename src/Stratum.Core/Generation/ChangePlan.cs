@@ -47,6 +47,15 @@ public sealed record ChangePlan(string Directory, IReadOnlyList<FileChange> Chan
     /// </summary>
     public IReadOnlyList<ConsumerUpdate> Consumers { get; init; } = [];
 
+    /// <summary>
+    /// What the change does to the events other services listen to (one per consumer and field): the breaking ones are
+    /// the alert ("rompe el evento que escucha Orders"). Empty when the published events don't change.
+    /// </summary>
+    public IReadOnlyList<ContractImpact> Impacts { get; init; } = [];
+
+    /// <summary>The change breaks an event some other service listens to.</summary>
+    public bool BreaksConsumers => Impacts.Any(i => i.Breaking);
+
     public void Apply()
     {
         ApplyOwn();

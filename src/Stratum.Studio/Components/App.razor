@@ -38,6 +38,22 @@
         .sidebar a.nav .badge { margin-left: auto; }
         .badge { font-size: 11px; font-weight: 600; min-width: 22px; padding: 1px 7px; border-radius: 999px; background: var(--panel-2); color: var(--muted); text-align: center; }
         .badge.warn { background: #3A2A08; color: var(--warn); }
+        .badge.err { background: #3B1215; color: var(--err); }
+
+        /* The floating code window (/window/code): a slim bar and the explorer down to the bottom. */
+        body:has(.window-app) { overflow: hidden; }
+        .cw { display: flex; flex-direction: column; height: 100vh; }
+        .cw-bar { display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 6px 14px; background: var(--bar); border-bottom: 1px solid var(--line); }
+        .cw-brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+        .cw-brand small { color: var(--muted); font-weight: 500; }
+        .cw-pick { display: flex; align-items: center; gap: 8px; }
+        .cw-pick select { min-height: 32px; }
+        .cw-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+        .cw-bar .btn { min-height: 32px; padding: 0 12px; font-size: 13px; }
+        .cw .sf { border: 0; border-radius: 0; }
+        .contract-impacts.breaking { border-color: #7F1D1D; background: #1F0D10; }
+        a.breaks-pill { color: #FECACA; background: #3B1215; border: 1px solid #7F1D1D; border-radius: 999px; padding: 3px 10px; font-size: 13px; text-decoration: none; }
+        a.breaks-pill:hover { border-color: var(--err); color: #fff; }
         .badge.live { background: #0D3326; color: var(--ok); }
         .switcher { margin: 0 6px 4px; }
         .switcher select { width: 100%; min-height: 38px; }

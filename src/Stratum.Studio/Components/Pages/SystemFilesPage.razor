@@ -5,7 +5,16 @@
 
 <main class="content" style="flex-basis: 100%; gap: 16px">
     <div>
-        <h1>@L("Código del sistema", "System code")</h1>
+        <div class="row" style="justify-content: space-between; align-items: center">
+            <h1>@L("Código del sistema", "System code")</h1>
+            @if (Folders.Count > 0)
+            {
+                var target = Folders.FirstOrDefault(f => f.Name == folder) ?? Folders[0];
+                <a class="btn" href="@($"/window/code?folder={Uri.EscapeDataString(target.Name)}")" target="stratum-code" style="text-decoration: none"
+                   title="@L("El explorador y el editor en una ventana aparte, a todo su tamaño (como las trazas)", "The explorer and the editor in a separate window, at its full size (like the traces)")"
+                   onclick="window.open(this.href, 'stratum-code', 'popup,width=1600,height=1000'); return false;"><Icon Name="edit" /> @L("Abrir en ventana", "Open in a window")</a>
+            }
+        </div>
         <p class="lead">@L(@<text>Tus archivos del AppHost y del gateway: <span class="mono">AppHost.cs</span> (tus recursos de Aspire), el realm de Keycloak, el <span class="mono">Program.cs</span> y el <span class="mono">appsettings.json</span> del gateway (su proveedor de identidad, CORS, el frontend)… Lo que termina en <span class="mono">.g.cs</span> es de Stratum y se regenera con el AppHost.</text>,
                              @<text>Your files of the AppHost and the gateway: <span class="mono">AppHost.cs</span> (your Aspire resources), the Keycloak realm, the gateway's <span class="mono">Program.cs</span> and <span class="mono">appsettings.json</span> (its identity provider, CORS, the frontend)… What ends in <span class="mono">.g.cs</span> is Stratum's and regenerated with the AppHost.</text>)</p>
     </div>

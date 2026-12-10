@@ -1,0 +1,74 @@
+@* What a change does to the events other services listen to (ContractChanges): one block per consumer, the breaking
+   ones in red with the consumer's files that use what breaks. Used by Review and apply, Entities and the Event map. *@
+@if (Impacts.Count > 0)
+{
+    var breaking = Impacts.Any(i => i.Breaking);
+    <section class="card stack contract-impacts @(breaking ? "breaking" : null)" role="@(breaking ? "alert" : "note")" style="gap: 10px">
+        <div class="row" style="gap: 10px; align-items: center; justify-content: space-between">
+            <b>@(Title ?? (breaking
+                ? L($"✕ Este cambio rompe eventos que escucha {Join(Impacts.Where(i => i.Breaking).Select(i => i.Consumer).Distinct())}", $"✕ This change breaks events listened to by {Join(Impacts.Where(i => i.Breaking).Select(i => i.Consumer).Distinct())}")
+                : L("Este cambio toca eventos que escuchan otros servicios (compatible)", "This change touches events other services listen to (compatible)")))</b>
+            @ChildContent
+        </div>
+        @foreach (var consumer in Impacts.GroupBy(i => i.Consumer))
+        {
+            var followed = Followed?.Contains(consumer.Key) == true;
+            <div class="stack" style="gap: 4px">
+                <div class="row" style="gap: 8px; align-items: center">
+                    <b>@consumer.Key</b>
+                    @if (consumer.Any(i => i.Breaking))
+                    {
+                        <span class="badge err">@L("se rompe", "breaks")</span>
+                    }
+                    else
+                    {
+                        <span class="badge">@L("compatible", "compatible")</span>
+                    }
+                    @if (followed)
+                    {
+                        <span class="hint">@L("su copia del contrato se actualiza al aplicar; su código, no", "its copy of the contract is updated when applying; its code isn't")</span>
+                    }
+                </div>
+                <ul style="margin: 0; padding-left: 20px">
+                    @foreach (var impact in consumer)
+                    {
+                        <li style="@(impact.Breaking ? "color: #FECACA" : "color: var(--text-2)")">
+                            @(impact.Breaking ? "✕ " : "· ")@impact.Detail
+                            @if (impact.Uses.Count > 0)
+                            {
+                                <div class="hint">@L("Lo usa: ", "Used in: ")@foreach (var use in impact.Uses) { <span class="mono" style="margin-right: 10px">@use</span> }</div>
+                            }
+                        </li>
+                    }
+                </ul>
+                @if (consumer.Any(i => i.Breaking))
+                {
+                    <span class="hint">
+                        @(followed
+                            ? L($"Revisa los handlers de {consumer.Key} que usen esos campos y despliega los dos servicios a la vez.", $"Check {consumer.Key}'s handlers that use those fields and deploy both services together.")
+                            : L($"Después: «Actualizar contrato» en la Mensajería de {consumer.Key} (o stratum subscribe --sync), revisa sus handlers y despliega los dos a la vez.", $"Then: \"Update contract\" in {consumer.Key}'s Messaging (or stratum subscribe --sync), check its handlers and deploy both together."))
+                    </span>
+                }
+            </div>
+        }
+    </section>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<ContractImpact> Impacts { get; set; } = [];
+
+    /// <summary>The consumers updated together with the change (their contracts and replicas).</summary>
+    [Parameter]
+    public IReadOnlyCollection<string>? Followed { get; set; }
+
+    /// <summary>Instead of the default title.</summary>
+    [Parameter]
+    public string? Title { get; set; }
+
+    /// <summary>Next to the title (a confirmation, a link).</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    private static string Join(IEnumerable<string> names) => string.Join(", ", names);
+}

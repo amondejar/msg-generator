@@ -365,6 +365,26 @@ public sealed record BackofficeSettings
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsEmpty => Display is null && Columns is null && Hidden is null && Labels is null && Groups is null;
+
+    /// <summary>The same settings after renaming properties (old name → new): they keep pointing at the same fields.</summary>
+    public BackofficeSettings Renamed(IReadOnlyDictionary<string, string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        if (names.Count == 0)
+        {
+            return this;
+        }
+
+        string Name(string name) => names.TryGetValue(name, out var renamed) ? renamed : name;
+        return this with
+        {
+            Display = Display is null ? null : Name(Display),
+            Columns = Columns is null ? null : [.. Columns.Select(Name)],
+            Hidden = Hidden is null ? null : [.. Hidden.Select(Name)],
+            Labels = Labels?.ToDictionary(l => Name(l.Key), l => l.Value, StringComparer.Ordinal),
+            Groups = Groups is null ? null : [.. Groups.Select(g => g with { Fields = [.. g.Fields.Select(Name)] })],
+        };
+    }
 }
 
 /// <summary>A section of the backoffice's form of an entity.</summary>

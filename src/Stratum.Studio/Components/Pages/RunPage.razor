@@ -182,7 +182,8 @@
                 var on = (gatewayMode ?? "none") == mode;
                 <div class="card stack" style="gap: 8px">
                     <label class="row" style="gap: 8px; align-items: center">
-                        <input type="radio" name="gateway" checked="@on" disabled="@(gatewayServices.Count == 0)" @onchange="() => SetGateway(mode)" />
+                        <input type="radio" name="gateway" checked="@on" disabled="@(gatewayServices.Count == 0 || (mode == "none" && State.HasBackoffice))" @onchange="() => SetGateway(mode)"
+                               title="@(mode == "none" && State.HasBackoffice ? L("El backoffice se sirve por el gateway: quita antes el backoffice", "The backoffice is served by the gateway: remove the backoffice first") : null)" />
                         <b>@title</b>
                     </label>
                     <span class="hint">@description</span>
@@ -320,6 +321,47 @@
                        @<text> The realm is yours: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (add users or roles in <a href="system/files">System code</a>; Stratum only keeps the services' audiences).</text>)
                 }
             </span>
+        </div>
+
+        @{
+            var backoffice = State.HasBackoffice;
+            var shownServices = BackofficeGenerator.Shown(gatewayServices);
+            var shownEntities = shownServices.Sum(x => x.Definition.Entities.Count);
+            var backofficeUrl = (ServiceUrls.Gateway(State.Workspace) ?? string.Empty).TrimEnd('/') + BackofficeGenerator.BasePath;
+        }
+        <div class="card stack" style="gap: 8px">
+            <label class="row" style="gap: 8px; align-items: center">
+                <input type="checkbox" checked="@backoffice" disabled="@(gatewayServices.Count == 0)" @onchange="ToggleBackoffice" />
+                <b>@L("Backoffice (React + TypeScript + Vite)", "Backoffice (React + TypeScript + Vite)")</b>
+                @if (backoffice)
+                {
+                    <span class="badge live">@State.BackofficeProject</span>
+                }
+            </label>
+            <span class="hint">
+                @L(@<text>Una aplicación de administración generada de tus entidades y servida por el gateway en <span class="mono">/backoffice/</span>: listados con orden, búsqueda y filtros, detalle con lo relacionado, formularios con las mismas reglas que la API y un botón por operación. Si hay proveedor de identidad, inicia sesión por el gateway (BFF). Al aplicar cambios en un servicio se regenera sola; lo tuyo va en <span class="mono">src/custom</span>. Cómo se ve cada entidad: <b>Entidades → Backoffice</b>. Necesita Node.js 22 o posterior.</text>,
+                   @<text>An admin application generated from your entities and served by the gateway at <span class="mono">/backoffice/</span>: lists with sorting, search and filters, details with what's related, forms with the same rules as the API and a button per operation. With an identity provider, it signs in through the gateway (BFF). Applying changes to a service regenerates it; your own code goes in <span class="mono">src/custom</span>. How each entity looks: <b>Entities → Backoffice</b>. It needs Node.js 22 or later.</text>)
+            </span>
+            @if (backoffice)
+            {
+                <span class="hint">
+                    @L($"{shownEntities} entidad(es) de {shownServices.Count} servicio(s).", $"{shownEntities} entity(ies) of {shownServices.Count} service(s).")
+                    @if (Runner.IsRunning(ServiceCommands.DashboardJob) && backofficeUrl.StartsWith("http", StringComparison.Ordinal))
+                    {
+                        <a href="@backofficeUrl" target="_blank" rel="noopener">@L("Abrir el backoffice ↗", "Open the backoffice ↗")</a>
+                    }
+                    else
+                    {
+                        @L(" Con Ejecutar sistema, Aspire instala sus paquetes (npm) y arranca Vite: ", " With Run system, Aspire installs its packages (npm) and starts Vite: ")<span class="mono">@backofficeUrl</span>@(".")
+                    }
+                    @L(@<text> Para desplegarlo: <span class="mono">npm run build</span> en @State.BackofficeProject (lo deja en wwwroot/backoffice del gateway).</text>,
+                       @<text> To deploy it: <span class="mono">npm run build</span> in @State.BackofficeProject (it goes to the gateway's wwwroot/backoffice).</text>)
+                </span>
+            }
+            else if (gatewayServices.Count == 0)
+            {
+                <span class="hint">@L("Hace falta al menos un servicio con API.", "It needs at least one service with an API.")</span>
+            }
         </div>
 
         @{ var cached = State.Services.Where(x => x.Definition.Features.Cache).Select(x => x.Definition.Service.Name).ToList(); var cacheStore = State.CacheStore; }
@@ -684,6 +726,19 @@
     }
 
     private void ToggleIdentity(ChangeEventArgs e) => SetIdentity(e.Value is true ? IdentityGenerator.Keycloak : "none");
+
+    private void ToggleBackoffice(ChangeEventArgs e)
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetBackoffice(systemName, e.Value is true);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
 
     private (string Service, bool Outside)? pendingExtract;
 

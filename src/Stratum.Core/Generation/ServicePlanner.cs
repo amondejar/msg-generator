@@ -240,9 +240,15 @@ public static class ServicePlanner
             return p with { Unique = unique == true ? true : null, OnDelete = onDelete is null or DeleteBehaviors.Restrict ? null : onDelete };
         })];
 
+        // The backoffice's settings follow the renames (its columns, labels... keep pointing at the same fields).
+        var renamed = (renames ?? [])
+            .Select(r => (From: entity.Properties.FirstOrDefault(p => p.Name.Equals(r.From, StringComparison.OrdinalIgnoreCase))?.Name, To: parsed.FirstOrDefault(p => p.Name.Equals(r.To, StringComparison.OrdinalIgnoreCase))?.Name))
+            .Where(r => r.From is not null && r.To is not null)
+            .GroupBy(r => r.From!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().To!, StringComparer.Ordinal);
         return current with
         {
-            Entities = [.. current.Entities.Select(e => e == entity ? entity with { Properties = parsed } : e)],
+            Entities = [.. current.Entities.Select(e => e == entity ? entity with { Properties = parsed, Backoffice = entity.Backoffice?.Renamed(renamed) } : e)],
             PendingRenames = pending.Count == 0 ? null : pending,
         };
     }
@@ -1050,19 +1056,26 @@ public static class ServicePlanner
         warnings.AddRange(CheckReferences(directory, current, updated));
         warnings.AddRange(Relations.Warnings(current, updated));
         IReadOnlyList<ConsumerUpdate> consumers = [];
+        IReadOnlyList<ContractImpact> impacts = [];
         if (ContractChanges.Changed(current, updated))
         {
             // The services that listen follow the change (contracts, replicas, renames): applied with this plan.
             consumers = ConsumerFollowing.Plan(directory, current, updated);
-            warnings.AddRange(ContractChanges.Warnings(ContractChanges.Impacts(current, updated, system ?? SystemAround(directory)),
-                [.. consumers.Select(c => c.Service)]));
+            impacts = ContractChanges.Impacts(current, updated, system ?? SystemAround(directory));
+            if (Path.GetDirectoryName(Path.GetFullPath(directory)) is { } systemRoot)
+            {
+                impacts = ContractChanges.WithUses(impacts, systemRoot);   // the consumers' handlers that read what breaks
+            }
+
+            // First, before any other warning: it's what can break another team's service.
+            warnings.InsertRange(0, ContractChanges.Warnings(impacts, [.. consumers.Select(c => c.Service)]));
         }
         if (!updated.IsWorker)
         {
             warnings.AddRange(CheckWiring(directory, service, current.Features));   // a worker has no API to map
         }
 
-        return new ChangePlan(directory, changes, warnings) { Consumers = consumers };
+        return new ChangePlan(directory, changes, warnings) { Consumers = consumers, Impacts = impacts };
 
         string? Read(string relative)
         {

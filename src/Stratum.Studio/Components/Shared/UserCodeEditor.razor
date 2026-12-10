@@ -1,7 +1,7 @@
 @* The explorer and editor of the user's own files under Root (UserCode): "Your code" of a service and "System code".
    Editor/files.js builds it inside this element, talking to /_studio/files (Editor/FilesApi.cs): a tree of the
    projects, folders and files, tabs over Monaco, context menus, the build's errors. Blazor never renders inside it. *@
-<div @key="Root" class="sf" data-stratum-files data-root="@Root" data-name="@(Name ?? System.IO.Path.GetFileName(Root.TrimEnd('/', '\\')))">
+<div @key="Root" class="sf" data-stratum-files data-root="@Root" data-name="@(Name ?? System.IO.Path.GetFileName(Root.TrimEnd('/', '\\')))" data-fill="@(Fill ? "true" : null)">
     <noscript>@L("El explorador necesita JavaScript.", "The explorer needs JavaScript.")</noscript>
 </div>
 
@@ -9,6 +9,10 @@
     /// <summary>The folder shown (a service, the AppHost, the gateway): full path.</summary>
     [Parameter, EditorRequired]
     public string Root { get; set; } = string.Empty;
+
+    /// <summary>Fills the window down to its bottom edge (the floating code window).</summary>
+    [Parameter]
+    public bool Fill { get; set; }
 
     /// <summary>The name shown at the top of the tree (the folder's by default).</summary>
     [Parameter]

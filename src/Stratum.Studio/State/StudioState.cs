@@ -448,6 +448,8 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                           $" (create the migration of {string.Join(", ", plan.Consumers.Where(c => c.NeedsMigration).Select(c => c.Service))}: its replica changes)")
                       : string.Empty));
 
+        LastMessage += RefreshBackoffice();
+
         // Its first entities: the Initial migration goes now, before the first run (ApplyPage creates it). Without it
         // the first run creates the tables with EnsureCreated, and later changes never reach the database.
         InitialMigrationFor = !before && HasEntitiesInDatabase(full) && Unmigrated(full) ? full : null;
@@ -738,6 +740,48 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The system has a backoffice (the AppHost's StratumBackoffice): React + Vite, served by the gateway in /backoffice/.</summary>
+    public bool HasBackoffice =>
+        ExistingAppHost is { } appHost && BackofficeGenerator.Enabled(Workspace, appHost[..^".AppHost".Length]);
+
+    /// <summary>The backoffice's project ("Shop.Backoffice"), whether it exists or not.</summary>
+    public string? BackofficeProject =>
+        ExistingAppHost is { } appHost ? BackofficeGenerator.ProjectName(appHost[..^".AppHost".Length]) : null;
+
+    /// <summary>Adds the backoffice (and the gateway it needs) or takes it out of the AppHost (its folder stays).</summary>
+    public AspireResult SetBackoffice(string systemName, bool on)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], backoffice: on);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>
+    /// After applying a service: the backoffice's generated files (its model, its API) follow the change. Nothing when the
+    /// system has no backoffice; a problem is reported, never thrown (the service is already written).
+    /// </summary>
+    private string? RefreshBackoffice()
+    {
+        if (!HasBackoffice)
+        {
+            return null;
+        }
+
+        try
+        {
+            var name = ExistingAppHost![..^".AppHost".Length];
+            var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)]);
+            var touched = result.Created.Concat(result.Updated).Count(f => f.Contains("/src/stratum/", StringComparison.Ordinal));
+            return touched == 0 ? null : L($" · backoffice al día ({touched} archivo(s))", $" · backoffice up to date ({touched} file(s))");
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            return L($" · ⚠ el backoffice no se ha regenerado: {e.Message}", $" · ⚠ the backoffice wasn't regenerated: {e.Message}");
+        }
+    }
+
     /// <summary>The system runs as a modular monolith (the AppHost's StratumMonolith): the services inside the gateway.</summary>
     public bool IsMonolith =>
         ExistingAppHost is { } appHost && GatewayGenerator.Monolith(Workspace, appHost[..^".AppHost".Length]);
@@ -830,6 +874,28 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         Reload();
         Changed?.Invoke();
         return result;
+    }
+
+    /// <summary>
+    /// How the backoffice shows the entity, as the draft has it: following the renames of this same edit (UpdateEntity
+    /// renamed the stored ones), and checked like the CLI does.
+    /// </summary>
+    private static ServiceDefinition WithBackoffice(ServiceDefinition definition, string entity, EntityDraft draft)
+    {
+        if (!draft.BackofficeChanged)
+        {
+            return definition;
+        }
+
+        var renames = draft.Properties.Where(p => p.IsRenamed).ToDictionary(p => p.OriginalName!, p => p.Name.Trim(), StringComparer.Ordinal);
+        var settings = draft.Backoffice?.Renamed(renames);
+        var current = ServicePlanner.FindEntity(definition, entity) with { Backoffice = settings is null || settings.IsEmpty ? null : settings };
+        if (ModelRules.BackofficeProblems(current).ToList() is { Count: > 0 } problems)
+        {
+            throw new StratumException(string.Join(" ", problems));
+        }
+
+        return definition with { Entities = [.. definition.Entities.Select(e => e.Name == entity ? current : e)] };
     }
 
     /// <summary>The entity's reads cached (null: the default) or not (false) when the service has the cache.</summary>
@@ -1008,6 +1074,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 }
 
                 definition = WithCache(definition, entity.Name, entity.Cache);
+                definition = WithBackoffice(definition, entity.Name, entity);
             }
             catch (StratumException ex)
             {
@@ -1028,6 +1095,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 }
 
                 definition = WithCache(definition, accepted.Name, entity.Cache);
+                definition = WithBackoffice(definition, accepted.Name, entity);
             }
             catch (StratumException ex)
             {

@@ -30,6 +30,11 @@ base de datos). Y si una base de datos se creó así en una ejecución anterior 
 
 **Tu código** es un explorador como el de Visual Studio, también con el Studio en otra máquina:
 
+- **En su propia ventana** (0.69), como las trazas: **Abrir en ventana** en Tu código o en Código del sistema, o
+  **Código en ventana** en el menú. El explorador y el editor ocupan toda la ventana (sin el menú del Studio) y arriba
+  eliges la carpeta: cualquier servicio, el AppHost o el gateway. Lo que guardas ahí lo ves en el Studio, y al volver a
+  una ventana recarga los archivos que cambió la otra.
+
 - **Árbol**: los proyectos (cada carpeta con su `.csproj`), sus carpetas y archivos, con un icono por tipo. Los `*.g.cs`
   de Stratum salen dentro de su mitad (`Order.cs` › `Order.g.cs`) y, los sueltos, con el botón **Mostrar los archivos
   de Stratum**; se abren solo para leer (🔒), igual que el `stratum.json`. `bin`/`obj` no salen. Arriba, un buscador
@@ -370,7 +375,12 @@ stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
   (las variables `--bo-*`). `package.json`, `vite.config.ts` y `src/main.tsx` también son tuyos.
 - **Sin código**, en el `stratum.json` de cada servicio (sección `backoffice` de la entidad): el campo que nombra cada fila
   (por defecto, su primer texto: `Name`, `Title`...), las columnas, los campos ocultos (solo opcionales), las etiquetas y
-  los grupos del formulario. Asistentes de IA: `set_backoffice` y `set_backoffice_entity`.
+  los grupos del formulario. Asistentes de IA: `set_backoffice` y `set_backoffice_entity`. Si renombras una propiedad,
+  sus ajustes la siguen.
+- **En el Studio** (0.69): **Ejecutar → Backoffice** lo activa o lo quita (y trae el gateway si no lo había), con su
+  dirección y un enlace cuando el sistema está arrancado; **Entidades → Backoffice → Cómo se ve…** cambia lo de arriba
+  para cada entidad (se aplica con el resto de cambios). Al aplicar cambios en un servicio, los archivos generados del
+  backoffice se regeneran solos.
 
 
 ### Monolito modular (`stratum monolith`)
@@ -1131,6 +1141,35 @@ Rompe el contrato quitar o renombrar un dato que el otro servicio usa, cambiar s
 espera siempre o dejar de publicar el evento. Añadir datos o hacer obligatorio uno opcional es compatible. Los servicios
 del sistema son los de la carpeta que contiene al servicio (como en `stratum aspire`).
 
+Desde la 0.69 el aviso va **primero** y dice **qué archivos tuyos** del otro servicio usan lo que se rompe (los que no
+compilarán o recibirán el dato vacío):
+
+```text
+✕ ESTE CAMBIO ROMPE EVENTOS QUE ESCUCHAN ORDERS (detalle abajo; comprueba el sistema con: stratum events check)
+
+⚠ Orders escucha estos eventos: se actualiza también al aplicar (lo que copia de ellos).
+  ✕ ProductUpdated deja de llevar Price, que Orders usa.
+      lo usa: src/Orders.Api/Events/Catalog/ProductUpdatedHandler.cs
+```
+
+- **En el Studio**, mientras editas: un aviso rojo en la barra de arriba («✕ Rompe eventos de Orders») y en **Entidades**,
+  con cada servicio afectado, cada campo y los archivos que lo usan. **Revisar y aplicar** no deja aplicar un cambio que
+  rompe hasta que marcas «Lo sé: aplicar igualmente». El diseñador de entidades lo enseña también antes de guardar.
+- **El sistema entero**, en cualquier momento: `stratum events check` compara lo que cada servicio que escucha espera con lo
+  que su publicador publica ahora. Encuentra lo que un solo cambio no enseña: un consumidor que se quedó atrás
+  (`--no-consumers`, un `stratum.json` editado a mano, otra rama), un evento que ya no se publica. Sale con código 1 si algo
+  se rompe, para CI. En el Studio, el mismo resultado arriba del **Mapa de eventos**; para asistentes de IA,
+  `check_event_contracts`.
+
+```text
+$ stratum events check
+✕ Orders: se rompe lo que escucha
+  ✕ ProductUpdated ya no lleva Price, que Orders usa: le llega vacío.
+      lo usa: src/Orders.Api/Events/Catalog/ProductUpdatedHandler.cs
+  · ProductUpdated lleva también Sku: Orders lo ignora hasta que actualice su copia del contrato.
+  → stratum subscribe --sync --path orders   (y revisa sus handlers)
+```
+
 #### Los servicios que escuchan siguen el cambio
 
 Al aplicar el cambio en el publicador, los servicios que escuchan sus eventos **se actualizan con él** (CLI, Studio y MCP),
@@ -1387,7 +1426,7 @@ servicios a través de Stratum, en lugar de escribir a mano código que luego se
 stratum mcp config            # configuración lista para pegar en Claude Desktop, Claude Code, VS Code y Cursor
 ```
 
-- **Herramientas**: `list_services`, `get_service`, `event_map`, `get_asyncapi`, `create_service`, `add_entity`,
+- **Herramientas**: `list_services`, `get_service`, `event_map`, `check_event_contracts`, `get_asyncapi`, `create_service`, `add_entity`,
   `update_entity`, `remove_entity`, `import_openapi`, `set_enum`, `remove_enum`, `add_operation`, `remove_operation`, `set_features`, `set_messaging`, `set_event_publishing`, `subscribe`, `unsubscribe`,
   `sync_subscriptions`, `set_rules`, `add_replica`, `remove_replica`, `add_relation`, `update_relation`, `add_composition`, `remove_relation`, `review_migration`, `generate_apphost`, `remove_service`.
 - **Plan primero**: las que cambian algo devuelven el plan (lo mismo que `--dry-run`) y solo escriben con
@@ -1650,5 +1689,7 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
 63. ✅ Value objects: `stratum valueobject` (records iguales por valor y válidos desde su constructor, con un archivo tuyo para su comportamiento), guardados como *complex types* de EF Core 10 (columnas de la entidad, opcionales, listas en JSON) y los de un solo campo como una columna con conversión; en el Studio y en MCP.
 64. ✅ Backoffice, fase A: `stratum backoffice`, React + TypeScript + Vite generado de los servicios y servido por el gateway (listados, detalle con lo relacionado, formularios con las reglas de la API, operaciones), cliente tipado de la API, ajustes por entidad y `src/custom` para lo tuyo.
-65. ⏳ Backoffice, fase B: permisos por rol del realm, una página Backoffice en el Studio y tests de pantalla generados. Fase C: historial de cambios, exportar a CSV y acciones en lote.
+65. ⏳ Backoffice, fase B: permisos por rol del realm y tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: historial de cambios, exportar a CSV y acciones en lote.
+66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
+67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

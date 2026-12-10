@@ -19,7 +19,12 @@ else
     var root = State.FullPath(draft.Directory);
     <main class="content" style="flex-basis: 100%; gap: 16px">
         <div>
-            <h1>@L("Tu código", "Your code")</h1>
+            <div class="row" style="justify-content: space-between; align-items: center">
+                <h1>@L("Tu código", "Your code")</h1>
+                <a class="btn" href="@($"/window/code?folder={Uri.EscapeDataString(draft.Directory)}")" target="stratum-code" style="text-decoration: none"
+                   title="@L("El explorador y el editor en una ventana aparte, a todo su tamaño (como las trazas)", "The explorer and the editor in a separate window, at its full size (like the traces)")"
+                   onclick="window.open(this.href, 'stratum-code', 'popup,width=1600,height=1000'); return false;"><Icon Name="edit" /> @L("Abrir en ventana", "Open in a window")</a>
+            </div>
             <p class="lead">@L(@<text>Los archivos tuyos de @draft.Name: handlers, endpoints propios, appsettings… Stratum los creó una vez y no los vuelve a tocar. Edítalos aquí como en Visual Studio: el explorador (clic derecho para crear, renombrar, compilar…), pestañas y los errores al momento. Los <span class="mono">*.g.cs</span> son de Stratum: salen dentro de su mitad o con el botón de la barra, y se abren solo para leer.</text>,
                                  @<text>Your own files of @draft.Name: handlers, custom endpoints, appsettings… Stratum created them once and never touches them again. Edit them here like in Visual Studio: the explorer (right-click to create, rename, build…), tabs and the errors right away. The <span class="mono">*.g.cs</span> are Stratum's: they show up inside their half or with the bar's button, and open read-only.</text>)</p>
         </div>

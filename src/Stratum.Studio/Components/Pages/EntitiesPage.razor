@@ -41,6 +41,14 @@ else
             <p class="lead">@L(@<text>Crea entidades o cambia las que ya existen: Stratum regenera sus archivos <span class="mono">.g.cs</span> y nunca toca tu código (las clases <span class="mono">partial</span> sin <span class="mono">.g</span>). Nada se escribe hasta que revisas y aplicas.</text>, @<text>Create entities or change the ones that exist: Stratum regenerates their <span class="mono">.g.cs</span> files and never touches your code (the <span class="mono">partial</span> classes without <span class="mono">.g</span>). Nothing is written until you review and apply.</text>)</p>
         </div>
 
+        @* While editing: what breaks for the services that listen to this one's events (before getting to Review and apply). *@
+        @if (State.Plan is { BreaksConsumers: true } breaking)
+        {
+            <ContractImpacts Impacts="breaking.Impacts" Followed="@([.. breaking.Consumers.Select(c => c.Service)])">
+                <a class="btn" href="apply">@L("Revisar y aplicar →", "Review and apply →")</a>
+            </ContractImpacts>
+        }
+
         <div class="row" role="tablist" aria-label="@L("Entidades", "Entities")">
             @foreach (var e in draft.Entities)
             {
@@ -201,6 +209,35 @@ else
                 {
                     <span class="hint">@L(@<text>El servicio no tiene caché: actívala en <a href="service">Servicio → Features</a> y las lecturas de sus entidades se guardan en caché.</text>, @<text>The service has no cache: turn it on in <a href="service">Service → Features</a> and the reads of its entities are cached.</text>)</span>
                 }
+            </section>
+
+            <section class="stack" aria-labelledby="h-backoffice">
+                <h2 class="section" id="h-backoffice">Backoffice</h2>
+                @{ var bo = entity.Backoffice; }
+                <div class="row" style="gap: 12px; align-items: center; flex-wrap: wrap">
+                    <span class="hint">
+                        @if (bo is null || bo.IsEmpty)
+                        {
+                            @L("Se ve por defecto: el nombre de cada fila, las columnas y las etiquetas salen de sus propiedades.", "Shown by default: the name of each row, the columns and the labels come from its properties.")
+                        }
+                        else
+                        {
+                            @string.Join(" · ", new[]
+                            {
+                                bo.Display is { } d ? L($"fila: {d}", $"row: {d}") : null,
+                                bo.Columns is { Count: > 0 } c ? L($"columnas: {string.Join(", ", c)}", $"columns: {string.Join(", ", c)}") : null,
+                                bo.Hidden is { Count: > 0 } h ? L($"ocultas: {string.Join(", ", h)}", $"hidden: {string.Join(", ", h)}") : null,
+                                bo.Labels is { Count: > 0 } l ? L($"{l.Count} etiqueta(s)", $"{l.Count} label(s)") : null,
+                                bo.Groups is { Count: > 0 } g ? L($"{g.Count} sección(es)", $"{g.Count} section(s)") : null,
+                            }.Where(x => x is not null))
+                        }
+                        @if (!State.HasBackoffice)
+                        {
+                            @L(@<text> El sistema aún no tiene backoffice: actívalo en <a href="run">Ejecutar</a>.</text>, @<text> The system has no backoffice yet: turn it on in <a href="run">Run</a>.</text>)
+                        }
+                    </span>
+                    <button type="button" class="btn" disabled="@(!entity.CanEdit)" @onclick="() => backofficeOpen = true">@L("Cómo se ve…", "How it looks…")</button>
+                </div>
             </section>
 
             @if (draft.Architecture == Architectures.CleanDdd)
@@ -388,6 +425,11 @@ else
     {
         <OperationDialog Editor="operationEditor" Entity="entity" Draft="draft" OnSaved="() => OperationSaved(draft, entity)" OnClose="() => operationEditor = null" />
     }
+    @if (entity is not null && backofficeOpen)
+    {
+        <BackofficeDialog Entity="entity" HasBackoffice="State.HasBackoffice" OnSaved="() => { backofficeOpen = false; State.Recompute(); }" OnClose="() => backofficeOpen = false" />
+    }
+
     @if (enumEditor is not null)
     {
         <EnumDialog Editor="enumEditor" Draft="draft" OnSaved="EnumSaved" OnClose="() => enumEditor = null" />
@@ -406,6 +448,7 @@ else
     private const string ListColumns = "grid-template-columns: 1.1fr 2.6fr 1.4fr 76px";
 
     // The open dialogs (at most one per kind; an enum or item type dialog can open on top of the property one).
+    private bool backofficeOpen;
     private EntityEditors.PropertyEditor? propertyEditor;
     private EntityEditors.OperationEditor? operationEditor;
     private EntityEditors.EnumEditor? enumEditor;

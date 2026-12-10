@@ -597,6 +597,15 @@ await app.RunAsync().ConfigureAwait(false);
     } else { Fail 'subscribe' }
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     if ($out -match 'shop\.product-created .*-> Catalog' -or $out -match 'shop\.product-created .*Catalog') { Pass 'events map shows who publishes and who listens' } else { $out | Out-Host; Fail 'events map' }
+    # A change that breaks what another service listens to: the plan says so first.
+    $breakPlan = Get-DotnetOutput $StratumDll entity update Product --path $fs --props 'Title:string' --dry-run
+    if ($breakPlan -like '*ROMPE EVENTOS QUE ESCUCHAN CATALOG*' -and $breakPlan -like '*ProductCreated deja de llevar Name*') { Pass "a change that breaks a consumer's event is flagged in the plan" } else { $breakPlan | Out-Host; Fail 'breaking change not flagged' }
+    Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
+    $check = Get-DotnetOutput $StratumDll events check --path $Work
+    if ($check -like '*ProductCreated lleva tambi*n Sku: Catalog lo ignora*') { Pass 'events check: a consumer left behind (compatible: data it does not take yet)' } else { $check | Out-Host; Fail 'events check (compatible)' }
+    Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Title:string, Sku:string?' --no-consumers
+    $check = Get-DotnetOutput $StratumDll events check --path $Work
+    if ($LASTEXITCODE -eq 1 -and $check -like '*ProductCreated ya no lleva Name, que Catalog usa*') { Pass 'events check: what breaks, exit code 1 (for CI)' } else { $check | Out-Host; Fail 'events check (breaking)' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     $sync = Get-DotnetOutput $StratumDll subscribe --sync --path $clean
@@ -1273,6 +1282,8 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($runHtml.Contains('Servidor de cach') -and $runHtml.Contains('Valkey') -and $runHtml.Contains('arranca en un contenedor para')) { Pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: cache server' }
     if ($runHtml -like '*Gateway (BFF)*' -and $runHtml -like '*/api/v1/orders*' -and $runHtml -like '*Shop.Gateway*') { Pass 'studio: gateway section (mode and routes)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: gateway section' }
     if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders') -and $runHtml.Contains('Initial</span>, para que sus tablas')) { Pass 'studio: run warns about services without migrations (and creates their Initial first)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }
+    $codeWindow = $studioHttp.GetStringAsync("$studioBase/window/code").GetAwaiter().GetResult()
+    if ($codeWindow.Contains('data-stratum-files') -and $codeWindow.Contains('data-fill="true"') -and -not $codeWindow.Contains('class="sidebar"') -and $runHtml.Contains('Backoffice (React ') -and $runHtml.Contains('Shop.Backoffice')) { Pass 'studio: the code in a window of its own (no menu) and the backoffice in Run' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: code window / backoffice in Run' }
     $studioHttp.Dispose()
     Pass 'studio pages render and blazor.web.js is served (interactive UI)'
     Pass 'studio serves the code editor (Monaco, embedded)'

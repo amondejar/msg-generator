@@ -28,6 +28,14 @@
     }
     else
     {
+        @* The whole system now: what each consumer expects against what its publisher publishes (stratum events check). *@
+        var contracts = ContractChanges.WithUses(ContractChanges.Check(State.Services.Select(s => s.Definition)), State.Workspace);
+        @if (contracts.Count > 0)
+        {
+            <ContractImpacts Impacts="contracts"
+                             Title="@(contracts.Any(i => i.Breaking) ? L("✕ Contratos rotos: hay servicios que esperan de un evento lo que ya no llega", "✕ Broken contracts: some services expect from an event what no longer arrives") : L("Contratos por actualizar (compatibles)", "Contracts to update (compatible)"))" />
+        }
+
         <section class="stack" aria-labelledby="h-services">
             <h2 class="section" id="h-services">@L("Servicios", "Services")</h2>
             <div class="ev-grid">

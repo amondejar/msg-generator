@@ -628,7 +628,19 @@ grep -q 'IntegrationEvent("shop.product-deleted")' "$WORK/clean/src/Catalog.Appl
   && pass "subscribe: contract copied and handler created (both architectures)" || fail "subscribe"
 "${MSG[@]}" events map --path "$WORK" | grep -q "shop.product-created .*→ Catalog" \
   && pass "events map shows who publishes and who listens" || { "${MSG[@]}" events map --path "$WORK"; fail "events map"; }
+# A change that breaks what another service listens to: the plan says so first, with the consumer's file that uses it.
+BREAK="$("${MSG[@]}" entity update Product --path "$FS" --props "Title:string" --dry-run)"
+[[ "$BREAK" == *"ESTE CAMBIO ROMPE EVENTOS QUE ESCUCHAN CATALOG"* && "$BREAK" == *"ProductCreated deja de llevar Name"* ]] \
+  && pass "a change that breaks a consumer's event is flagged in the plan" || { echo "$BREAK"; fail "breaking change not flagged"; }
 "${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" --no-consumers >/dev/null   # without its consumers: --sync later
+CHECK="$("${MSG[@]}" events check --path "$WORK")" && CODE=0 || CODE=$?
+[[ "$CHECK" == *"ProductCreated lleva también Sku: Catalog lo ignora"* ]] \
+  && pass "events check: a consumer left behind (compatible: data it doesn't take yet)" || { echo "$CHECK"; fail "events check (compatible)"; }
+"${MSG[@]}" entity update Product --path "$FS" --props "Title:string, Sku:string?" --no-consumers >/dev/null
+CHECK="$("${MSG[@]}" events check --path "$WORK")" && CODE=0 || CODE=$?
+[[ "$CODE" == 1 && "$CHECK" == *"ProductCreated ya no lleva Name, que Catalog usa"* ]] \
+  && pass "events check: what breaks, exit code 1 (for CI)" || { echo "$CHECK"; fail "events check (breaking)"; }
+"${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" --no-consumers >/dev/null
 "${MSG[@]}" events map --path "$WORK" | grep -q "ha cambiado los datos de ProductCreated" \
   && "${MSG[@]}" subscribe --sync --path "$WORK/clean" | grep -q "IntegrationEvents/Shop/ProductCreated.g.cs" \
   && grep -q "string? Sku" "$WORK/clean/src/Catalog.Application/IntegrationEvents/Shop/ProductCreated.g.cs" \
@@ -1315,6 +1327,13 @@ for p in services events spec run system/files system/databases templates servic
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"
+CW="$(curl -s "http://127.0.0.1:$STUDIO_PORT/window/code")"
+RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
+[[ "$CW" == *'data-stratum-files'* && "$CW" == *'data-fill="true"'* && "$CW" == *'class="cw-bar"'* && "$CW" != *'class="sidebar"'* ]] \
+  || { grep -o 'data-stratum-files[^>]*\|class="cw-bar"\|class="sidebar"\|<title>[^<]*' <<<"$CW" | head -5; tail -5 "$WORK/studio.log"; fail "studio: the code window"; }
+[[ "$RUN_HTML" == *'Backoffice (React '* && "$RUN_HTML" == *'Shop.Backoffice'* ]] \
+  || { grep -o 'Backoffice[^<]\{0,60\}' <<<"$RUN_HTML" | head -5; fail "studio: the backoffice in Run"; }
+pass "studio: the code in a window of its own (no menu) and the backoffice in Run"
 for p in vs/loader.js vs/editor/editor.main.js vs/editor/editor.main.css vs/basic-languages/csharp/csharp.js worker.js; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/$p")" == 200 ]] || fail "studio: code editor file $p"
 done

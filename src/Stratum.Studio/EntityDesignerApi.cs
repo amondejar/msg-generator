@@ -32,7 +32,9 @@ internal static class EntityDesignerApi
 
     public sealed record FileDto(string Path, string Kind);
 
-    public sealed record PlanDto(IReadOnlyList<FileDto> Files, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors, bool Saved, bool NeedsMigration);
+    /// <param name="Breaks">The services whose events this breaks (shown first, in red).</param>
+    public sealed record PlanDto(IReadOnlyList<FileDto> Files, IReadOnlyList<string> Warnings, IReadOnlyList<string> Errors, bool Saved, bool NeedsMigration,
+        IReadOnlyList<string> Breaks);
 
     public static void Map(WebApplication app, StudioOptions options)
     {
@@ -122,6 +124,7 @@ internal static class EntityDesignerApi
             result.Plan?.Warnings ?? [],
             result.Errors,
             saved,
-            files.Any(c => c.Path.Contains("Configuration.g.cs", StringComparison.Ordinal))));
+            files.Any(c => c.Path.Contains("Configuration.g.cs", StringComparison.Ordinal)),
+            [.. (result.Plan?.Impacts ?? []).Where(i => i.Breaking).Select(i => i.Consumer).Distinct()]));
     }
 }

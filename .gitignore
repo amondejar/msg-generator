@@ -8,3 +8,6 @@ artifacts/
 
 # The smoke test output (.\scripts\smoke-test.ps1 *> smoke.log)
 smoke.log
+
+# The end-to-end test output (powershell -File scripts\e2e-test.ps1 *> e2e.log)
+e2e.log

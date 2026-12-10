@@ -1,0 +1,117 @@
+@page "/window/code"
+@layout WindowLayout
+@implements IDisposable
+@inject StudioState State
+@inject NavigationManager Nav
+
+@* "Your code" in a window of its own (like the event traces): the explorer and the editor over the whole window,
+   so the Studio's menu and pages don't take its room. Any folder of the system: each service, the AppHost and the
+   gateway (?folder=<its folder>). The same explorer (Editor/files.js) as the pages: what's saved here, they see. *@
+<PageTitle>@(current?.Name ?? L("Código", "Code")) · @L("Código", "Code") · Stratum</PageTitle>
+
+<div class="cw">
+    <header class="cw-bar">
+        <span class="cw-brand"><Logo /> <b>Stratum</b> <small>@L("Código", "Code")</small></span>
+        <label class="cw-pick">
+            <span class="hint">@L("Carpeta", "Folder")</span>
+            @* A plain reload of the window (works the same before Blazor connects): the explorer starts over in that folder. *@
+            <select aria-label="@L("Carpeta del sistema", "System folder")" value="@current?.Key"
+                    onchange="location.replace('/window/code?folder=' + encodeURIComponent(this.value))">
+                @if (Folders.Any(f => f.Service))
+                {
+                    <optgroup label="@L("Servicios", "Services")">
+                        @foreach (var f in Folders.Where(f => f.Service))
+                        {
+                            <option value="@f.Key" selected="@(f.Key == current?.Key)">@f.Name</option>
+                        }
+                    </optgroup>
+                }
+                @if (Folders.Any(f => !f.Service))
+                {
+                    <optgroup label="@L("Sistema", "System")">
+                        @foreach (var f in Folders.Where(f => !f.Service))
+                        {
+                            <option value="@f.Key" selected="@(f.Key == current?.Key)">@f.Name</option>
+                        }
+                    </optgroup>
+                }
+            </select>
+        </label>
+        <span class="spacer"></span>
+        @if (current is { } open)
+        {
+            <span class="hint mono cw-path" title="@open.Path">@open.Path</span>
+            <OpenInEditor Path="@(open.Service ? EditorLauncher.SolutionFor(State.Workspace, open.Path) ?? open.Path : open.Path)" />
+        }
+    </header>
+
+    @if (current is { } folder)
+    {
+        <UserCodeEditor Root="@folder.Path" Name="@folder.Name" Fill="true" />
+    }
+    else
+    {
+        <p class="lead" style="padding: 24px">@L("El sistema no tiene todavía ningún servicio en el disco. Crea uno en el Studio y vuelve a abrir esta ventana.", "The system has no service on disk yet. Create one in the Studio and open this window again.")</p>
+    }
+</div>
+
+@code {
+    private sealed record Folder(string Key, string Name, string Path, bool Service);
+
+    private Folder? current;
+
+    /// <summary>The services on disk, then the AppHost and the gateway (when they exist).</summary>
+    private IReadOnlyList<Folder> Folders
+    {
+        get
+        {
+            var folders = State.Services
+                .OrderBy(s => s.Definition.Service.Name, StringComparer.Ordinal)
+                .Select(s => new Folder(s.Directory, s.Definition.Service.Name, State.FullPath(s.Directory), true))
+                .Where(f => Directory.Exists(f.Path))
+                .ToList();
+            if (State.ExistingAppHost is { } appHost)
+            {
+                var gateway = GatewayGenerator.ProjectName(appHost[..^".AppHost".Length]);
+                folders.AddRange(new[] { appHost, gateway }
+                    .Select(name => new Folder(name, name, Path.Combine(State.Workspace, name), false))
+                    .Where(f => Directory.Exists(f.Path)));
+            }
+
+            return folders;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        State.Initialize();
+        Select();
+        Nav.LocationChanged += OnLocationChanged;
+        State.Changed += OnStateChanged;
+    }
+
+    /// <summary>"?folder=" names it; without it, the service open in the Studio, or the first one.</summary>
+    private void Select()
+    {
+        var query = Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Nav.Uri).Query);
+        var asked = query.TryGetValue("folder", out var value) ? value.ToString() : null;
+        var folders = Folders;
+        current = folders.FirstOrDefault(f => f.Key == asked)
+                  ?? folders.FirstOrDefault(f => State.Current is { IsNew: false } open && f.Key == open.Directory)
+                  ?? folders.FirstOrDefault();
+    }
+
+    private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e) => InvokeAsync(() =>
+    {
+        Select();
+        StateHasChanged();
+    });
+
+    private void OnStateChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        State.Changed -= OnStateChanged;
+    }
+}
