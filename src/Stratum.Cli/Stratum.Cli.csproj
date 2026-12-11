@@ -45,9 +45,14 @@
   </ItemGroup>
 
   <Target Name="BundleStratumPackages" Condition="'$(BundleStratumPackages)' == 'true'">
-    <!-- Same global properties as the solution's own pack: MSBuild packs each library once, even in "dotnet pack Stratum.slnx". -->
-    <MSBuild Projects="@(StratumLibrary)" Targets="Pack" />
-    <MSBuild Projects="@(StratumLibrary)" Targets="_GetOutputItemsFromPack">
+    <!--
+      Same global properties as the solution's own pack, so MSBuild packs each library once, even in "dotnet pack Stratum.slnx".
+      This target runs inside NuGet's per-framework call (TargetFramework=net10.0; BuildProjectReferences=false): without
+      removing them, each library was packed a second time, in parallel, into the same folder ("The process cannot access
+      the file ...nupkg because it is being used by another process", now and then).
+    -->
+    <MSBuild Projects="@(StratumLibrary)" Targets="Pack" RemoveProperties="TargetFramework;BuildProjectReferences" />
+    <MSBuild Projects="@(StratumLibrary)" Targets="_GetOutputItemsFromPack" RemoveProperties="TargetFramework;BuildProjectReferences">
       <Output TaskParameter="TargetOutputs" ItemName="_StratumPackOutput" />
     </MSBuild>
     <ItemGroup>
