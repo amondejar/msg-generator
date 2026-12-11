@@ -1017,6 +1017,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         'realm: gateway client'      = $realmText.Contains('"clientId": "shop-gateway"')
         'realm: audience'            = $realmText.Contains('"audience-orders"')
         'realm: demo user'           = $realmText.Contains('"username": "demo"')
+        'realm: offline_access'      = $realmText.Contains('"offline_access"')
     }
     $idFailed = @($idChecks.Keys | Where-Object { -not $idChecks[$_] })
     if ($idFailed.Count -eq 0) { Pass 'identity: Keycloak realm (gateway client, audiences, demo user) wired to the BFF in aspire run' } else { Fail "identity keycloak ($($idFailed -join '; '))" }

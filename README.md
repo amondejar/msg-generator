@@ -486,7 +486,10 @@ stratum identity none           # lo quita (el realm se queda)
   - Una audiencia por servicio en los tokens: los servicios con **Autenticación** los aceptan (el AppHost les pasa
     `Auth:Authority`, `Auth:Audience` y `Auth:RequireHttpsMetadata=false`, porque Keycloak va por http en local).
 - El realm es tuyo: añade usuarios, roles o clientes. Stratum solo mantiene los mappers `audience-*` al día con los
-  servicios. Se importa en cada arranque: lo que cambies en la consola de Keycloak no se guarda, pon en el archivo lo
+  servicios, y a cada usuario sin `realmRoles` le pone `offline_access` (0.70.3): Keycloak no da los roles por defecto
+  a los usuarios importados, y sin ese rol el gateway no puede iniciar sesión (pide un refresh token) y falla con
+  «Offline tokens not allowed for the user or client». Si escribes los `realmRoles` de un usuario, incluye
+  `offline_access`. Se importa en cada arranque: lo que cambies en la consola de Keycloak no se guarda, pon en el archivo lo
   que quieras conservar.
 - En el Studio: **Ejecutar → Gateway (BFF) → Proveedor de identidad local**, y el realm en **Código del sistema**.
   Asistentes de IA: `set_identity`.

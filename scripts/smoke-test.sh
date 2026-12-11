@@ -1070,8 +1070,9 @@ sed -i 's/"username": "demo"/"username": "mine"/' "$REALM"
 SECRET="$(grep -o '"secret": "[^"]*"' "$REALM")"
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
 grep -q '"username": "mine"' "$REALM" && [[ "$(grep -o '"secret": "[^"]*"' "$REALM")" == "$SECRET" ]] \
+  && grep -A14 '"username": "mine"' "$REALM" | grep -q '"offline_access"' \
   && "${MSG[@]}" identity --path "$SYS" | grep -q 'demo / demo' \
-  && pass "identity: the realm is yours (users kept, same secret)" || fail "identity realm kept"
+  && pass "identity: the realm is yours (users kept, same secret; offline_access for the gateway's sign-in)" || fail "identity realm kept"
 grep -q '"clientId": "shop-scenarios"' "$REALM" && grep -A12 '"clientId": "shop-scenarios"' "$REALM" | grep -q '"directAccessGrantsEnabled": true' \
   && pass "identity: the realm has the scenarios' client (password grant, for \"as\" in scenario requests)" || fail "identity scenarios client"
 # Backoffice (stratum backoffice): React + TypeScript + Vite from the services' stratum.json, served by the gateway at

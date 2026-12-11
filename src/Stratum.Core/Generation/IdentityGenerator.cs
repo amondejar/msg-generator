@@ -32,6 +32,9 @@ public static partial class IdentityGenerator
 
     private const string AudiencePrefix = "audience-";
 
+    /// <summary>The realm role that lets a user get a refresh token (scope offline_access): the gateway asks for one.</summary>
+    private const string OfflineAccess = "offline_access";
+
     private static readonly JsonSerializerOptions Indented = new() { WriteIndented = true };
 
     [GeneratedRegex("<StratumIdentity>(?<m>[^<]*)</StratumIdentity>")]
@@ -148,6 +151,13 @@ public static partial class IdentityGenerator
             client["protocolMappers"] = new JsonArray([.. kept, .. services.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s => Audience(s.ResourceName))]);
         }
 
+        // A user imported without realm roles doesn't get the realm's default ones: without offline_access, the BFF's sign-in
+        // (scope offline_access, for its refresh token) fails with "Offline tokens not allowed for the user or client".
+        foreach (var user in (realm["users"] as JsonArray ?? []).OfType<JsonObject>().Where(u => u["realmRoles"] is null))
+        {
+            user["realmRoles"] = new JsonArray(OfflineAccess);
+        }
+
         var secret = gateway["secret"]?.GetValue<string>();
         if (string.IsNullOrEmpty(secret))
         {
@@ -238,6 +248,7 @@ public static partial class IdentityGenerator
             ["firstName"] = "Demo",
             ["lastName"] = "User",
             ["credentials"] = new JsonArray(new JsonObject { ["type"] = "password", ["value"] = "demo", ["temporary"] = false }),
+            ["realmRoles"] = new JsonArray(OfflineAccess),
         }),
     };
 
