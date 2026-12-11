@@ -445,6 +445,8 @@ public static partial class BackofficeGenerator
         "        if (builder.ExecutionContext.IsRunMode)\n        {\n" +
         $"            var systemBackoffice = builder.AddViteApp(\"{ResourceName(appHostName, services)}\", \"../{ProjectName(appHostName)}\");\n" +
         $"            {gatewayVariable}.WithEnvironment(\"Gateway__Backoffice__Url\", systemBackoffice.GetEndpoint(\"http\"));\n" +
+        "            // Opened at Vite's address (its link in the dashboard), the page goes to the gateway's: the API and the session are there.\n" +
+        $"            systemBackoffice.WithEnvironment(\"VITE_GATEWAY_URL\", {gatewayVariable}.GetEndpoint(\"http\"));\n" +
         "        }\n\n";
 
     private static void Write(string path, string relative, string content, List<string> created, List<string> updated, bool overwrite)

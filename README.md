@@ -379,6 +379,8 @@ stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
   (por defecto, su primer texto: `Name`, `Title`...), las columnas, los campos ocultos (solo opcionales), las etiquetas y
   los grupos del formulario. Asistentes de IA: `set_backoffice` y `set_backoffice_entity`. Si renombras una propiedad,
   sus ajustes la siguen.
+- **Su dirección** es la del gateway + `/backoffice/`. Si lo abres por la de Vite (su enlace en el dashboard de Aspire),
+  te lleva solo a la del gateway (0.70.1): ahí están la API y la sesión.
 - **En el Studio** (0.69): **Ejecutar → Backoffice** lo activa o lo quita (y trae el gateway si no lo había), con su
   dirección y un enlace cuando el sistema está arrancado; **Entidades → Backoffice → Cómo se ve…** cambia lo de arriba
   para cada entidad (se aplica con el resto de cambios). Al aplicar cambios en un servicio, los archivos generados del

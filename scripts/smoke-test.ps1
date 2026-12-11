@@ -1040,7 +1040,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $boModel = Get-Content (Join-Path $bo 'src\stratum\model.g.ts') -Raw
     $boHost = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
     if ($boOut -like '*backoffice Shop.Backoffice*BFF*' -and $boEntity -like '*columnas: Number, Total, CreatedAt*' -and $boBad -like '*no puede ocultarla*' `
-        -and $boHost -like '*builder.AddViteApp("backoffice", "../Shop.Backoffice")*' -and $boHost -like '*Gateway__Backoffice__Url*' `
+        -and $boHost -like '*builder.AddViteApp("backoffice", "../Shop.Backoffice")*' -and $boHost -like '*Gateway__Backoffice__Url*' -and $boHost -like '*VITE_GATEWAY_URL*' `
         -and $boModel -like '*"key": "orders.Order"*' -and $boModel -like '*"label": "Num"*' `
         -and (Test-Path (Join-Path $bo 'package.json')) -and (Test-Path (Join-Path $bo 'src\custom\index.tsx')) -and (Test-Path (Join-Path $bo 'src\stratum\api\orders.g.ts'))) {
         Pass 'backoffice: React + Vite app from the model (typed client, AppHost with Vite, gateway at /backoffice/), entity settings'

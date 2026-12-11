@@ -17,6 +17,24 @@ interface User {
 
 type Session = { state: "checking" } | { state: "in"; user: User | null } | { state: "out" } | { state: "error"; message: string };
 
+/**
+ * Opened at Vite's own address (the link of the backoffice in the Aspire dashboard): the API and the session aren't
+ * there, they're in the gateway. In "aspire run" the AppHost passes the gateway's address (VITE_GATEWAY_URL): the same
+ * page goes there, where Vite is served too (/backoffice/, with hot reload).
+ */
+function throughTheGateway(): boolean {
+  const gateway = import.meta.env.DEV ? (import.meta.env.VITE_GATEWAY_URL as string | undefined) : undefined;
+  if (!gateway) return false;
+  try {
+    const target = new URL(gateway);
+    if (target.origin === window.location.origin) return false;
+    window.location.replace(target.origin + window.location.pathname + window.location.search + window.location.hash);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The session the gateway keeps (BFF): who is in, or the sign-in page. */
 function useSession(login: boolean): Session {
   const [session, setSession] = useState<Session>(login ? { state: "checking" } : { state: "in", user: null });
@@ -27,6 +45,14 @@ function useSession(login: boolean): Session {
       .then(async (response) => {
         if (response.status === 401) setSession({ state: "out" });
         else if (response.ok) setSession({ state: "in", user: await response.json() });
+        else if (response.status === 404)
+          setSession({
+            state: "error",
+            message: t(
+              "aquí no está el gateway (/bff/user: 404). Abre el backoffice por la dirección del gateway: su enlace + /backoffice/ en el dashboard de Aspire.",
+              "the gateway isn't here (/bff/user: 404). Open the backoffice at the gateway's address: its link + /backoffice/ in the Aspire dashboard.",
+            ),
+          });
         else setSession({ state: "error", message: `/bff/user: HTTP ${response.status}` });
       })
       .catch((e) => setSession({ state: "error", message: String(e) }));
@@ -36,13 +62,14 @@ function useSession(login: boolean): Session {
 }
 
 export function Backoffice({ model, custom }: { model: SystemModel; custom: Customizations }) {
-  const session = useSession(model.login);
+  const [redirecting] = useState(throughTheGateway);
+  const session = useSession(model.login && !redirecting);
   const title = custom.title ?? `${model.system} · Backoffice`;
   useEffect(() => {
     document.title = title;
   }, [title]);
 
-  if (session.state === "checking") {
+  if (redirecting || session.state === "checking") {
     return <div className="bo-center"><Spinner /></div>;
   }
 
@@ -57,7 +84,12 @@ export function Backoffice({ model, custom }: { model: SystemModel; custom: Cust
           ) : (
             <p>{t("Inicia sesión para continuar.", "Sign in to continue.")}</p>
           )}
-          <a className="bo-button bo-primary" href={`/bff/login?returnUrl=${encodeURIComponent(returnUrl)}`}>{t("Iniciar sesión", "Sign in")}</a>
+          {session.state === "error" ? (
+            // Signing in wouldn't help (the gateway isn't answering): it would come back here.
+            <button type="button" className="bo-button" onClick={() => window.location.reload()}>{t("Reintentar", "Try again")}</button>
+          ) : (
+            <a className="bo-button bo-primary" href={`/bff/login?returnUrl=${encodeURIComponent(returnUrl)}`}>{t("Iniciar sesión", "Sign in")}</a>
+          )}
         </div>
       </div>
     );

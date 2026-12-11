@@ -1075,6 +1075,7 @@ BO_GW="$("${MSG[@]}" gateway off --path "$SYS" 2>&1 || true)"
   && grep -q '<StratumBackoffice>true</StratumBackoffice>' "$SYS/Shop.AppHost/Shop.AppHost.csproj" && grep -q 'Aspire.Hosting.JavaScript' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
   && grep -q 'builder.AddViteApp("backoffice", "../Shop.Backoffice")' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q 'systemGateway.WithEnvironment("Gateway__Backoffice__Url", systemBackoffice.GetEndpoint("http"))' "$SYS/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q 'systemBackoffice.WithEnvironment("VITE_GATEWAY_URL", systemGateway.GetEndpoint("http"))' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q 'BackofficePrefix + "/{\*\*rest}"' "$SYS/Shop.Gateway/GatewayWiring.g.cs" \
   && grep -q '"key": "orders.Order"' "$BO/src/stratum/model.g.ts" && grep -q '"label": "Nº"' "$BO/src/stratum/model.g.ts" && grep -q '"login": true' "$BO/src/stratum/model.g.ts" \
   && grep -q 'export interface OrderRequest' "$BO/src/stratum/api/orders.g.ts" && grep -q 'export \* as billing' "$BO/src/stratum/api/index.g.ts" \
