@@ -1100,6 +1100,13 @@ if command -v npm >/dev/null 2>&1 && (cd "$BO" && npm install --no-audit --no-fu
     && grep -q '/backoffice/assets/' "$SYS/Shop.Gateway/wwwroot/backoffice/index.html" \
     && pass "backoffice: npm run build (TypeScript checks the generated model and client) into the gateway's wwwroot/backoffice" \
     || { tail -30 "$WORK/backoffice-build.log"; fail "backoffice build"; }
+  # What the forms send: numbers as JSON numbers at every level (a number input gives text; the API can't read "12.5").
+  cp "$ROOT/scripts/backoffice-request-check.ts" "$BO/request-check.ts"
+  RC_OUT="$(cd "$BO" && npx --no-install vite build --ssr request-check.ts --outDir .request-check --emptyOutDir --logLevel error 2>&1 \
+    && node .request-check/request-check.js 2>&1)" && RC_OK=1 || RC_OK=0
+  rm -rf "$BO/request-check.ts" "$BO/.request-check"
+  [[ $RC_OK == 1 ]] && pass "backoffice: the forms send numbers as numbers, inside value objects, items and lists too ($RC_OUT)" \
+    || { echo "$RC_OUT"; fail "backoffice request bodies"; }
 else
   echo "  – backoffice build skipped (npm, or the npm registry, not available)"
 fi

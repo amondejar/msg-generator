@@ -321,7 +321,7 @@ function OperationDialog({ ctx, id, operation, onClose, onDone }: { ctx: Ctx; id
     setBusy(true);
     setError(null);
     try {
-      await http.post(`${ctx.entity.api}/${id}/${operation.route}`, operation.params.length ? toRequest(pseudo, values) : undefined);
+      await http.post(`${ctx.entity.api}/${id}/${operation.route}`, operation.params.length ? toRequest(pseudo, values, ctx.service) : undefined);
       onDone();
     } catch (e) {
       if (e instanceof ApiError && e.status === 400 && e.problem.errors) setErrors(errorsByField(pseudo, e.problem.errors));
@@ -402,7 +402,7 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
     setBusy(true);
     setError(null);
     try {
-      const body = toRequest(entity, values);
+      const body = toRequest(entity, values, service);
       if (id) {
         await http.update(`${entity.api}/${id}`, body);
         forgetLabel(entity, id);

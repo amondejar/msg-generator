@@ -374,7 +374,10 @@ stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
   frontends.
 - **Lo tuyo** (`src/custom/`, Stratum no lo toca): el título, páginas propias en el menú (`routes`), sustituir el listado,
   el detalle o el formulario de una entidad (`pages`), cómo se ve o se edita un campo (`cells`, `fields`) y tus estilos
-  (las variables `--bo-*`). `package.json`, `vite.config.ts` y `src/main.tsx` también son tuyos.
+  (las variables `--bo-*`). `package.json`, `vite.config.ts` y `src/main.tsx` también son tuyos. Si un formulario tuyo
+  envía datos, pásalos por `toRequest(entity, values, service)` (de `stratum/core.g`): convierte lo que dan los inputs a
+  lo que lee la API en todos los niveles. Antes de la 0.70.5, los números dentro de un value object o de un elemento
+  salían como texto y la API respondía 400.
 - **Sin código**, en el `stratum.json` de cada servicio (sección `backoffice` de la entidad): el campo que nombra cada fila
   (por defecto, su primer texto: `Name`, `Title`...), las columnas, los campos ocultos (solo opcionales), las etiquetas y
   los grupos del formulario. Asistentes de IA: `set_backoffice` y `set_backoffice_entity`. Si renombras una propiedad,
@@ -1588,6 +1591,16 @@ salta con `-SkipE2e` / `STRATUM_SKIP_E2E=1`, y se puede lanzar sola:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\e2e-test.ps1
 ```
+
+**Reglas del backoffice** (lo que el smoke comprueba con `scripts/backoffice-request-check.ts`):
+
+- Lo que un formulario envía pasa siempre por `toRequest` (en `core.g.ts`) con el `ServiceModel`. Ahí cada valor
+  recibe el tipo JSON que espera la API, en todos los niveles: dentro de value objects, de elementos y de listas. Un
+  `<input type="number">` da texto ("12.5"), y System.Text.Json no lee texto como número: la API responde 400 («could
+  not be converted to ...Contract»).
+- Un tipo de campo o un editor nuevo se añade a `normalize` (enviar), a `problemOf` (validar, también dentro de los
+  elementos de una lista) y al modelo de prueba de `backoffice-request-check.ts`, que recorre el modelo generado y uno
+  propio con todos los anidamientos y falla si algún número no llega como número.
 
 ### Publicar una versión en nuget.org
 

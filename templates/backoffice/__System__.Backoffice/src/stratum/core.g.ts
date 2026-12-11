@@ -160,6 +160,17 @@ export function problemOf(f: FieldModel, value: unknown, service: ServiceModel):
   }
 
   if (f.list) {
+    // Each item of a list of items or value objects, with its own fields' rules.
+    if (f.kind === "object" && Array.isArray(value)) {
+      const single: FieldModel = { ...f, list: false, required: true };
+      for (const [i, item] of value.entries()) {
+        const problem = problemOf(single, item, service);
+        if (problem) {
+          return t(`Elemento ${i + 1}: ${problem}`, `Item ${i + 1}: ${problem}`);
+        }
+      }
+    }
+
     return null;
   }
 
@@ -225,14 +236,27 @@ export function problemOf(f: FieldModel, value: unknown, service: ServiceModel):
   return null;
 }
 
-/** The body of POST/PUT from the form: every field of the entity (the hidden ones keep their value). */
-export function toRequest(entity: EntityModel, values: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(entity.fields.map((f) => [f.name, normalize(f, values[f.name])]));
+/**
+ * The body of POST/PUT from the form: every field of the entity (the hidden ones keep their value), with the JSON types
+ * of the API at every level: inside value objects (Price.Amount), items and lists too. A number input gives text ("12.5")
+ * and the API's System.Text.Json doesn't read text as a number (400: "could not be converted to ...Contract").
+ */
+export function toRequest(entity: EntityModel, values: Record<string, unknown>, service?: ServiceModel): Record<string, unknown> {
+  return Object.fromEntries(entity.fields.map((f) => [f.name, normalize(f, values[f.name], service)]));
 }
 
-function normalize(f: FieldModel, value: unknown): unknown {
+function normalize(f: FieldModel, value: unknown, service: ServiceModel | undefined): unknown {
   if (f.list) {
-    return Array.isArray(value) ? value : [];
+    if (!Array.isArray(value)) {
+      return [];
+    }
+
+    const single: FieldModel = { ...f, list: false, required: true };
+    return value.filter((v) => v !== null && v !== undefined && v !== "").map((v) => normalize(single, v, service));
+  }
+
+  if (f.kind === "object") {
+    return value === null || value === undefined || value === "" ? null : normalizeObject(f.type, value, service);
   }
 
   if (value === "" && f.kind !== "string") {
@@ -248,6 +272,17 @@ function normalize(f: FieldModel, value: unknown): unknown {
   }
 
   return value ?? null;
+}
+
+/** A value object or an item, field by field (without the model of its type, as it is). */
+function normalizeObject(type: string | undefined, value: unknown, service: ServiceModel | undefined): unknown {
+  const fields = service?.types[type ?? ""]?.fields;
+  if (!fields || typeof value !== "object") {
+    return value;
+  }
+
+  const record = value as Record<string, unknown>;
+  return Object.fromEntries(fields.map((f) => [f.name, normalize(f, record[f.name], service)]));
 }
 
 /** A row as the form edits it. */

@@ -1064,6 +1064,21 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
             Write-Host '  - backoffice build skipped (npm install failed: see npm.log)'
         } elseif ($npmBuild -eq 0 -and (Test-Path (Join-Path $sys 'Shop.Gateway\wwwroot\backoffice\index.html'))) {
             Pass 'backoffice: npm run build (TypeScript checks the generated model and client) into the gateway wwwroot/backoffice'
+            # What the forms send: numbers as JSON numbers at every level (a number input gives text; the API can't read "12.5").
+            Copy-Item (Join-Path $PSScriptRoot 'backoffice-request-check.ts') (Join-Path $bo 'request-check.ts')
+            Push-Location $bo
+            $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try {
+                $rcOut = & npx --no-install vite build --ssr request-check.ts --outDir .request-check --emptyOutDir --logLevel error 2>&1 | ForEach-Object { "$_" }
+                $rcCode = $LASTEXITCODE
+                if ($rcCode -eq 0) {
+                    $rcOut = & node .request-check/request-check.js 2>&1 | ForEach-Object { "$_" }
+                    $rcCode = $LASTEXITCODE
+                }
+            } finally { $ErrorActionPreference = $eap; Pop-Location }
+            Remove-Item (Join-Path $bo 'request-check.ts'), (Join-Path $bo '.request-check') -Recurse -Force -ErrorAction SilentlyContinue
+            if ($rcCode -eq 0) { Pass "backoffice: the forms send numbers as numbers, inside value objects, items and lists too ($rcOut)" }
+            else { $rcOut | Write-Host; Fail 'backoffice request bodies' }
         } else { Get-Content (Join-Path $work 'backoffice-build.log') -Tail 30 | Write-Host; Fail 'backoffice build' }
     } else {
         Write-Host '  - backoffice build skipped (Node.js / npm not installed)'
