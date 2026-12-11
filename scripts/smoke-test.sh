@@ -19,18 +19,28 @@ fail() { echo "  ✘ $1"; [[ -f "$WORK/app.log" ]] && tail -20 "$WORK/app.log"; 
 # Without nuget.org (offline sandboxes) only the framework-only parts can be built; audit data can't be fetched either.
 if curl -sf -m 5 https://api.nuget.org/v3/index.json >/dev/null 2>&1; then ONLINE=1; AUDIT=(); else ONLINE=0; AUDIT=(-p:NuGetAudit=false); fi
 
+# A step whose output only matters when it fails: then its errors (or its last lines) are shown, not swallowed.
+quiet() {
+  local log="$WORK/step.log"
+  if ! "$@" >"$log" 2>&1; then
+    echo "  ✘ $*"
+    if grep -qE "(error|warning) [A-Z]+[0-9]+" "$log"; then grep -E "(error|warning) [A-Z]+[0-9]+" "$log" | sort -u | head -40; else tail -40 "$log"; fi
+    exit 1
+  fi
+}
+
 echo "▶ Build, test and pack Stratum"
 if [[ $ONLINE == 1 ]]; then
-  dotnet build "$ROOT/Stratum.slnx" -c Release -v q -nologo >/dev/null
-  dotnet test  "$ROOT/Stratum.slnx" -c Release --no-build -v q -nologo >/dev/null && pass "Stratum.ServiceDefaults.* and Stratum.Messaging tests pass"
-  dotnet pack  "$ROOT/Stratum.slnx" -c Release --no-build -o "$PKGS" -v q -nologo >/dev/null
+  quiet dotnet build "$ROOT/Stratum.slnx" -c Release -v q -nologo
+  quiet dotnet test "$ROOT/Stratum.slnx" -c Release --no-build -v q -nologo && pass "Stratum.ServiceDefaults.* and Stratum.Messaging tests pass"
+  quiet dotnet pack "$ROOT/Stratum.slnx" -c Release --no-build -o "$PKGS" -v q -nologo
 else
   echo "  – nuget.org not reachable: building/packing only the framework-only projects"
   # Without nuget.org the Blazor framework assets package can't be restored: build the CLI without it.
-  dotnet build "$ROOT/src/Stratum.Cli" -c Release -v q -nologo -p:RequiresAspNetWebAssets=false >/dev/null
-  dotnet pack  "$ROOT/src/Stratum.Ddd" -c Release -o "$PKGS" -v q -nologo >/dev/null
-  dotnet pack  "$ROOT/src/Stratum.ServiceDefaults" -c Release -o "$PKGS" -v q -nologo >/dev/null
-  dotnet pack  "$ROOT/src/Stratum.Messaging" -c Release -o "$PKGS" -v q -nologo >/dev/null
+  quiet dotnet build "$ROOT/src/Stratum.Cli" -c Release -v q -nologo -p:RequiresAspNetWebAssets=false
+  quiet dotnet pack "$ROOT/src/Stratum.Ddd" -c Release -o "$PKGS" -v q -nologo
+  quiet dotnet pack "$ROOT/src/Stratum.ServiceDefaults" -c Release -o "$PKGS" -v q -nologo
+  quiet dotnet pack "$ROOT/src/Stratum.Messaging" -c Release -o "$PKGS" -v q -nologo
 fi
 pass "packed: $(ls "$PKGS" | tr '\n' ' ')"
 MSG=(dotnet "$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll")
