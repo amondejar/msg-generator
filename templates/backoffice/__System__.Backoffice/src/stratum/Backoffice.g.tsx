@@ -28,6 +28,14 @@ function throughTheGateway(): boolean {
   try {
     const target = new URL(gateway);
     if (target.origin === window.location.origin) return false;
+    // If the gateway sends the page straight back here (within seconds), stay instead of going round in a loop.
+    const sent = "stratum-backoffice-sent-to-gateway";
+    const last = Number(sessionStorage.getItem(sent) ?? 0);
+    if (Date.now() - last < 10_000) {
+      sessionStorage.removeItem(sent);
+      return false;
+    }
+    sessionStorage.setItem(sent, String(Date.now()));
     window.location.replace(target.origin + window.location.pathname + window.location.search + window.location.hash);
     return true;
   } catch {

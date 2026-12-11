@@ -123,6 +123,10 @@ internal static class GatewayWiring
         // @stratum:end
 
         // @stratum:if backoffice
+        // /backoffice (no slash) → /backoffice/, its base. A middleware, not an endpoint: routing ignores a trailing slash,
+        // so an endpoint for /backoffice would also answer /backoffice/ and redirect it to itself (ERR_TOO_MANY_REDIRECTS).
+        app.Use(BackofficeBase);
+
         // With its dev server ("aspire run"), /backoffice/ is the server's: never an old build left in wwwroot/backoffice.
         var backofficeServer = !string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]);
         app.UseWhen(context => !backofficeServer || !context.Request.Path.StartsWithSegments(BackofficePrefix), files =>
@@ -153,7 +157,6 @@ internal static class GatewayWiring
         }
 
         // @stratum:if backoffice
-        app.MapGet(BackofficePrefix, () => Results.Redirect(BackofficePrefix + "/")).ExcludeFromDescription();
         if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]))
         {
             app.MapFallbackToFile(BackofficePrefix + "/{**rest}", "backoffice/index.html");   // its build (npm run build): its routes load its index.html
@@ -245,6 +248,18 @@ internal static class GatewayWiring
             ClusterId = BackofficeCluster,
             Destinations = new Dictionary<string, DestinationConfig>(StringComparer.Ordinal) { [BackofficeCluster] = new() { Address = url } },
         });
+    }
+
+    /// <summary>/backoffice → /backoffice/ (its base), keeping the query string.</summary>
+    private static Task BackofficeBase(HttpContext context, RequestDelegate next)
+    {
+        if (!string.Equals(context.Request.Path.Value, BackofficePrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return next(context);
+        }
+
+        context.Response.Redirect(BackofficePrefix + "/" + context.Request.QueryString);
+        return Task.CompletedTask;
     }
 
     // @stratum:end
