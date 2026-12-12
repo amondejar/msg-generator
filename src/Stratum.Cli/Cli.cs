@@ -87,6 +87,9 @@ internal static partial class Cli
                                                  Copia plantillas a .stratum/templates para personalizarlas
           stratum upgrade [--path <servicio o sistema>] [--to <versión>] [--dry-run]
                                                  Actualiza los paquetes Stratum.* de un servicio existente
+          stratum verify [--fix] [--path <servicio o sistema>]
+                                                 ¿El código generado es el que generan los modelos? Un .g.cs editado
+                                                 a mano, un stratum.json sin regenerar o lo que sobra (código 1; CI)
           stratum merge [--prefer ours|theirs] [--no-migrations] [--dry-run] [--path <carpeta>]
                                                  Tras un git merge/rebase con conflictos: fusiona los stratum.json por
                                                  significado, regenera lo generado (servicios, AppHost) y rehace el
@@ -215,6 +218,7 @@ internal static partial class Cli
             "unsubscribe" => Subscribe(args[1..], output, subscribe: false),
             "aspire" => Aspire(args[1..], output),
             "merge" => Merge(args[1..], output),
+            "verify" => Verify(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
@@ -725,6 +729,75 @@ internal static partial class Cli
         output.WriteLine("Edítalas y haz commit de .stratum: stratum new, stratum add entity y stratum studio las usarán en todo el repo.");
         output.WriteLine("Un archivo vacío desactiva esa plantilla; un archivo nuevo se añade a lo que genera Stratum.");
         return 0;
+    }
+
+    private static int Verify(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum verify [--fix] [--path <servicio o sistema>]";
+        var path = ".";
+        var fix = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--fix": fix = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default: throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        var results = GeneratedCodeVerifier.Verify(path);
+        foreach (var result in results)
+        {
+            if (result.Ok)
+            {
+                output.WriteLine($"✔ {result.Name}: el código generado es el de su modelo");
+                continue;
+            }
+
+            output.WriteLine($"✕ {result.Name}:");
+            foreach (var issue in result.Issues)
+            {
+                output.WriteLine($"    {issue.Path}: {issue.Problem}");
+            }
+        }
+
+        var failed = results.Where(r => !r.Ok).ToList();
+        if (failed.Count == 0)
+        {
+            return 0;
+        }
+
+        if (failed.All(f => f.VersionNote is not null))
+        {
+            output.WriteLine();
+            output.WriteLine("Verifica cada servicio con la versión de Stratum que lo generó (la de su stratum.json), como hace el CI.");
+            return 1;
+        }
+
+        if (!fix)
+        {
+            output.WriteLine();
+            output.WriteLine(failed.Any(f => f.Issues.Any(i => i.Problem.StartsWith("editado a mano", StringComparison.Ordinal)))
+                ? "Lleva lo editado a mano a las clases partial y regenera: stratum verify --fix (lo editado en los .g.cs se pierde)."
+                : "Regenera lo que no corresponde: stratum verify --fix");
+            return 1;
+        }
+
+        foreach (var done in GeneratedCodeVerifier.Fix(failed))
+        {
+            output.WriteLine($"  ↻ {done}");
+        }
+
+        var again = GeneratedCodeVerifier.Verify(path).Where(r => !r.Ok).ToList();
+        foreach (var result in again)
+        {
+            output.WriteLine($"✕ {result.Name}: {string.Join("; ", result.Issues.Select(i => $"{i.Path}: {i.Problem}"))}");
+        }
+
+        output.WriteLine(again.Count == 0 ? "✔ Regenerado: el código generado es el de sus modelos." : string.Empty);
+        return again.Count == 0 ? 0 : 1;
     }
 
     private static int Merge(string[] args, TextWriter output)

@@ -15,6 +15,13 @@ jobs:
         with:
           global-json-file: global.json
 
+      # The generated code is what the model (stratum.json) generates: no .g.cs edited by hand, no model changed
+      # without regenerating. With the Stratum version that generated it (stratumVersion).
+      - name: Generated code (stratum verify)
+        run: |
+          dotnet tool install StratumKit.Cli --tool-path "$RUNNER_TEMP/stratum" --version "$(jq -r .stratumVersion stratum.json)"
+          "$RUNNER_TEMP/stratum/stratum" verify
+
       - name: Restore
         run: dotnet restore
 

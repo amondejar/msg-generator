@@ -297,6 +297,36 @@ git commit                  # (o git rebase --continue)
 - En el **Studio**, un aviso arriba (“Git: merge con N archivos en conflicto”) con **Resolver con Stratum** y, si los
   modelos chocan, **Quedarme con lo de HEAD** / **Quedarme con lo que entra**. Asistentes de IA: `resolve_merge`.
 
+## Comprobar el código generado (`stratum verify`) (0.72)
+
+El código generado (`*.g.cs`, y en el sistema `StratumServices.g.cs`, el gateway y el backoffice) tiene que ser
+exactamente el que generan los modelos. Si no, el próximo cambio pisa algo o el repositorio no dice la verdad.
+
+```bash
+stratum verify              # el servicio, o el sistema entero desde su carpeta (código 1 si algo no corresponde)
+stratum verify --fix        # regenera lo que no corresponde
+```
+
+Avisa de cuatro cosas:
+- **Un `.g.cs` editado a mano**: el próximo cambio lo pisará. Lleva ese código a la clase `partial` o al modelo.
+- **Un `stratum.json` cambiado sin regenerar**: el código no corresponde al modelo.
+- **Lo que sobra**: archivos generados de algo que el modelo ya no tiene.
+- **El sistema desactualizado**: falta un `stratum aspire` tras cambiar un servicio.
+
+Cada versión de Stratum genera su código, así que un servicio se verifica con la versión que lo generó (su
+`stratumVersion`). Con otra, `verify` te lo dice en vez de listar diferencias de plantilla.
+
+**En los pull requests**:
+- El `ci.yml` de cada servicio, y el workflow de cada servicio en el repositorio del sistema, instalan esa versión
+  (`StratumKit.Cli`) y ejecutan `stratum verify` antes de compilar.
+- El workflow del sistema ejecuta además `stratum events check`: ningún cambio rompe un evento que escucha otro servicio.
+- El `.gitattributes` (del servicio y del sistema) marca lo generado (`*.g.*`, los `Designer.cs` y el snapshot de las
+  migraciones) como `linguist-generated`. GitHub lo pliega en la revisión y se ve lo que importa: el modelo y tu código.
+- Los servicios que ya tienes reciben el `.gitattributes` con el próximo cambio que apliques, y los workflows del
+  sistema con `stratum github`. El `ci.yml` de un servicio es tuyo: copia el paso «Generated code» de uno nuevo.
+
+Asistentes de IA: `verify_generated`.
+
 ## `stratum aspire`
 
 En la carpeta que contiene tus servicios:
@@ -1487,7 +1517,7 @@ servicios a través de Stratum, en lugar de escribir a mano código que luego se
 stratum mcp config            # configuración lista para pegar en Claude Desktop, Claude Code, VS Code y Cursor
 ```
 
-- **Herramientas**: `list_services`, `get_service`, `event_map`, `check_event_contracts`, `resolve_merge`, `get_asyncapi`, `create_service`, `add_entity`,
+- **Herramientas**: `list_services`, `get_service`, `event_map`, `check_event_contracts`, `verify_generated`, `resolve_merge`, `get_asyncapi`, `create_service`, `add_entity`,
   `update_entity`, `remove_entity`, `import_openapi`, `set_enum`, `remove_enum`, `add_operation`, `remove_operation`, `set_features`, `set_messaging`, `set_event_publishing`, `subscribe`, `unsubscribe`,
   `sync_subscriptions`, `set_rules`, `add_replica`, `remove_replica`, `add_relation`, `update_relation`, `add_composition`, `remove_relation`, `review_migration`, `generate_apphost`, `remove_service`.
 - **Plan primero**: las que cambian algo devuelven el plan (lo mismo que `--dry-run`) y solo escriben con
@@ -1764,5 +1794,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
-69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2: comprobaciones en los pull requests (`stratum verify`, `stratum events check` en el CI generado). Fase 3: el plan del cambio comentado en el PR y responsables por servicio.
+69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2 ✅ (0.72): `stratum verify` y comprobaciones en los pull requests (verify y `stratum events check` en el CI generado, lo generado plegado con `.gitattributes`). Fase 3 ⏳: el plan del cambio comentado en el PR y responsables por servicio.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

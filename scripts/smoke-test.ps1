@@ -1250,7 +1250,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try { $mcpOut = @($mcpIn | & dotnet $StratumDll mcp --path $sys 2>$null | ForEach-Object { "$_" }) }
     finally { $ErrorActionPreference = $eap }
     $mcpText = $mcpOut -join "`n"
-    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
+    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
     } else { $mcpText | Out-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
@@ -1347,6 +1347,51 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         Pass 'merge: the same property changed differently in both branches stops with what to decide; --prefer theirs decides'
     } else { $mrgOut | Out-Host; $preferOut | Out-Host; Fail 'stratum merge with a model conflict' }
     Invoke-Git $mrg checkout -q ana | Out-Null
+
+    Step 'stratum verify (the generated code is what the models generate)'
+    $vf = Join-Path $Work 'verify'
+    Invoke-Dotnet $StratumDll new Orders -o (Join-Path $vf 'orders') --architecture clean-ddd --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Order --path (Join-Path $vf 'orders') --props 'Number:string, Total:decimal'
+    Invoke-Dotnet $StratumDll new Catalog -o (Join-Path $vf 'catalog') --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Item --path (Join-Path $vf 'catalog') --props 'Name:string'
+    Invoke-Dotnet $StratumDll aspire --path $vf --name Shop
+    Invoke-Dotnet $StratumDll backoffice on --path $vf
+    $vfOut = Get-DotnetOutput $StratumDll verify --path $vf
+    $vfCode = $LASTEXITCODE
+    $ci = Get-Content (Join-Path $vf 'orders\.github\workflows\ci.yml') -Raw
+    if ($vfCode -eq 0 -and ([regex]::Matches($vfOut, 'el codigo generado es el de su modelo'.Replace('codigo', 'c.digo'))).Count -eq 3 `
+        -and (Get-Content (Join-Path $vf '.gitattributes') -Raw) -like '*linguist-generated=true*' `
+        -and (Get-Content (Join-Path $vf 'orders\.gitattributes') -Raw) -like '*.g.cs *linguist-generated=true*' `
+        -and $ci.Contains('"$RUNNER_TEMP/stratum/stratum" verify') -and $ci.Contains('jq -r .stratumVersion stratum.json')) {
+        Pass 'verify: a system just generated matches its models (services, AppHost, gateway, backoffice); .gitattributes folds the generated; the CI runs verify'
+    } else { $vfOut | Out-Host; Fail 'stratum verify on a clean system' }
+    $orderG = Join-Path $vf 'orders\src\Orders.Domain\Orders\Order.g.cs'
+    $text = [IO.File]::ReadAllText($orderG)
+    $at = $text.IndexOf('public ')
+    [IO.File]::WriteAllText($orderG, $text.Substring(0, $at) + 'public /* a mano */ ' + $text.Substring($at + 7))
+    Copy-Item $orderG (Join-Path $vf 'orders\src\Orders.Domain\Orders\Old.g.cs')
+    $catalogJson = Join-Path $vf 'catalog\stratum.json'
+    $model = Get-Content $catalogJson -Raw
+    [IO.File]::WriteAllText($catalogJson, $model.Replace('"name": "Name",', '"name": "Code", "type": "string" }, { "name": "Name",'))
+    $vfOut = Get-DotnetOutput $StratumDll verify --path $vf
+    $vfCode = $LASTEXITCODE
+    $vfFix = Get-DotnetOutput $StratumDll verify --fix --path $vf
+    $vfFixed = $LASTEXITCODE
+    $null = Get-DotnetOutput $StratumDll verify --path $vf
+    $vfAgain = $LASTEXITCODE
+    if ($vfCode -eq 1 -and $vfFixed -eq 0 -and $vfAgain -eq 0 `
+        -and $vfOut -like '*Order.g.cs: editado a mano*' -and $vfOut -like '*Old.g.cs: sobra*' `
+        -and $vfOut -like '*Item.g.cs: no corresponde al modelo*' -and $vfOut -like '*model.g.ts: no corresponde a los servicios*' `
+        -and -not (Test-Path (Join-Path $vf 'orders\src\Orders.Domain\Orders\Old.g.cs')) -and (Get-Content $orderG -Raw) -notlike '*a mano*' `
+        -and (Get-Content (Join-Path $vf 'catalog\src\Catalog.Api\Features\Items\Item.g.cs') -Raw) -like '*Code*') {
+        Pass 'verify: a .g.cs edited by hand, a model changed without regenerating, what is left over and the system out of date (code 1); --fix regenerates'
+    } else { $vfOut | Out-Host; $vfFix | Out-Host; Fail 'stratum verify finds and fixes' }
+    $model = Get-Content $catalogJson -Raw
+    [IO.File]::WriteAllText($catalogJson, ($model -replace '"stratumVersion": "[^"]*"', '"stratumVersion": "0.1.0"'))
+    $vfOut = Get-DotnetOutput $StratumDll verify --path (Join-Path $vf 'catalog')
+    if ($LASTEXITCODE -eq 1 -and $vfOut -like '*generado con Stratum 0.1.0*') {
+        Pass 'verify: a service of another Stratum version asks to verify it with that version (as the CI does)'
+    } else { $vfOut | Out-Host; Fail 'stratum verify with another version' }
 
     Step 'stratum studio'
     $studioPort = 5988

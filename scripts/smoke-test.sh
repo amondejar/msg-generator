@@ -960,6 +960,8 @@ GH_SAVE="$(PATH="$FAKE:$PATH" "${MSG[@]}" github save "Cambio en store" --path "
 [[ "$GH_OUT" == *"repositorio acme/follow creado y subido"* && -d "$REMOTES/acme/follow.git" ]] \
   && head -1 "$FW/.github/workflows/store.yml" | grep -q "Generado por Stratum" && grep -q "paths: \['store/\*\*'" "$FW/.github/workflows/store.yml" \
   && grep -q "working-directory: store" "$FW/.github/workflows/store.yml" && grep -q '"repository": "acme/follow"' "$FW/stratum.workspace.json" \
+  && grep -q '"$RUNNER_TEMP/stratum/stratum" verify' "$FW/.github/workflows/store.yml" \
+  && python3 -c 'import sys,yaml; [yaml.safe_load(open(f)) for f in sys.argv[1:]]' "$FW"/.github/workflows/*.yml \
   && [[ "$GH_SAVE" == *"pull request https://github.com/acme/follow/pull/1"* ]] && grep -q -- "--head stratum/cambio-en-store" "$FAKE/pr" \
   && grep -q "Servicios: Store" "$FAKE/pr" && git -C "$REMOTES/acme/follow.git" rev-parse --verify -q stratum/cambio-en-store >/dev/null \
   && PATH="$FAKE:$PATH" "${MSG[@]}" github status --path "$FW" | grep -q "Store .*sin cambios" \
@@ -1241,7 +1243,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"
@@ -1309,6 +1311,44 @@ MRG_OUT=$("${MSG[@]}" merge --path "$MRG") && MRG_CODE=0 || MRG_CODE=$?
   && pass "merge: the same property changed differently in both branches stops with what to decide; --prefer theirs decides" \
   || { echo "$MRG_OUT" | tail -12; fail "stratum merge with a model conflict"; }
 "${GIT[@]}" checkout -q ana
+
+echo "▶ stratum verify (the generated code is what the models generate)"
+VF="$WORK/verify"; mkdir -p "$VF"
+"${MSG[@]}" new Orders -o "$VF/orders" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Order --path "$VF/orders" --props "Number:string, Total:decimal" >/dev/null
+"${MSG[@]}" new Catalog -o "$VF/catalog" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Item --path "$VF/catalog" --props "Name:string" >/dev/null
+"${MSG[@]}" aspire --path "$VF" --name Shop >/dev/null
+"${MSG[@]}" backoffice on --path "$VF" >/dev/null
+VF_CLEAN=$("${MSG[@]}" verify --path "$VF") && VF_CODE=0 || VF_CODE=$?
+[[ $VF_CODE == 0 && $(grep -c "✔" <<<"$VF_CLEAN") == 3 ]] \
+  && grep -q "linguist-generated=true" "$VF/.gitattributes" && grep -q '^\*\.g\.cs ' "$VF/orders/.gitattributes" \
+  && grep -q '"$RUNNER_TEMP/stratum/stratum" verify' "$VF/orders/.github/workflows/ci.yml" \
+  && grep -q 'jq -r .stratumVersion stratum.json' "$VF/orders/.github/workflows/ci.yml" \
+  && python3 -c 'import sys,yaml; yaml.safe_load(open(sys.argv[1]))' "$VF/orders/.github/workflows/ci.yml" \
+  && pass "verify: a system just generated matches its models (services, AppHost, gateway, backoffice); .gitattributes folds the generated; the CI runs verify" \
+  || { echo "$VF_CLEAN"; fail "stratum verify on a clean system"; }
+ORDER_G="$VF/orders/src/Orders.Domain/Orders/Order.g.cs"
+sed -i '0,/public /s//public \/* a mano *\/ /' "$ORDER_G"
+cp "$ORDER_G" "$VF/orders/src/Orders.Domain/Orders/Old.g.cs"
+python3 - "$VF/catalog/stratum.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["entities"][0]["properties"].append({"name": "Code", "type": "string"}); json.dump(d, open(sys.argv[1], "w"), indent=2)
+PY
+VF_OUT=$("${MSG[@]}" verify --path "$VF") && VF_CODE=0 || VF_CODE=$?
+VF_FIX=$("${MSG[@]}" verify --fix --path "$VF") && VF_FIXED=0 || VF_FIXED=$?
+[[ $VF_CODE == 1 && $VF_FIXED == 0 ]] \
+  && grep -q "Order.g.cs: editado a mano" <<<"$VF_OUT" && grep -q "Old.g.cs: sobra" <<<"$VF_OUT" \
+  && grep -q "Item.g.cs: no corresponde al modelo" <<<"$VF_OUT" && grep -q "model.g.ts: no corresponde a los servicios" <<<"$VF_OUT" \
+  && [[ ! -e "$VF/orders/src/Orders.Domain/Orders/Old.g.cs" ]] && ! grep -q "a mano" "$ORDER_G" && grep -q "Code" "$VF/catalog/src/Catalog.Api/Features/Items/Item.g.cs" \
+  && "${MSG[@]}" verify --path "$VF" >/dev/null \
+  && pass "verify: a .g.cs edited by hand, a model changed without regenerating, what's left over and the system out of date (code 1); --fix regenerates" \
+  || { echo "$VF_OUT"; echo "$VF_FIX"; fail "stratum verify finds and fixes"; }
+sed -i 's/"stratumVersion": "[^"]*"/"stratumVersion": "0.1.0"/' "$VF/catalog/stratum.json"
+VF_OUT=$("${MSG[@]}" verify --path "$VF/catalog") && VF_CODE=0 || VF_CODE=$?
+[[ $VF_CODE == 1 ]] && grep -q "generado con Stratum 0.1.0" <<<"$VF_OUT" && grep -q "con la versión de Stratum que lo generó" <<<"$VF_OUT" \
+  && pass "verify: a service of another Stratum version asks to verify it with that version (as the CI does)" \
+  || { echo "$VF_OUT"; fail "stratum verify with another version"; }
 
 echo "▶ stratum studio"
 STUDIO_PORT=5988
