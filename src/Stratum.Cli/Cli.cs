@@ -87,6 +87,10 @@ internal static partial class Cli
                                                  Copia plantillas a .stratum/templates para personalizarlas
           stratum upgrade [--path <servicio o sistema>] [--to <versión>] [--dry-run]
                                                  Actualiza los paquetes Stratum.* de un servicio existente
+          stratum merge [--prefer ours|theirs] [--no-migrations] [--dry-run] [--path <carpeta>]
+                                                 Tras un git merge/rebase con conflictos: fusiona los stratum.json por
+                                                 significado, regenera lo generado (servicios, AppHost) y rehace el
+                                                 snapshot de EF si las dos ramas traen migraciones
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
@@ -210,6 +214,7 @@ internal static partial class Cli
             "subscribe" => Subscribe(args[1..], output, subscribe: true),
             "unsubscribe" => Subscribe(args[1..], output, subscribe: false),
             "aspire" => Aspire(args[1..], output),
+            "merge" => Merge(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
@@ -720,6 +725,97 @@ internal static partial class Cli
         output.WriteLine("Edítalas y haz commit de .stratum: stratum new, stratum add entity y stratum studio las usarán en todo el repo.");
         output.WriteLine("Un archivo vacío desactiva esa plantilla; un archivo nuevo se añade a lo que genera Stratum.");
         return 0;
+    }
+
+    private static int Merge(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum merge [--prefer ours|theirs] [--no-migrations] [--dry-run] [--path <carpeta>]";
+        var path = ".";
+        var options = new MergeOptions();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--dry-run": options = options with { DryRun = true }; break;
+                case "--no-migrations": options = options with { Migrations = false }; break;
+                case "--prefer":
+                    options = options with
+                    {
+                        Prefer = Value(args, ref i, args[i]).ToLowerInvariant() switch
+                        {
+                            "ours" or "head" => MergePreference.Ours,
+                            "theirs" => MergePreference.Theirs,
+                            var other => throw new StratumException($"--prefer {other}: usa ours (HEAD) o theirs (lo que entra)."),
+                        },
+                    };
+                    break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default: throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        var outcome = MergeResolver.Resolve(path, options);
+        if (outcome.NothingToDo)
+        {
+            output.WriteLine("No hay ninguna fusión a medias: git no tiene archivos en conflicto.");
+            return 0;
+        }
+
+        var dry = options.DryRun ? " (simulación: no se ha cambiado nada)" : string.Empty;
+        output.WriteLine($"▶ {outcome.Operation} con conflictos en {outcome.Root}{dry}");
+        if (outcome.Resolved.Count > 0)
+        {
+            output.WriteLine($"✔ {outcome.Resolved.Count} archivo(s) resueltos{(options.DryRun ? string.Empty : " y añadidos a git")}:");
+            foreach (var file in outcome.Resolved)
+            {
+                output.WriteLine($"    {file}");
+            }
+        }
+
+        foreach (var note in outcome.Notes)
+        {
+            output.WriteLine(note.StartsWith(' ') ? $"    {note}" : $"  · {note}");
+        }
+
+        foreach (var model in outcome.ModelConflicts)
+        {
+            output.WriteLine();
+            output.WriteLine($"✕ {model.Service}: las dos ramas cambian lo mismo de su modelo de forma distinta:");
+            foreach (var conflict in model.Conflicts)
+            {
+                output.WriteLine($"    {conflict.Describe()}");
+            }
+
+            output.WriteLine("  Decide: stratum merge --prefer ours (lo de HEAD) o --prefer theirs (lo que entra), o edita su stratum.json y vuelve a ejecutarlo.");
+        }
+
+        if (outcome.Remaining.Count > 0)
+        {
+            output.WriteLine();
+            output.WriteLine($"⚠ {outcome.Remaining.Count} archivo(s) siguen en conflicto:");
+            foreach (var group in outcome.Remaining.GroupBy(r => r.Reason))
+            {
+                if (group.Count() > 4)
+                {
+                    output.WriteLine($"    {group.Count()} archivos: {group.Key}");
+                    output.WriteLine($"      ({string.Join(", ", group.Take(3).Select(r => Path.GetFileName(r.Path)))}...)");
+                    continue;
+                }
+
+                foreach (var (file, reason) in group)
+                {
+                    output.WriteLine($"    {file}: {reason}");
+                }
+            }
+        }
+
+        output.WriteLine();
+        var next = outcome.Operation == "rebase" ? "git rebase --continue" : outcome.Operation == "cherry-pick" ? "git cherry-pick --continue" : "git commit";
+        output.WriteLine(outcome.Done
+            ? $"Listo. Compila y prueba (dotnet build, dotnet test), y termina: {next}"
+            : $"Resuelve lo que queda, git add, y después: {next}");
+        return outcome.Done || options.DryRun ? 0 : 1;
     }
 
     private static int Aspire(string[] args, TextWriter output)

@@ -261,6 +261,42 @@ condiciones de Stratum (`{{Service}}`, `{{Entity}}`, `@stratum:if auth`…). Ade
 Con eso, `{{Company}}` sirve en cualquier plantilla. Los tokens de Stratum no se pueden redefinir. Un error en una plantilla
 del equipo indica el archivo y la línea. El Studio muestra qué plantillas del equipo están activas y las usa en la vista previa.
 
+## Trabajar en equipo: fusionar ramas (`stratum merge`) (0.71)
+
+Varios desarrolladores pueden cambiar el mismo servicio en ramas distintas. Al fusionarlas, git compara líneas y choca
+aunque los cambios no se pisen: dos entidades nuevas se añaden al final de la misma lista en `stratum.json`, y todo el
+código generado de ese servicio (`.g.cs`), el AppHost y la `.slnx` salen en conflicto. Después de un `git merge`,
+`git rebase` o `git cherry-pick` con conflictos:
+
+```bash
+git merge luis              # CONFLICT en stratum.json, *.g.cs, Shop.AppHost...
+stratum merge               # resuelve lo que Stratum sabe rehacer y lo añade a git
+dotnet build && dotnet test
+git commit                  # (o git rebase --continue)
+```
+
+- **Los modelos se fusionan por significado, no por líneas**: entidades, propiedades, enumerados, tipos, operaciones,
+  suscripciones y réplicas se emparejan por su nombre. Lo que solo cambió una rama se toma de ella. Una propiedad que una
+  rama renombra (`--rename`) y la otra cambia (por ejemplo, la hace opcional) queda renombrada y cambiada. También se
+  revisan los `stratum.json` que git fusionó por líneas sin conflicto.
+- **Solo para si las dos ramas cambian lo mismo de forma distinta** (el tipo de la misma propiedad, por ejemplo). Te dice
+  qué y dónde (`entities[Product].properties[Price].type: HEAD "int" · lo que entra "long"`). Decide con
+  `--prefer ours` (lo de HEAD) o `--prefer theirs` (lo que entra), o edita el `stratum.json` y vuelve a ejecutarlo.
+- **El código generado sale del modelo fusionado**: todos los `.g.cs` del servicio, también los que git fusionó por
+  líneas. Los otros archivos que genera Stratum se regeneran si ninguna rama los tocó a mano. El `.csproj` y
+  `Directory.Packages.props` conservan los paquetes y referencias de las dos ramas.
+- **El sistema** (AppHost, `.slnx`, gateway, backoffice) se regenera con `stratum aspire` cuando sus servicios están
+  resueltos. Los JSON (el realm de Keycloak, `appsettings`) se fusionan también por significado.
+- **Migraciones de EF Core**: si las dos ramas traen una migración, su `ModelSnapshot` choca. Stratum lo rehace desde el
+  modelo fusionado (crea una migración temporal con `dotnet ef`, se queda su snapshot y la borra) y se quedan las
+  migraciones de las dos ramas. Hace falta `dotnet-ef` (`dotnet tool install --global dotnet-ef`); con `--no-migrations`
+  te dice cómo hacerlo a mano. Si las dos migraciones se llaman igual, te pide renombrar una.
+- **Lo que queda es tuyo**: tu código (las clases `partial`, los handlers) y los archivos generados que editaste a mano en
+  las dos ramas. Los lista con el motivo y no los toca.
+- `--dry-run` cuenta lo que haría sin cambiar nada. Sale con código 1 si queda algo por resolver.
+- En el **Studio**, un aviso arriba (“Git: merge con N archivos en conflicto”) con **Resolver con Stratum** y, si los
+  modelos chocan, **Quedarme con lo de HEAD** / **Quedarme con lo que entra**. Asistentes de IA: `resolve_merge`.
+
 ## `stratum aspire`
 
 En la carpeta que contiene tus servicios:
@@ -1451,7 +1487,7 @@ servicios a través de Stratum, en lugar de escribir a mano código que luego se
 stratum mcp config            # configuración lista para pegar en Claude Desktop, Claude Code, VS Code y Cursor
 ```
 
-- **Herramientas**: `list_services`, `get_service`, `event_map`, `check_event_contracts`, `get_asyncapi`, `create_service`, `add_entity`,
+- **Herramientas**: `list_services`, `get_service`, `event_map`, `check_event_contracts`, `resolve_merge`, `get_asyncapi`, `create_service`, `add_entity`,
   `update_entity`, `remove_entity`, `import_openapi`, `set_enum`, `remove_enum`, `add_operation`, `remove_operation`, `set_features`, `set_messaging`, `set_event_publishing`, `subscribe`, `unsubscribe`,
   `sync_subscriptions`, `set_rules`, `add_replica`, `remove_replica`, `add_relation`, `update_relation`, `add_composition`, `remove_relation`, `review_migration`, `generate_apphost`, `remove_service`.
 - **Plan primero**: las que cambian algo devuelven el plan (lo mismo que `--dry-run`) y solo escriben con
@@ -1728,4 +1764,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
+69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2: comprobaciones en los pull requests (`stratum verify`, `stratum events check` en el CI generado). Fase 3: el plan del cambio comentado en el PR y responsables por servicio.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -1270,6 +1270,84 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $hostProj = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw
     if ($hostCode -like '*Notifications_Api*' -and $hostProj -like '*Notifications.Api.csproj*') { Pass 'a new service is added to the AppHost' } else { Fail 'new service not added' }
 
+    Step 'Teams: stratum merge (two branches changing the same system)'
+    $mrg = Join-Path $Work 'merge'
+    New-Item -ItemType Directory -Path $mrg | Out-Null
+    function Invoke-Git([string]$dir) {
+        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = & git -C $dir -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false @args 2>&1 | ForEach-Object { "$_" } }
+        finally { $ErrorActionPreference = $eap }
+        return ($out -join "`n")
+    }
+    function Get-Unmerged([string]$dir) { (Invoke-Git $dir diff --name-only --diff-filter=U).Trim() }
+    function Invoke-Ana([string]$dir, [string]$orderProps = 'Number:string, Total:decimal, Notes:string?') {
+        Invoke-Dotnet $StratumDll add entity Product --path (Join-Path $dir 'orders') --props 'Name:string, Price:decimal'
+        Invoke-Dotnet $StratumDll entity update Order --path (Join-Path $dir 'orders') --props $orderProps
+        Invoke-Dotnet $StratumDll enum add OrderStatus --values 'Draft, Confirmed' --path (Join-Path $dir 'orders')
+        Invoke-Dotnet $StratumDll new Payments -o (Join-Path $dir 'payments') --package-source $Pkgs
+        Invoke-Dotnet $StratumDll aspire --path $dir --name Shop
+    }
+    function Invoke-Luis([string]$dir, [string]$orderProps = 'Code:string, Total:decimal, Priority:int') {
+        Invoke-Dotnet $StratumDll add entity Shipment --path (Join-Path $dir 'orders') --props 'Carrier:string'
+        Invoke-Dotnet $StratumDll entity update Order --path (Join-Path $dir 'orders') --props $orderProps --rename Number=Code
+        Invoke-Dotnet $StratumDll entity operation add Order Cancel --params 'Reason:string' --path (Join-Path $dir 'orders')
+        Invoke-Dotnet $StratumDll enum add Carrier --values 'Ups, Dhl' --path (Join-Path $dir 'orders')
+        Invoke-Dotnet $StratumDll new Shipping -o (Join-Path $dir 'shipping') --package-source $Pkgs
+        Invoke-Dotnet $StratumDll aspire --path $dir --name Shop
+    }
+    function Get-Tree([string]$dir) {
+        $full = (Resolve-Path $dir).Path
+        Get-ChildItem $full -Recurse -File -Force | Where-Object { $_.FullName -notmatch '[\\/]\.git([\\/]|$)' } |
+            ForEach-Object {
+                # Line endings aside (git may check files out with CRLF): the same text is the same file.
+                $text = [IO.File]::ReadAllText($_.FullName).Replace("`r`n", "`n")
+                $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))
+                $_.FullName.Substring($full.Length) + ' ' + $hash
+            } | Sort-Object
+    }
+    Invoke-Dotnet $StratumDll new Orders -o (Join-Path $mrg 'orders') --architecture clean-ddd --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Order --path (Join-Path $mrg 'orders') --props 'Number:string, Total:decimal'
+    Invoke-Dotnet $StratumDll new Catalog -o (Join-Path $mrg 'catalog') --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Item --path (Join-Path $mrg 'catalog') --props 'Name:string'
+    Invoke-Dotnet $StratumDll aspire --path $mrg --name Shop
+    Invoke-Git $mrg init -q | Out-Null; Invoke-Git $mrg add -A | Out-Null; Invoke-Git $mrg commit -qm base | Out-Null
+    Invoke-Git $mrg checkout -qb ana | Out-Null; Invoke-Ana $mrg; Invoke-Git $mrg add -A | Out-Null; Invoke-Git $mrg commit -qm ana | Out-Null
+    Invoke-Git $mrg checkout -q main | Out-Null; Invoke-Git $mrg checkout -qb luis | Out-Null; Invoke-Luis $mrg; Invoke-Git $mrg add -A | Out-Null; Invoke-Git $mrg commit -qm luis | Out-Null
+    Invoke-Git $mrg checkout -q ana | Out-Null
+    Invoke-Git $mrg merge -q luis -m 'merge luis' | Out-Null
+    $mrgConflicts = @((Get-Unmerged $mrg) -split "`n" | Where-Object { $_ }).Count
+    $mrgOut = Get-DotnetOutput $StratumDll merge --path $mrg
+    $mrgCode = $LASTEXITCODE
+    # What both changes give applied one after the other: the merge has to be exactly that.
+    $truth = Join-Path $Work 'merge-truth'
+    Invoke-Git $mrg worktree add -q $truth main | Out-Null
+    Invoke-Ana $truth; Invoke-Luis $truth 'Code:string, Total:decimal, Notes:string?, Priority:int'
+    $markers = @(Get-ChildItem $mrg -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/]\.git[\\/]' } | Select-String -Pattern '^(<<<<<<<|>>>>>>>) ' -List)
+    $treeDiff = @(Compare-Object (Get-Tree $truth) (Get-Tree $mrg))
+    if ($mrgConflicts -gt 10 -and $mrgCode -eq 0 -and -not (Get-Unmerged $mrg) -and $markers.Count -eq 0 -and $treeDiff.Count -eq 0 `
+        -and $mrgOut.Contains('sistema regenerado con 4 servicio')) {
+        Invoke-Git $mrg commit -qm 'merge luis' | Out-Null
+        Pass "merge: $mrgConflicts files in conflict (models, generated code, AppHost, .slnx) resolved, the same as both changes one after the other"
+    } else { $mrgOut | Out-Host; $treeDiff | Select-Object -First 10 | Out-Host; Fail 'stratum merge' }
+    Invoke-Git $mrg worktree remove --force $truth | Out-Null
+    # The same thing changed differently: it stops and says what to decide; --prefer decides.
+    $orders = Join-Path $mrg 'orders'
+    Invoke-Git $mrg checkout -qb p1 | Out-Null; Invoke-Dotnet $StratumDll entity update Product --path $orders --props 'Name:string, Price:int'; Invoke-Git $mrg commit -qam p1 | Out-Null
+    Invoke-Git $mrg checkout -q ana | Out-Null; Invoke-Git $mrg checkout -qb p2 | Out-Null; Invoke-Dotnet $StratumDll entity update Product --path $orders --props 'Name:string, Price:long'; Invoke-Git $mrg commit -qam p2 | Out-Null
+    Invoke-Git $mrg checkout -q p1 | Out-Null; Invoke-Git $mrg merge -q p2 -m p2 | Out-Null
+    $mrgOut = Get-DotnetOutput $StratumDll merge --path $mrg
+    $mrgCode = $LASTEXITCODE
+    $stillConflicted = [bool](Get-Unmerged $mrg)
+    $preferOut = Get-DotnetOutput $StratumDll merge --prefer theirs --path $mrg
+    $preferCode = $LASTEXITCODE
+    if ($mrgCode -eq 1 -and $mrgOut.Contains('entities[Product].properties[Price].type: HEAD "int"') -and $stillConflicted `
+        -and $preferCode -eq 0 -and -not (Get-Unmerged $mrg) `
+        -and (Get-Content (Join-Path $orders 'src\Orders.Domain\Products\Product.g.cs') -Raw) -like '*public long Price*') {
+        Invoke-Git $mrg commit -qm p2 | Out-Null
+        Pass 'merge: the same property changed differently in both branches stops with what to decide; --prefer theirs decides'
+    } else { $mrgOut | Out-Host; $preferOut | Out-Host; Fail 'stratum merge with a model conflict' }
+    Invoke-Git $mrg checkout -q ana | Out-Null
+
     Step 'stratum studio'
     $studioPort = 5988
     $env:STRATUM_STUDIO_LANGUAGE = 'es'   # the checks below look for Spanish texts
@@ -1660,6 +1738,50 @@ components:
     Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds as a modular monolith (the gateway with every service inside)'
     Invoke-Dotnet $StratumDll monolith off --path $sys
     Invoke-Dotnet build (Join-Path $dsys 'Store.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (deploys with Docker Compose)'
+    Invoke-Dotnet build (Join-Path $mrg 'orders') -c Release -v q -nologo
+    Invoke-Dotnet build (Join-Path $mrg 'Shop.AppHost') -c Release -v q -nologo; Pass 'merge: the merged service and AppHost build'
+    # Migrations on both branches: stratum merge remakes the model snapshot from the merged model (dotnet ef).
+    $tools = Join-Path $Work 'tools'
+    $null = Get-DotnetOutput tool install dotnet-ef --version '10.*' --tool-path $tools
+    if (Test-Path (Join-Path $tools 'dotnet-ef*')) {
+        $env:PATH = "$tools;$env:PATH"
+        $efm = Join-Path $Work 'merge-ef'
+        $efOrders = Join-Path $efm 'orders'
+        function Invoke-Ef {
+            Push-Location $efOrders
+            # "dotnet ef" reads the project before building it: restore first (NETSDK1004 without project.assets.json).
+            try {
+                Invoke-Dotnet restore src/Orders.Api -nologo -v q
+                Invoke-Dotnet ef @args --project src/Orders.Infrastructure --startup-project src/Orders.Api
+            } finally { Pop-Location }
+        }
+        Invoke-Dotnet $StratumDll new Orders -o $efOrders --architecture clean-ddd --package-source $Pkgs
+        Invoke-Dotnet $StratumDll add entity Order --path $efOrders --props 'Number:string, Total:decimal'
+        Invoke-Ef migrations add Initial
+        Invoke-Git $efm init -q | Out-Null; Invoke-Git $efm add -A | Out-Null; Invoke-Git $efm commit -qm base | Out-Null
+        Invoke-Git $efm checkout -qb a | Out-Null
+        Invoke-Dotnet $StratumDll entity update Order --path $efOrders --props 'Number:string, Total:decimal, Notes:string?'
+        Invoke-Dotnet $StratumDll add entity Product --path $efOrders --props 'Name:string'
+        Invoke-Ef migrations add AddProduct
+        Invoke-Git $efm add -A | Out-Null; Invoke-Git $efm commit -qm a | Out-Null
+        Invoke-Git $efm checkout -q main | Out-Null; Invoke-Git $efm checkout -qb b | Out-Null
+        Invoke-Dotnet $StratumDll entity update Order --path $efOrders --props 'Number:string, Total:decimal, Priority:int'
+        Invoke-Dotnet $StratumDll add entity Shipment --path $efOrders --props 'Carrier:string'
+        Invoke-Ef migrations add AddShipment
+        Invoke-Git $efm add -A | Out-Null; Invoke-Git $efm commit -qm b | Out-Null
+        Invoke-Git $efm checkout -q a | Out-Null; Invoke-Git $efm merge -q b -m b | Out-Null
+        $efSnapshot = @((Get-Unmerged $efm) -split "`n" | Where-Object { $_ -like '*ModelSnapshot*' }).Count
+        $efOut = Get-DotnetOutput $StratumDll merge --path $efm
+        $efCode = $LASTEXITCODE
+        $migrations = @(Get-ChildItem (Join-Path $efOrders 'src\Orders.Infrastructure\Migrations') -Name)
+        if ($efCode -eq 0 -and -not (Get-Unmerged $efm) -and @($migrations | Where-Object { $_ -match '_(Initial|AddProduct|AddShipment)\.cs$' }).Count -eq 3 `
+            -and -not ($migrations | Where-Object { $_ -like '*StratumMerge*' })) {
+            Invoke-Ef migrations has-pending-model-changes
+            Pass "merge: migrations on both branches ($efSnapshot snapshot in conflict): the snapshot follows the merged model, both migrations stay, nothing pending"
+        } else { $efOut | Out-Host; Fail 'stratum merge with migrations' }
+    } else {
+        Write-Host '  - merge with migrations skipped (dotnet-ef could not be installed)' -ForegroundColor Yellow
+    }
     if ($SkipE2e) {
         Write-Host '  - end to end skipped (-SkipE2e)' -ForegroundColor Yellow
     } else {

@@ -1,0 +1,113 @@
+@* A git merge, rebase or cherry-pick left conflicts in the system's folder: "stratum merge" from here (MergeResolver).
+   Shown on every page (StudioLayout) until git has no file in conflict. *@
+@implements IDisposable
+@inject StudioState State
+
+@if (conflicts > 0 || outcome is not null)
+{
+    <section class="card stack merge-banner" role="alert" style="margin: 16px 24px 0; gap: 10px; border-color: var(--warn)">
+        @if (conflicts > 0)
+        {
+            <div class="row" style="gap: 12px; align-items: center; justify-content: space-between">
+                <span>
+                    @L(@<text><b>Git: @operation con @conflicts archivo(s) en conflicto.</b> Stratum puede fusionar los modelos (stratum.json) por significado, regenerar el código generado y el AppHost, y rehacer el snapshot de EF.</text>,
+                       @<text><b>Git: @operation with @conflicts file(s) in conflict.</b> Stratum can merge the models (stratum.json) by meaning, regenerate the generated code and the AppHost, and remake the EF snapshot.</text>)
+                </span>
+                <button type="button" class="btn btn-primary" disabled="@busy" @onclick="() => Resolve(MergePreference.None)">
+                    @(busy ? L("Resolviendo...", "Resolving...") : L("Resolver con Stratum", "Resolve with Stratum"))
+                </button>
+            </div>
+        }
+        @if (outcome is { } done)
+        {
+            @if (done.Resolved.Count > 0)
+            {
+                <span>✔ @L($"{done.Resolved.Count} archivo(s) resueltos y añadidos a git.", $"{done.Resolved.Count} file(s) resolved and added to git.")</span>
+            }
+            @foreach (var note in done.Notes.Where(n => !n.StartsWith(' ')))
+            {
+                <span class="hint">· @note</span>
+            }
+            @foreach (var model in done.ModelConflicts)
+            {
+                <div class="stack" style="gap: 4px">
+                    <b>✕ @L($"{model.Service}: las dos ramas cambian lo mismo de su modelo de forma distinta", $"{model.Service}: both branches changed the same thing of its model differently")</b>
+                    <ul style="margin: 0; padding-left: 20px">
+                        @foreach (var conflict in model.Conflicts)
+                        {
+                            <li class="mono">@conflict.Describe()</li>
+                        }
+                    </ul>
+                </div>
+            }
+            @if (done.ModelConflicts.Count > 0)
+            {
+                <div class="row" style="gap: 8px">
+                    <button type="button" class="btn" disabled="@busy" @onclick="() => Resolve(MergePreference.Ours)">@L("Quedarme con lo de HEAD", "Keep HEAD's")</button>
+                    <button type="button" class="btn" disabled="@busy" @onclick="() => Resolve(MergePreference.Theirs)">@L("Quedarme con lo que entra", "Keep the incoming")</button>
+                </div>
+            }
+            @if (done.Remaining.Count > 0)
+            {
+                <details>
+                    <summary>⚠ @L($"{done.Remaining.Count} archivo(s) siguen en conflicto: resuélvelos en tu editor", $"{done.Remaining.Count} file(s) still in conflict: resolve them in your editor")</summary>
+                    <ul style="margin: 4px 0 0; padding-left: 20px">
+                        @foreach (var (path, reason) in done.Remaining)
+                        {
+                            <li><span class="mono">@path</span> <span class="hint">@reason</span></li>
+                        }
+                    </ul>
+                </details>
+            }
+            @if (done.Done)
+            {
+                <span>@L($"Listo: compila, prueba y termina en la consola: {Next(done)}", $"Done: build, test and finish in the console: {Next(done)}")</span>
+            }
+        }
+    </section>
+}
+
+@code {
+    private int conflicts;
+    private string? operation;
+    private bool busy;
+    private MergeOutcome? outcome;
+
+    protected override void OnInitialized()
+    {
+        Refresh();
+        State.ExternalChange += OnExternalChange;
+    }
+
+    private void Refresh() => (conflicts, operation) = MergeResolver.Pending(State.Workspace);
+
+    private void OnExternalChange() => InvokeAsync(() =>
+    {
+        Refresh();
+        StateHasChanged();
+    });
+
+    private async Task Resolve(MergePreference prefer)
+    {
+        busy = true;
+        try
+        {
+            outcome = await Task.Run(() => MergeResolver.Resolve(State.Workspace, new MergeOptions { Prefer = prefer }));
+        }
+        catch (StratumException ex)
+        {
+            State.LastMessage = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            Refresh();
+            State.Reload();
+        }
+    }
+
+    private static string Next(MergeOutcome done) =>
+        done.Operation == "rebase" ? "git rebase --continue" : done.Operation == "cherry-pick" ? "git cherry-pick --continue" : "git commit";
+
+    public void Dispose() => State.ExternalChange -= OnExternalChange;
+}

@@ -1241,7 +1241,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"
@@ -1257,6 +1257,58 @@ MCP_OUT=$(printf '%s\n' \
   && pass "service remove --drop-database: its database goes from the server's container (Docker or Podman), the rest stays" || fail "service remove --drop-database"
 grep -q 'Notifications_Api' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 'Notifications.Api.csproj' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
   && pass "a new service is added to the AppHost" || fail "new service not added"
+
+echo "▶ Teams: stratum merge (two branches changing the same system)"
+MRG="$WORK/merge"; mkdir -p "$MRG"
+GIT=(git -C "$MRG" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
+"${MSG[@]}" new Orders -o "$MRG/orders" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Order --path "$MRG/orders" --props "Number:string, Total:decimal" >/dev/null
+"${MSG[@]}" new Catalog -o "$MRG/catalog" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Item --path "$MRG/catalog" --props "Name:string" >/dev/null
+"${MSG[@]}" aspire --path "$MRG" --name Shop >/dev/null
+"${GIT[@]}" init -q && "${GIT[@]}" add -A && "${GIT[@]}" commit -qm base
+# Ana and Luis, in parallel: compatible changes to the same service (and a new service each).
+ana()  { "${MSG[@]}" add entity Product --path "$1/orders" --props "Name:string, Price:decimal" >/dev/null
+         "${MSG[@]}" entity update Order --path "$1/orders" --props "${2:-Number:string, Total:decimal, Notes:string?}" >/dev/null
+         "${MSG[@]}" enum add OrderStatus --values "Draft, Confirmed" --path "$1/orders" >/dev/null
+         "${MSG[@]}" new Payments -o "$1/payments" --package-source "$PKGS" >/dev/null
+         "${MSG[@]}" aspire --path "$1" --name Shop >/dev/null; }
+luis() { "${MSG[@]}" add entity Shipment --path "$1/orders" --props "Carrier:string" >/dev/null
+         "${MSG[@]}" entity update Order --path "$1/orders" --props "${2:-Code:string, Total:decimal, Priority:int}" --rename Number=Code >/dev/null
+         "${MSG[@]}" entity operation add Order Cancel --params "Reason:string" --path "$1/orders" >/dev/null
+         "${MSG[@]}" enum add Carrier --values "Ups, Dhl" --path "$1/orders" >/dev/null
+         "${MSG[@]}" new Shipping -o "$1/shipping" --package-source "$PKGS" >/dev/null
+         "${MSG[@]}" aspire --path "$1" --name Shop >/dev/null; }
+"${GIT[@]}" checkout -qb ana && ana "$MRG" && "${GIT[@]}" add -A && "${GIT[@]}" commit -qm ana
+"${GIT[@]}" checkout -q main && "${GIT[@]}" checkout -qb luis && luis "$MRG" && "${GIT[@]}" add -A && "${GIT[@]}" commit -qm luis
+"${GIT[@]}" checkout -q ana
+"${GIT[@]}" merge -q luis -m "merge luis" >/dev/null 2>&1 && fail "merge: expected git conflicts"
+MRG_CONFLICTS=$("${GIT[@]}" diff --name-only --diff-filter=U | wc -l)
+MRG_OUT=$("${MSG[@]}" merge --path "$MRG") && MRG_CODE=0 || MRG_CODE=$?
+# What both changes give applied one after the other: the merge has to be exactly that.
+TRUTH="$WORK/merge-truth"; mkdir -p "$TRUTH"; "${GIT[@]}" archive main | tar -x -C "$TRUTH"
+ana "$TRUTH" && luis "$TRUTH" "Code:string, Total:decimal, Notes:string?, Priority:int"
+[[ $MRG_CONFLICTS -gt 10 && $MRG_CODE == 0 ]] && [[ -z "$("${GIT[@]}" diff --name-only --diff-filter=U)" ]] \
+  && ! grep -rIlE '^(<<<<<<<|>>>>>>>) ' --exclude-dir=.git "$MRG" >/dev/null \
+  && diff -rq -x .git "$TRUTH" "$MRG" >/dev/null \
+  && grep -q "sistema regenerado con 4 servicio" <<<"$MRG_OUT" \
+  && "${GIT[@]}" commit -qm "merge luis" \
+  && pass "merge: $MRG_CONFLICTS files in conflict (models, generated code, AppHost, .slnx) resolved, the same as both changes one after the other" \
+  || { echo "$MRG_OUT" | tail -20; diff -rq -x .git "$TRUTH" "$MRG" | head; fail "stratum merge"; }
+# The same thing changed differently: it stops and says what to decide; --prefer decides.
+"${GIT[@]}" checkout -qb p1 && "${MSG[@]}" entity update Product --path "$MRG/orders" --props "Name:string, Price:int" >/dev/null && "${GIT[@]}" commit -qam p1
+"${GIT[@]}" checkout -q ana && "${GIT[@]}" checkout -qb p2 && "${MSG[@]}" entity update Product --path "$MRG/orders" --props "Name:string, Price:long" >/dev/null && "${GIT[@]}" commit -qam p2
+"${GIT[@]}" checkout -q p1 && { "${GIT[@]}" merge -q p2 -m p2 >/dev/null 2>&1 || true; }
+MRG_OUT=$("${MSG[@]}" merge --path "$MRG") && MRG_CODE=0 || MRG_CODE=$?
+[[ $MRG_CODE == 1 ]] && grep -q 'entities\[Product\].properties\[Price\].type: HEAD "int" · lo que entra "long"' <<<"$MRG_OUT" \
+  && [[ -n "$("${GIT[@]}" diff --name-only --diff-filter=U)" ]] \
+  && "${MSG[@]}" merge --prefer theirs --path "$MRG" >/dev/null && [[ -z "$("${GIT[@]}" diff --name-only --diff-filter=U)" ]] \
+  && grep -A2 '"name": "Price"' "$MRG/orders/stratum.json" | grep -q '"type": "long"' \
+  && grep -q 'public long Price' "$MRG/orders/src/Orders.Domain/Products/Product.g.cs" \
+  && "${GIT[@]}" commit -qm p2 \
+  && pass "merge: the same property changed differently in both branches stops with what to decide; --prefer theirs decides" \
+  || { echo "$MRG_OUT" | tail -12; fail "stratum merge with a model conflict"; }
+"${GIT[@]}" checkout -q ana
 
 echo "▶ stratum studio"
 STUDIO_PORT=5988
@@ -1655,6 +1707,38 @@ if [[ $ONLINE == 1 ]]; then
   dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds as a modular monolith (the gateway with every service inside)"
   "${MSG[@]}" monolith off --path "$SYS" >/dev/null
   dotnet build "$DSYS/Store.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys with Docker Compose)"
+  dotnet build "$MRG/orders" -c Release -v q -nologo >/dev/null && dotnet build "$MRG/Shop.AppHost" -c Release -v q -nologo >/dev/null \
+    && pass "merge: the merged service and AppHost build" || fail "merge: the merged system doesn't build"
+  # Migrations on both branches: stratum merge remakes the model snapshot from the merged model (dotnet ef).
+  if dotnet tool install dotnet-ef --version "10.*" --tool-path "$WORK/tools" >/dev/null 2>&1; then
+    EFM="$WORK/merge-ef"; mkdir -p "$EFM"
+    EGIT=(git -C "$EFM" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
+    # "dotnet ef" reads the project before building it: restore first (NETSDK1004 without project.assets.json).
+    ef() { (cd "$EFM/orders" && dotnet restore src/Orders.Api -nologo -v q && PATH="$WORK/tools:$PATH" dotnet ef "$@" --project src/Orders.Infrastructure --startup-project src/Orders.Api >"$WORK/ef.log" 2>&1) \
+      || { tail -20 "$WORK/ef.log"; return 1; }; }
+    "${MSG[@]}" new Orders -o "$EFM/orders" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+    "${MSG[@]}" add entity Order --path "$EFM/orders" --props "Number:string, Total:decimal" >/dev/null
+    ef migrations add Initial && "${EGIT[@]}" init -q && "${EGIT[@]}" add -A && "${EGIT[@]}" commit -qm base
+    "${EGIT[@]}" checkout -qb a
+    "${MSG[@]}" entity update Order --path "$EFM/orders" --props "Number:string, Total:decimal, Notes:string?" >/dev/null
+    "${MSG[@]}" add entity Product --path "$EFM/orders" --props "Name:string" >/dev/null
+    ef migrations add AddProduct && "${EGIT[@]}" add -A && "${EGIT[@]}" commit -qm a
+    "${EGIT[@]}" checkout -q main && "${EGIT[@]}" checkout -qb b
+    "${MSG[@]}" entity update Order --path "$EFM/orders" --props "Number:string, Total:decimal, Priority:int" >/dev/null
+    "${MSG[@]}" add entity Shipment --path "$EFM/orders" --props "Carrier:string" >/dev/null
+    ef migrations add AddShipment && "${EGIT[@]}" add -A && "${EGIT[@]}" commit -qm b
+    "${EGIT[@]}" checkout -q a && { "${EGIT[@]}" merge -q b -m b >/dev/null 2>&1 || true; }
+    EF_SNAPSHOT=$("${EGIT[@]}" diff --name-only --diff-filter=U | grep -c ModelSnapshot || true)
+    EF_OUT=$(PATH="$WORK/tools:$PATH" "${MSG[@]}" merge --path "$EFM") && EF_CODE=0 || EF_CODE=$?
+    [[ $EF_CODE == 0 && -z "$("${EGIT[@]}" diff --name-only --diff-filter=U)" ]] \
+      && [[ $(ls "$EFM/orders/src/Orders.Infrastructure/Migrations" | grep -c -E '_(Initial|AddProduct|AddShipment)\.cs$') == 3 ]] \
+      && ! ls "$EFM/orders/src/Orders.Infrastructure/Migrations" | grep -q StratumMerge \
+      && ef migrations has-pending-model-changes \
+      && pass "merge: migrations on both branches ($EF_SNAPSHOT snapshot in conflict): the snapshot follows the merged model, both migrations stay, nothing pending" \
+      || { echo "$EF_OUT" | tail -12; fail "stratum merge with migrations"; }
+  else
+    echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
+  fi
   if [[ "${STRATUM_SKIP_E2E:-0}" == 1 ]]; then
     echo "  – end to end skipped (STRATUM_SKIP_E2E=1)"
   else

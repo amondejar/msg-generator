@@ -151,6 +151,7 @@
         </header>
 
         <div class="page">
+            <MergeBanner />
             @if (State.ExternalChangePending && State.Current is { } changed)
             {
                 <div class="card row" role="alert" style="margin: 16px 24px 0; border-color: var(--warn); justify-content: space-between; gap: 12px">
