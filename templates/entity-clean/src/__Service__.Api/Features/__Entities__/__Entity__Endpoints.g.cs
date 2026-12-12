@@ -26,7 +26,8 @@ public static partial class {{Entity}}Endpoints
     {
         ArgumentNullException.ThrowIfNull(api);
 
-        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}");
+        // ETag / If-Match: optimistic concurrency of every endpoint of the group (Concurrency.g.cs).
+        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}").AddEndpointFilter(Concurrency.Filter);
 
         group.MapGet(string.Empty, List).WithName("List{{Entities}}")
             .WithSummary("List {{Entities}}")

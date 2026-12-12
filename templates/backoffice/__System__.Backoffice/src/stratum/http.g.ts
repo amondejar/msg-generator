@@ -45,12 +45,21 @@ export function whenUnauthorized(callback: (() => void) | null): void {
   onUnauthorized = callback;
 }
 
-async function send(method: string, url: string, body?: unknown): Promise<Response> {
+/**
+ * version: the row's version as the page read it (row.rowVersion, its ETag). Sent as If-Match: the API only saves
+ * if nobody changed it meanwhile, and answers 412 otherwise (messageOf explains it; the page offers to reload).
+ */
+async function send(method: string, url: string, body?: unknown, version?: string | null): Promise<Response> {
   const response = await fetch(url, {
     method,
     credentials: "same-origin",
     // X-CSRF: the gateway (BFF) asks for it with a session, so another site can't call the API with its cookie.
-    headers: { "X-CSRF": "1", Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: {
+      "X-CSRF": "1",
+      Accept: "application/json",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(version ? { "If-Match": `"${version}"` } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   if (response.ok) {
@@ -97,13 +106,24 @@ export const http = {
     const response = await send("POST", url, body);
     return response.status === 204 ? (undefined as T) : response.json();
   },
-  update: async (url: string, body: unknown): Promise<void> => {
-    await send("PUT", url, body);
+  update: async (url: string, body: unknown, version?: string | null): Promise<void> => {
+    await send("PUT", url, body, version);
   },
-  remove: async (url: string): Promise<void> => {
-    await send("DELETE", url);
+  remove: async (url: string, version?: string | null): Promise<void> => {
+    await send("DELETE", url, undefined, version);
   },
-  post: async (url: string, body?: unknown): Promise<void> => {
-    await send("POST", url, body ?? {});
+  post: async (url: string, body?: unknown, version?: string | null): Promise<void> => {
+    await send("POST", url, body ?? {}, version);
   },
 };
+
+/** 412: someone saved the row after this page read it (its If-Match no longer matches). */
+export function isConflict(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 412;
+}
+
+/** The version of a row the API returned (rowVersion, its ETag), to send back when changing it. */
+export function versionOf(row: Record<string, unknown> | null | undefined): string | null {
+  return typeof row?.rowVersion === "string" ? row.rowVersion : null;
+}
+

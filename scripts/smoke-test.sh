@@ -1124,10 +1124,13 @@ cat > "$FD/docker" <<'DOCKER'
 #!/usr/bin/env bash
 case "$1" in
   version) echo 27.3.1 ;;
-  ps) printf '%s\n' \
+  # As Docker does: the end of the --format template after each container, and labels as Aspire 13.6 puts them (its
+  # usvc-dev.env label lists the variables one per line, before stratum.apphost).
+  ps) end=""; [[ "$5" == *'<|stratum|>' ]] && end='<|stratum|>'
+      printf "%s$end\n" \
       $'old1\tpostgres-old1\tpostgres:18\texited\t2026-11-20 09:00:00 +0100 CET\tstratum.apphost=Shop.AppHost\tshop.apphost-1-postgres-data' \
-      $'cur2\tpostgres-cur2\tpostgres:18\t'"${FAKE_STATE:-running}"$'\t2026-12-04 10:47:15 +0100 CET\tx=1,stratum.apphost=Shop.AppHost\tshop.apphost-1-postgres-data' \
-      $'oth3\tpostgres-oth3\tpostgres:18\trunning\t2026-12-04 11:00:00 +0100 CET\tstratum.apphost=Other.AppHost\tother.apphost-2-postgres-data' ;;
+      $'cur2\tpostgres-cur2\tpostgres:18\t'"${FAKE_STATE:-running}"$'\t2026-12-04 10:47:15 +0100 CET\tx=1,usvc-dev.env=POSTGRES_HOST_AUTH_METHOD\nPOSTGRES_USER\nPOSTGRES_PASSWORD,stratum.apphost=Shop.AppHost\tshop.apphost-1-postgres-data' \
+      $'oth3\tpostgres-oth3\tpostgres:18\trunning\t2026-12-04 11:00:00 +0100 CET\tusvc-dev.env=A\nB,stratum.apphost=Other.AppHost\tother.apphost-2-postgres-data' ;;
   inspect) [[ "$4" == cur2 && "${FAKE_STATE:-running}" == running ]] && echo true || echo false ;;
   exec) [[ "$2" == cur2 ]] && printf 'orders-db\t9000000\n' || { echo "wrong container $2" >&2; exit 1; } ;;
 esac
@@ -1136,7 +1139,7 @@ chmod +x "$FD/docker"
 FD_RUNNING="$(PATH="$FD:$PATH" DOTNET_ASPIRE_CONTAINER_RUNTIME=docker "${MSG[@]}" database --path "$SYS" 2>&1)"
 FD_STOPPED="$(PATH="$FD:$PATH" DOTNET_ASPIRE_CONTAINER_RUNTIME=docker FAKE_STATE=exited "${MSG[@]}" database --path "$SYS" 2>&1)"
 [[ "$FD_RUNNING" == *"orders-db"*"postgres-cur2"* && "$FD_STOPPED" == *"orders-db"*"postgres-cur2"* ]] \
-  && pass "database container: the system's by its label, the running or newest of its own (not a leftover, not another system's)" \
+  && pass "database container: the system's by its label (also with labels of several lines), the running or newest of its own (not a leftover, not another system's)" \
   || fail "database container: $FD_RUNNING / $FD_STOPPED"
 sed -i 's/\(Include="StratumKit.ServiceDefaults" Version="\)[^"]*"/\10.1.0"/' "$GW/Shop.Gateway.csproj"
 "${MSG[@]}" aspire --path "$SYS" --name Shop >/dev/null
@@ -1349,6 +1352,30 @@ VF_OUT=$("${MSG[@]}" verify --path "$VF/catalog") && VF_CODE=0 || VF_CODE=$?
 [[ $VF_CODE == 1 ]] && grep -q "generado con Stratum 0.1.0" <<<"$VF_OUT" && grep -q "con la versión de Stratum que lo generó" <<<"$VF_OUT" \
   && pass "verify: a service of another Stratum version asks to verify it with that version (as the CI does)" \
   || { echo "$VF_OUT"; fail "stratum verify with another version"; }
+
+echo "▶ Optimistic concurrency (row version, ETag, If-Match → 412)"
+CC="$WORK/concurrency"; mkdir -p "$CC"
+"${MSG[@]}" new Shop -o "$CC/shop" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Item --path "$CC/shop" --props "Name:string" --db sqlserver >/dev/null
+"${MSG[@]}" new Sales -o "$CC/sales" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Sale --path "$CC/sales" --props "Number:string" >/dev/null
+CC_RESERVED="$("${MSG[@]}" add entity Doc --path "$CC/shop" --props "RowVersion:int" 2>&1 || true)"
+SHOP_I="$CC/shop/src/Shop.Api/Features/Items"; SALES="$CC/sales/src"
+grep -q 'public byte\[\] RowVersion' "$SHOP_I/Item.g.cs" && grep -q 'RowVersion).IsRowVersion()' "$SHOP_I/ItemConfiguration.g.cs" \
+  && grep -q 'public uint RowVersion { get; private set; }' "$SALES/Sales.Domain/Sales/Sale.g.cs" \
+  && grep -q 'RowVersion).IsRowVersion()' "$SALES/Sales.Infrastructure/Persistence/Sales/SaleConfiguration.g.cs" \
+  && grep -q 'AddEndpointFilter(Concurrency.Filter)' "$SHOP_I/ItemEndpoints.g.cs" && grep -q 'AddEndpointFilter(Concurrency.Filter)' "$SALES/Sales.Api/Features/Sales/SaleEndpoints.g.cs" \
+  && grep -q 'ToDelete(db, id).ExecuteDeleteAsync' "$SHOP_I/ItemEndpoints.g.cs" && grep -q ': IRowVersioned' "$SHOP_I/ItemContracts.g.cs" \
+  && grep -q 'RowVersion = entity.RowVersion,' "$SALES/Sales.Api/Features/Sales/SaleContracts.g.cs" \
+  && grep -q 'RowVersion = entity.RowVersion.ToString' "$SALES/Sales.Application/Sales/SaleQueries.g.cs" \
+  && grep -q 'Convert.FromHexString' "$CC/shop/src/Shop.Api/Data/RowVersions.g.cs" && grep -q 'uint.TryParse' "$SALES/Sales.Infrastructure/Persistence/RowVersions.g.cs" \
+  && grep -q 'db.RowVersions.Expect(target, expected)' "$CC/shop/src/Shop.Api/Features/Concurrency.g.cs" \
+  && grep -q 'ReplaceService<IModelCustomizer, SqliteModelCustomizer>' "$CC/shop/tests/Shop.Api.Tests/ApiFactory.g.cs" \
+  && [[ "$CC_RESERVED" == *RowVersion* ]] && [[ ! -d "$CC/shop/src/Shop.Api/Features/Docs" ]] \
+  && grep -q '"If-Match"' "$BO/src/stratum/http.g.ts" && grep -q 'status === 412' "$BO/src/stratum/ui.g.tsx" \
+  && "${MSG[@]}" verify --path "$CC/shop" >/dev/null && "${MSG[@]}" verify --path "$CC/sales" >/dev/null \
+  && pass "concurrency: row version (xmin / rowversion) in both architectures, ETag and If-Match in the endpoints (412), RowVersion reserved; the backoffice sends it" \
+  || { echo "$CC_RESERVED"; fail "optimistic concurrency"; }
 
 echo "▶ stratum studio"
 STUDIO_PORT=5988

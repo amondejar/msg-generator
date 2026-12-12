@@ -77,7 +77,7 @@ public static class ContainerDatabase
 
         var server = provider == PersistenceSettings.SqlServer ? "sqlserver" : "postgres";
         var image = provider == PersistenceSettings.SqlServer ? "mssql" : "postgres";
-        var listed = Run(runtime, ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.CreatedAt}}\t{{.Labels}}\t{{.Mounts}}"]);
+        var listed = Run(runtime, ["ps", "-a", "--no-trunc", "--format", "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.CreatedAt}}\t{{.Labels}}\t{{.Mounts}}" + RowEnd]);
         if (listed.ExitCode != 0)
         {
             return new(provider, database, null, $"{Path.GetFileNameWithoutExtension(runtime)} no responde ({FirstLine(listed.Output)}): ¿está arrancado?");
@@ -137,9 +137,17 @@ public static class ContainerDatabase
                       "Ejecuta el sistema una vez con esta versión de Stratum (Ejecutar sistema o aspire run): su contenedor queda marcado y no habrá dudas.");
     }
 
-    /// <summary>The lines of "ps --format ID\tNames\tImage\tState\tCreatedAt\tLabels\tMounts".</summary>
+    /// <summary>
+    /// Ends each container in "ps": a label can hold line breaks (Aspire's usvc-dev.env lists the variables one per
+    /// line), so a row is everything up to it, not a line.
+    /// </summary>
+    internal const string RowEnd = "<|stratum|>";
+
+    /// <summary>The rows of "ps --format ID\tNames\tImage\tState\tCreatedAt\tLabels\tMounts&lt;|stratum|&gt;" (without the marker: one per line).</summary>
     internal static IReadOnlyList<ContainerRow> ParseRows(string output) =>
-        [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        [.. (output.Contains(RowEnd, StringComparison.Ordinal) ? output.Split(RowEnd) : output.Split('\n'))
+            .Select(row => row.Trim())
+            .Where(row => row.Length > 0)
             .Select(line => line.Split('\t'))
             .Where(c => c.Length >= 4)
             .Select(c => new ContainerRow(

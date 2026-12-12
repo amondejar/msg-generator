@@ -104,6 +104,7 @@ public static partial class ServiceUpgrader
                 {
                     plan.Apply();
                     regenerated = plan.Changes.Count(c => c.Path != ServiceGenerator.DefinitionFileName);
+                    hints.AddRange(plan.Warnings.Where(w => w.StartsWith("Concurrencia optimista", StringComparison.Ordinal)));
                 }
             }
         }

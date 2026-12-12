@@ -7,7 +7,7 @@ import {
   anyField, displayOf, entityPath, errorsByField, findEntity, forgetLabel, fromRow, problemOf, systemFields, toRequest,
 } from "./core.g";
 import { FieldRow, RefLink, Value, type Env } from "./fields.g";
-import { ApiError, http, type Page } from "./http.g";
+import { ApiError, http, isConflict, versionOf, type Page } from "./http.g";
 import { t } from "./i18n.g";
 import { Link, navigate, setQuery, useLocation } from "./router.g";
 import { Banner, Confirm, Modal, Spinner, messageOf, useToast } from "./ui.g";
@@ -225,13 +225,14 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
 
   const remove = async () => {
     try {
-      await http.remove(`${entity.api}/${id}`);
+      await http.remove(`${entity.api}/${id}`, versionOf(row));
       forgetLabel(entity, id);
       toast(t(`${entity.singular} borrado.`, `${entity.singular} deleted.`));
       navigate(path);
     } catch (e) {
       toast(messageOf(e), "error");
       setDeleting(false);
+      if (isConflict(e)) reload();   // what the other user saved, so the decision is made on it
     }
   };
 
@@ -292,7 +293,8 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
           action={t("Borrar", "Delete")} onConfirm={remove} onClose={() => setDeleting(false)} />
       ) : null}
       {operation ? (
-        <OperationDialog ctx={ctx} id={id} operation={operation} onClose={() => setOperation(null)}
+        <OperationDialog ctx={ctx} id={id} version={versionOf(row)} operation={operation} onClose={() => setOperation(null)}
+          onConflict={(e) => { setOperation(null); reload(); toast(messageOf(e), "error"); }}
           onDone={() => { setOperation(null); forgetLabel(entity, id); reload(); toast(t(`${operation.label}: hecho.`, `${operation.label}: done.`)); }} />
       ) : null}
     </section>
@@ -304,7 +306,9 @@ function Back({ to, label }: { to: string; label: string }) {
 }
 
 /** A business operation of the aggregate (clean-ddd): its parameters, and the 422 of its rule explained. */
-function OperationDialog({ ctx, id, operation, onClose, onDone }: { ctx: Ctx; id: string; operation: OperationModel; onClose: () => void; onDone: () => void }) {
+function OperationDialog({ ctx, id, version, operation, onClose, onConflict, onDone }: {
+  ctx: Ctx; id: string; version: string | null; operation: OperationModel; onClose: () => void; onConflict: (error: unknown) => void; onDone: () => void;
+}) {
   const env = envOf(ctx);
   const [values, setValues] = useState<Record<string, unknown>>(() =>
     Object.fromEntries(operation.params.map((p) => [p.name, p.list ? [] : p.kind === "bool" && p.required ? false : null])));
@@ -321,9 +325,14 @@ function OperationDialog({ ctx, id, operation, onClose, onDone }: { ctx: Ctx; id
     setBusy(true);
     setError(null);
     try {
-      await http.post(`${ctx.entity.api}/${id}/${operation.route}`, operation.params.length ? toRequest(pseudo, values, ctx.service) : undefined);
+      await http.post(`${ctx.entity.api}/${id}/${operation.route}`, operation.params.length ? toRequest(pseudo, values, ctx.service) : undefined, version);
       onDone();
     } catch (e) {
+      if (isConflict(e)) {
+        onConflict(e);
+        return;
+      }
+
       if (e instanceof ApiError && e.status === 400 && e.problem.errors) setErrors(errorsByField(pseudo, e.problem.errors));
       setError(e);
     } finally {
@@ -355,11 +364,12 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
   const env = envOf(ctx);
   const toast = useToast();
   const location = useLocation();
-  const { row, error: loadError } = useRow(entity, id);
+  const { row, error: loadError, reload } = useRow(entity, id);
   const [values, setValues] = useState<Record<string, unknown> | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
   const path = entityPath(service, entity);
 
   useEffect(() => {
@@ -401,10 +411,11 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
 
     setBusy(true);
     setError(null);
+    setConflict(false);
     try {
       const body = toRequest(entity, values, service);
       if (id) {
-        await http.update(`${entity.api}/${id}`, body);
+        await http.update(`${entity.api}/${id}`, body, versionOf(row));
         forgetLabel(entity, id);
         toast(t("Guardado.", "Saved."));
         navigate(`${path}/${id}`);
@@ -420,6 +431,7 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
         setError(byField[""] ? new Error(byField[""]) : new Error(t("Revisa los campos marcados.", "Check the marked fields.")));
       } else {
         setError(e);
+        setConflict(isConflict(e));
       }
     } finally {
       setBusy(false);
@@ -431,7 +443,14 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
     <form className="bo-form" onSubmit={submit} noValidate>
       <Back to={id ? `${path}/${id}` : path} label={id ? displayOf(entity, row) : entity.label} />
       <header className="bo-page-head"><h1>{title}</h1></header>
-      <Banner error={error} />
+      {conflict ? (
+        <Banner>
+          {messageOf(error)}{" "}
+          <button type="button" className="bo-button" onClick={() => { setConflict(false); setError(null); reload(); }}>
+            {t("Recargar (pierdes lo no guardado)", "Reload (losing what you didn't save)")}
+          </button>
+        </Banner>
+      ) : <Banner error={error} />}
       {sections(entity).map((section, i) => (
         <fieldset key={i} className="bo-card">
           {section.title ? <legend>{section.title}</legend> : null}

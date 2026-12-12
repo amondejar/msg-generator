@@ -29,6 +29,7 @@ public static class StratumServiceDefaultsExtensions
 
         builder.Services.AddStratumProblemDetails();
         builder.Services.AddExceptionHandler<DomainExceptionHandler>();
+        builder.Services.AddExceptionHandler<ConcurrencyExceptionHandler>();
         builder.Services.AddDistributedMemoryCache();   // Idempotency-Key responses; Redis replaces it to share them
         builder.Services.AddOptions<IdempotencyOptions>().BindConfiguration(IdempotencyOptions.SectionName);
         builder.Services.AddHealthChecks()

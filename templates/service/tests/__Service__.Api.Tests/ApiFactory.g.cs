@@ -10,6 +10,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 // @stratum:end
 // @stratum:if messaging
 using Stratum.Messaging;
@@ -40,6 +41,7 @@ public sealed partial class ApiFactory
         services.RemoveAll<IDbContextOptionsConfiguration<{{Service}}DbContext>>();
         services.AddDbContext<{{Service}}DbContext>((provider, options) => options
             .UseSqlite(_connection)
+            .ReplaceService<IModelCustomizer, SqliteModelCustomizer>()
             .AddInterceptors(provider.GetServices<IInterceptor>()));
         // @stratum:end
         // @stratum:if messaging
@@ -75,3 +77,26 @@ public sealed partial class ApiFactory
     }
     // @stratum:end
 }
+// @stratum:if persistence
+
+/// <summary>
+/// SQLite (the tests' database) has no row versions (xmin / rowversion): there RowVersion is a plain column the
+/// database doesn't change, so the tests don't check concurrency (the e2e test does, against PostgreSQL).
+/// </summary>
+internal sealed class SqliteModelCustomizer(ModelCustomizerDependencies dependencies) : RelationalModelCustomizer(dependencies)
+{
+    public override void Customize(ModelBuilder modelBuilder, DbContext context)
+    {
+        ArgumentNullException.ThrowIfNull(modelBuilder);
+        base.Customize(modelBuilder, context);
+        foreach (var entity in modelBuilder.Model.GetEntityTypes())
+        {
+            if (entity.FindProperty("RowVersion") is { } rowVersion)
+            {
+                rowVersion.IsConcurrencyToken = false;
+                rowVersion.ValueGenerated = ValueGenerated.Never;
+            }
+        }
+    }
+}
+// @stratum:end

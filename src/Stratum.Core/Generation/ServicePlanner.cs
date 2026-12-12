@@ -1056,6 +1056,20 @@ public static class ServicePlanner
                 string.Join("\n", handEdited.Select(p => "      " + p)));
         }
 
+        // Optimistic concurrency (0.73): the entities get their row version. A service that already has migrations
+        // needs one more (EF 9+ doesn't migrate with pending model changes).
+        if (changes.Any(c => c.Path.EndsWith("Configuration.g.cs", StringComparison.Ordinal) && c.Previous is { } before
+                             && !before.Contains("IsRowVersion()", StringComparison.Ordinal) && c.Content.Contains("IsRowVersion()", StringComparison.Ordinal))
+            && Path.Combine(directory, MigrationReviewer.MigrationsProject(updated), "Migrations") is var migrations
+            && Directory.Exists(migrations) && Directory.EnumerateFiles(migrations, "*ModelSnapshot.cs").Any())
+        {
+            warnings.Add(
+                "Concurrencia optimista (0.73): sus entidades tienen ahora versión de fila (RowVersion, el ETag de la API). Crea una migración " +
+                (updated.Persistence?.Provider == PersistenceSettings.SqlServer
+                    ? "(añade la columna rowversion a sus tablas)."
+                    : "(en PostgreSQL es la columna de sistema xmin: la migración no cambia la base de datos, pero EF la necesita para arrancar)."));
+        }
+
         warnings.AddRange(CheckReferences(directory, current, updated));
         warnings.AddRange(Relations.Warnings(current, updated));
         IReadOnlyList<ConsumerUpdate> consumers = [];

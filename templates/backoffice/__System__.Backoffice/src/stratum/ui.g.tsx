@@ -80,6 +80,10 @@ export function messageOf(error: unknown): string {
     if (status === 401) return t("La sesión ha terminado: vuelve a iniciar sesión.", "Your session ended: sign in again.");
     if (status === 403) return t("No tienes permiso para hacer esto.", "You aren't allowed to do this.");
     if (status === 404) return t("Ya no existe (alguien lo ha borrado).", "It no longer exists (someone deleted it).");
+    if (status === 412) {
+      return t("Otro usuario lo ha cambiado mientras lo tenías abierto: no se ha guardado nada. Recarga para ver sus cambios.",
+        "Someone else changed it while you had it open: nothing was saved. Reload to see their changes.");
+    }
     if (status === 502 || status === 503 || status === 504) {
       return t("El servicio no responde: ¿está arrancado?", "The service doesn't answer: is it running?");
     }

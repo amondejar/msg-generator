@@ -114,6 +114,26 @@ env = dict(profile.get("environmentVariables", {}), DOTNET_DASHBOARD_UNSECURED_A
 print(profile["applicationUrl"], " ".join(f"{k}={shlex.quote(v)}" for k, v in env.items()))
 PY
 )
+# The ports of the test's projects (launchSettings) have to be free: a service of yours with the same name (Catalog,
+# Orders...) gets the same development port, and if your system is running the test would talk to it instead.
+BUSY="$(python3 - "$SYS" <<'PY'
+import json, pathlib, socket, sys, urllib.parse
+busy = []
+for settings in pathlib.Path(sys.argv[1]).rglob("launchSettings.json"):
+    if {"bin", "obj"} & set(settings.parts):
+        continue
+    profile = json.loads(settings.read_text()).get("profiles", {}).get("http") or {}
+    for url in filter(None, (profile.get("applicationUrl") or "").split(";")):
+        port = urllib.parse.urlparse(url).port
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                busy.append(f"{port} ({settings.parent.parent.name})")
+print(", ".join(busy))
+PY
+)"
+[[ -z "$BUSY" ]] || fail "these ports are in use by another program, probably your own system running (Aspire, the Studio): $BUSY. Stop it and run the test again"
 GATEWAY="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/E2e.Gateway/Properties/launchSettings.json")"
 WORKER="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["profiles"]["http"]["applicationUrl"].split(";")[0])' "$SYS/mailer/src/Mailer.Api/Properties/launchSettings.json")"   # not behind the gateway
 remove_e2e_containers   # leftovers of an earlier run (its data would be here)
@@ -165,6 +185,19 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- |
 [[ "$(code -X POST "$GATEWAY/api/v1/orders" -H 'Content-Type: application/json' -d "{\"productId\":\"$PRODUCT\",\"quantity\":2}")" == 201 ]] \
   && ORDER="$(json 'd["id"]')" && [[ "$(code "$GATEWAY/api/v1/orders")" == 200 ]] && [[ "$(json "[o['id'] for o in d['items']]")" == *"$ORDER"* ]] \
   && pass "the clean-ddd service through the same gateway" || fail "orders: $(cat "$WORK/body")"
+# Optimistic concurrency (0.73): GET gives the row version (ETag and rowVersion); a change with it saves and returns the
+# new one; a change or a delete with an old one is refused (412) and overwrites nothing.
+[[ "$(code -D "$WORK/headers" "$GATEWAY/api/v1/products/$PRODUCT")" == 200 ]] && V1="$(json 'd["rowVersion"]')" \
+  && grep -qi "^etag: \"$V1\"" "$WORK/headers" \
+  && [[ "$(code -D "$WORK/headers" -X PUT "$GATEWAY/api/v1/products/$PRODUCT" -H "If-Match: \"$V1\"" -H 'Content-Type: application/json' -d '{"name":"Lamp XXL","price":22}')" == 204 ]] \
+  && V2="$(grep -i '^etag:' "$WORK/headers" | tr -d '\r"' | cut -d' ' -f2)" && [[ -n "$V2" && "$V2" != "$V1" ]] \
+  && [[ "$(code -X PUT "$GATEWAY/api/v1/products/$PRODUCT" -H "If-Match: \"$V1\"" -H 'Content-Type: application/json' -d '{"name":"Lost","price":1}')" == 412 ]] \
+  && [[ "$(code -X DELETE "$GATEWAY/api/v1/products/$PRODUCT" -H "If-Match: \"$V1\"")" == 412 ]] \
+  && [[ "$(code "$GATEWAY/api/v1/products/$PRODUCT")" == 200 ]] && [[ "$(json 'd["name"]')" == "Lamp XXL" && "$(json 'd["rowVersion"]')" == "$V2" ]] \
+  && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] && OV="$(json 'd["rowVersion"]')" && [[ -n "$OV" ]] \
+  && [[ "$(code -X DELETE "$GATEWAY/api/v1/orders/$ORDER" -H "If-Match: \"${OV}9\"")" == 412 ]] && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] \
+  && pass "concurrency: ETag/rowVersion; If-Match saves while it matches, an old one is refused (412) in both architectures" \
+  || fail "concurrency: $(head -c 400 "$WORK/body")"
 
 # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
 RECEIVED=""

@@ -97,3 +97,48 @@ internal sealed class DomainExceptionHandler(IProblemDetailsService problemDetai
         }).ConfigureAwait(false);
     }
 }
+
+/// <summary>
+/// EF Core's DbUpdateConcurrencyException (someone saved the row after this request read it) → 412 Precondition
+/// Failed when the request said which version it had (If-Match), 409 Conflict otherwise. Matched by name: this
+/// package doesn't depend on EF Core.
+/// </summary>
+internal sealed class ConcurrencyExceptionHandler(IProblemDetailsService problemDetails) : IExceptionHandler
+{
+    private const string ConcurrencyException = "Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException";
+
+    public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        if (!IsConcurrency(exception))
+        {
+            return false;
+        }
+
+        var status = httpContext.Request.Headers.IfMatch.Count > 0 ? StatusCodes.Status412PreconditionFailed : StatusCodes.Status409Conflict;
+        httpContext.Response.StatusCode = status;
+        return await problemDetails.TryWriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = httpContext,
+            Exception = exception,
+            ProblemDetails =
+            {
+                Status = status,
+                Title = "It changed meanwhile.",
+                Detail = "Someone else saved it after you read it: reload it and repeat your change.",
+            },
+        }).ConfigureAwait(false);
+    }
+
+    private static bool IsConcurrency(Exception exception)
+    {
+        for (var type = exception.GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.FullName == ConcurrencyException)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

@@ -898,6 +898,29 @@ vertical slice los endpoints usan el `DbContext` sin capa de servicios, y el `PU
 Los servicios que ya tenías no cambian de comportamiento: el `.http`, el `AGENTS.md` y el JSON estricto (en
 `Program.cs`) solo se crean en servicios nuevos; los endpoints y los tests (`.g.cs`) se actualizan en el siguiente cambio.
 
+### Concurrencia optimista: ETag e `If-Match` (0.73)
+
+Si dos personas abren el mismo registro y guardan, la segunda ya no pisa a la primera sin aviso:
+
+- Cada entidad tiene su **versión de fila** (`RowVersion`), que la base de datos cambia en cada guardado. En PostgreSQL es
+  la columna de sistema `xmin`: no añade nada a la tabla. En SQL Server es una columna `rowversion`. No hace falta tocar
+  el modelo; `RowVersion` queda reservado como nombre de propiedad.
+- **GET y POST** devuelven `ETag: "<versión>"`, y la respuesta incluye `rowVersion`, también en los listados.
+  **PUT, DELETE y las operaciones del agregado** aceptan `If-Match: "<versión>"`, responden con el `ETag` nuevo y solo
+  guardan si nadie lo cambió entretanto. Si alguien lo cambió, responden **412 Precondition Failed** y no se pisa nada.
+- **Sin `If-Match`** funciona como siempre (los clientes que ya tienes no cambian). Si dos guardados chocan justo a la
+  vez, el segundo recibe **409**.
+- Funciona igual en las dos arquitecturas, también en tus propios endpoints del grupo de la entidad. El filtro está en
+  `Features/Concurrency.g.cs`, y el control al guardar en `RowVersions.g.cs`, junto al DbContext.
+- El **backoffice** envía la versión al guardar, borrar o lanzar una operación. Si recibe un 412 lo explica («Otro usuario
+  lo ha cambiado mientras lo tenías abierto») y ofrece **Recargar**.
+- Los tests generados usan SQLite, que no tiene versión de fila: allí `RowVersion` es una columna normal. La prueba de
+  punta a punta (`scripts/e2e-test.*`, con PostgreSQL) comprueba el 412.
+- **Servicios que ya tienes**: al regenerarlos (`stratum upgrade` o el próximo cambio) reciben la versión de fila. Si ya
+  tienen migraciones, crea una. En PostgreSQL no cambia la base de datos, pero EF la necesita para arrancar; en SQL
+  Server añade la columna. Si tu DbContext tiene su propio `OnConfiguring`, muévelo a otro nombre: el generado añade el
+  interceptor de versiones.
+
 ### Operaciones del agregado (clean-ddd)
 
 ```bash
@@ -1795,4 +1818,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
 69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2 ✅ (0.72): `stratum verify` y comprobaciones en los pull requests (verify y `stratum events check` en el CI generado, lo generado plegado con `.gitattributes`). Fase 3 ⏳: el plan del cambio comentado en el PR y responsables por servicio.
+70. ✅ Concurrencia optimista (0.73): versión de fila por entidad (xmin / rowversion), ETag e If-Match en la API (412), y el backoffice la envía y ofrece recargar. Después: máquina de estados del agregado; el backoffice en la prueba e2e con navegador.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

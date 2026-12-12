@@ -18,8 +18,11 @@ public sealed partial record {{Entity}}Response(
     Guid Id,
 {{ResponseParameters}}
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt)
+    DateTimeOffset UpdatedAt) : IRowVersioned
 {
+    /// <summary>Version of the aggregate: send it back in If-Match to change it only if nobody did meanwhile (ETag).</summary>
+    public string? RowVersion { get; init; }
+
     public static {{Entity}}Response From({{Entity}}Dto entity)
     {
         ArgumentNullException.ThrowIfNull(entity);
@@ -27,6 +30,9 @@ public sealed partial record {{Entity}}Response(
             entity.Id,
 {{ResponseArguments}}
             entity.CreatedAt,
-            entity.UpdatedAt);
+            entity.UpdatedAt)
+        {
+            RowVersion = entity.RowVersion,
+        };
     }
 }

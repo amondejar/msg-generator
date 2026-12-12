@@ -16,4 +16,14 @@ public sealed partial class {{Entity}}
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
 
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+
+    /// <summary>
+    /// Version of the row, for optimistic concurrency: the database changes it on every save, and a save with an old one
+    /// fails (the API answers 412 to an If-Match that no longer matches). It is the ETag of the API.
+    /// </summary>
+    // @stratum:if postgres
+    public uint RowVersion { get; set; }   // PostgreSQL's xmin
+    // @stratum:else
+    public byte[] RowVersion { get; set; } = [];   // SQL Server's rowversion
+    // @stratum:end
 }

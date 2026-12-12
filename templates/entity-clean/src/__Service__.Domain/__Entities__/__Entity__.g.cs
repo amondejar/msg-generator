@@ -24,6 +24,16 @@ public sealed partial class {{Entity}} : AggregateRoot<Guid>
 
     public DateTimeOffset UpdatedAt { get; private set; }
 
+    /// <summary>
+    /// Version of the aggregate, for optimistic concurrency: the database changes it on every save, and a save with an
+    /// old one fails (the API answers 412 to an If-Match that no longer matches). It is the ETag of the API.
+    /// </summary>
+    // @stratum:if postgres
+    public uint RowVersion { get; private set; }   // PostgreSQL's xmin
+    // @stratum:else
+    public byte[] RowVersion { get; private set; } = [];   // SQL Server's rowversion
+    // @stratum:end
+
     public static {{Entity}} Create({{FactoryParameters}})
     {
         var now = DateTimeOffset.UtcNow;

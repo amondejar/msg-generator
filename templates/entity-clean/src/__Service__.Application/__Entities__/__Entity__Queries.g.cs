@@ -14,10 +14,20 @@ using {{Entity}} = global::{{Service}}.Domain.{{Entities}}.{{Entity}};
 /// <summary>Read model returned by the queries (the API maps it to its own contract).</summary>
 public sealed record {{Entity}}Dto(Guid Id, {{CommandParameters}}, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt)
 {
+    /// <summary>Version of the aggregate (optimistic concurrency): the API's ETag.</summary>
+    public string? RowVersion { get; init; }
+
     public static {{Entity}}Dto From({{Entity}} entity)
     {
         ArgumentNullException.ThrowIfNull(entity);
-        return new(entity.Id, {{EntityArguments}}, entity.CreatedAt, entity.UpdatedAt);
+        return new(entity.Id, {{EntityArguments}}, entity.CreatedAt, entity.UpdatedAt)
+        {
+            // @stratum:if postgres
+            RowVersion = entity.RowVersion.ToString(global::System.Globalization.CultureInfo.InvariantCulture),
+            // @stratum:else
+            RowVersion = Convert.ToHexString(entity.RowVersion),
+            // @stratum:end
+        };
     }
 }
 

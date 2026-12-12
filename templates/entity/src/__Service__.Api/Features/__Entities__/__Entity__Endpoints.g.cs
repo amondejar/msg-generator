@@ -24,7 +24,8 @@ public static partial class {{Entity}}Endpoints
     {
         ArgumentNullException.ThrowIfNull(api);
 
-        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}");
+        // ETag / If-Match: optimistic concurrency of every endpoint of the group (Concurrency.g.cs).
+        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}").AddEndpointFilter(Concurrency.Filter);
 
         group.MapGet(string.Empty, List).WithName("List{{Entities}}")
             .WithSummary("List {{Entities}}")
@@ -228,7 +229,7 @@ public static partial class {{Entity}}Endpoints
         // @stratum:if publishDeleted
         // The delete and its event in one transaction (ExecuteDelete doesn't go through SaveChanges).
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
-        var deleted = await db.{{Entities}}.Where(e => e.Id == id).ExecuteDeleteAsync(cancellationToken);
+        var deleted = await ToDelete(db, id).ExecuteDeleteAsync(cancellationToken);
         if (deleted > 0)
         {
             await bus.PublishAsync(new {{Entity}}Deleted(id), cancellationToken);
@@ -237,7 +238,7 @@ public static partial class {{Entity}}Endpoints
         }
 
         // @stratum:else
-        var deleted = await db.{{Entities}}.Where(e => e.Id == id).ExecuteDeleteAsync(cancellationToken);
+        var deleted = await ToDelete(db, id).ExecuteDeleteAsync(cancellationToken);
         // @stratum:end
         // @stratum:if entityCache
         if (deleted > 0)
@@ -247,8 +248,19 @@ public static partial class {{Entity}}Endpoints
         }
 
         // @stratum:end
+        if (deleted == 0 && db.RowVersions.ExpectedFor(id) is not null && await db.{{Entities}}.AnyAsync(e => e.Id == id, cancellationToken))
+        {
+            throw new DbUpdateConcurrencyException("Otro usuario lo ha cambiado: su versión ya no es la de If-Match.");   // → 412
+        }
+
         return deleted == 0 ? TypedResults.NotFound() : TypedResults.NoContent();
     }
+
+    /// <summary>The row DELETE removes: with If-Match, only while it is at that version (ExecuteDelete skips SaveChanges).</summary>
+    private static IQueryable<{{Entity}}> ToDelete({{Service}}DbContext db, Guid id) =>
+        db.RowVersions.ExpectedFor(id) is not { } expected ? db.{{Entities}}.Where(e => e.Id == id)
+        : RowVersions.TryParse(expected, out var version) ? db.{{Entities}}.Where(e => e.Id == id && e.RowVersion == version)
+        : db.{{Entities}}.Where(e => false);
     // @stratum:if hasReferences
 
     /// <summary>400 when the request points to rows that don't exist (instead of a foreign key error).</summary>

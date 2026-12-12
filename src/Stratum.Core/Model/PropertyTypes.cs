@@ -24,7 +24,7 @@ public static partial class PropertyTypes
 
     private static readonly HashSet<string> ReservedProperties = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Id", "CreatedAt", "UpdatedAt",
+        "Id", "CreatedAt", "UpdatedAt", "RowVersion",   // RowVersion: optimistic concurrency (0.73)
     };
 
     public static IReadOnlyCollection<string> All => Map.Keys;

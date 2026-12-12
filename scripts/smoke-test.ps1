@@ -29,7 +29,7 @@ function Pass([string]$msg) { Write-Host "  [OK]   $msg" -ForegroundColor Green 
 function Fail([string]$msg) {
     Write-Host "  [FAIL] $msg" -ForegroundColor Red
     $log = Join-Path $Work 'app.out.log'
-    if (Test-Path $log) { Get-Content $log -Tail 20 | Out-Host }
+    if (Test-Path $log) { Get-Content $log -Tail 20 | Out-String -Width 400 | Write-Host }
     throw "Smoke test failed: $msg"
 }
 function Step([string]$msg) { Write-Host "> $msg" -ForegroundColor Cyan }
@@ -118,7 +118,7 @@ try {
     Step 'Template sanity'
     $files = 'full', 'auth', 'core', 'from' | ForEach-Object { Get-ChildItem -Path (Join-Path $Work $_) -Recurse -File }
     $leftovers = $files | Select-String -Pattern '@stratum:|\{\{Service\}\}|\{\{service-kebab\}\}|\{\{DevPort\}\}|\{\{StratumVersion\}\}|__Service__'
-    if ($leftovers) { $leftovers | Out-Host; Fail 'unrendered template markers found' }
+    if ($leftovers) { $leftovers | Out-String -Width 400 | Write-Host; Fail 'unrendered template markers found' }
     Pass 'no template markers left'
 
     foreach ($f in ($files | Where-Object Extension -eq '.json')) {
@@ -134,7 +134,7 @@ try {
         } | Sort-Object
     }
     $diff = Compare-Object (& $hashes (Join-Path $Work 'auth')) (& $hashes (Join-Path $Work 'from'))
-    if ($diff) { $diff | Out-Host; Fail '--from differs' }
+    if ($diff) { $diff | Out-String -Width 400 | Write-Host; Fail '--from differs' }
     Pass '--from reproduces the same service'
 
     $props = Get-Content (Join-Path $Work 'core\Directory.Packages.props') -Raw
@@ -240,7 +240,7 @@ try {
         Pass 'Domain / Application / Infrastructure / Api with aggregates, use cases and repositories'
     } else { Fail 'clean-ddd structure' }
     $cleanLeft = Get-ChildItem $clean -Recurse -File | Select-String -Pattern '@stratum:|\{\{Service\}\}|\{\{Entity\}\}|__Entity__'
-    if ($cleanLeft) { $cleanLeft | Out-Host; Fail 'unrendered markers in clean-ddd' }
+    if ($cleanLeft) { $cleanLeft | Out-String -Width 400 | Write-Host; Fail 'unrendered markers in clean-ddd' }
     Pass 'no template markers left in clean-ddd'
     # Names the compiler would confuse (0.54): a class called like the service (its root namespace) or like a .NET type.
     $clashOut = Get-DotnetOutput $StratumDll add entity Catalog --path $clean --props 'Name:string'
@@ -282,10 +282,10 @@ public sealed partial class Product
 '@
     Set-Content -Path $cp -Value $userCode -Encoding UTF8
     $out = Get-DotnetOutput $StratumDll entity update Product --path $clean --props 'Title:string, Price:decimal, Stock:int' --rename Name=Title
-    if ($LASTEXITCODE -ne 0) { $out | Out-Host; Fail 'entity update' }
+    if ($LASTEXITCODE -ne 0) { $out | Out-String -Width 400 | Write-Host; Fail 'entity update' }
     if ($out -like '*Product.Name se renombra a Title*' -and $out -like '*Product.Description se elimina*') {
         Pass 'update warns about renamed/removed properties used in user code'
-    } else { $out | Out-Host; Fail 'entity update warnings' }
+    } else { $out | Out-String -Width 400 | Write-Host; Fail 'entity update warnings' }
     $g = Get-Content $gp -Raw
     if ((Get-Content $cp -Raw) -like '*Label => *' -and $g -like '*public string Title*' -and $g -notlike '*Description*') {
         Pass 'properties regenerated in .g.cs, user partial untouched'
@@ -293,7 +293,7 @@ public sealed partial class Product
     if ((Get-Content (Join-Path $clean 'stratum.json') -Raw) -like '*"from": "Name"*') { Pass 'rename recorded in stratum.json (pendingRenames)' } else { Fail 'pendingRenames' }
     Set-Content -Path $cp -Value ($userCode.Replace('{Name} ({Price})', '{Title} ({Price})')) -Encoding UTF8
     $out = Get-DotnetOutput $StratumDll entity update Product --path $clean --props 'Title:string, Price:decimal, Stock:int'
-    if ($out -like '*Nada que cambiar*') { Pass 'no-op update changes nothing' } else { $out | Out-Host; Fail 'no-op update' }
+    if ($out -like '*Nada que cambiar*') { Pass 'no-op update changes nothing' } else { $out | Out-String -Width 400 | Write-Host; Fail 'no-op update' }
     Invoke-Dotnet $StratumDll add entity Tag --path $clean --props 'Label:string'
     Invoke-Dotnet $StratumDll entity remove Tag --path $clean --delete-own-files
     if (Get-ChildItem $clean -Recurse -File -Filter 'Tag*.cs') { Fail 'entity remove left files' }
@@ -477,7 +477,7 @@ public sealed partial class Product
     $out = Get-DotnetOutput $StratumDll entity update Category --path $full --props 'Title:string'
     if ($LASTEXITCODE -eq 0) { Fail 'legacy entity edited without converting' }
     $out = Get-DotnetOutput $StratumDll entity convert Category --path $full --dry-run
-    if ($out -notlike '*(archivo tuyo)*') { $out | Out-Host; Fail 'entity convert --dry-run' }
+    if ($out -notlike '*(archivo tuyo)*') { $out | Out-String -Width 400 | Write-Host; Fail 'entity convert --dry-run' }
     Invoke-Dotnet $StratumDll entity convert Category --path $full
     Invoke-Dotnet $StratumDll entity update Category --path $full --props 'Title:string, Position:int?, Color:string?'
     Pass 'legacy entity: blocked, converted (shows user files), then editable'
@@ -499,7 +499,7 @@ public sealed partial class Product
     $w = Get-Content $wiring -Raw
     [System.IO.File]::WriteAllText($wiring, $w.Replace('builder.AddFeatures();', 'builder.AddFeatures(); // tweak'))
     $out = Get-DotnetOutput $StratumDll feature on auth --path $fs --dry-run
-    if ($out -like '*Has editado a mano*') { Pass 'a hand-edited .g.cs is detected before overwriting it' } else { $out | Out-Host; Fail 'hand-edit detection' }
+    if ($out -like '*Has editado a mano*') { Pass 'a hand-edited .g.cs is detected before overwriting it' } else { $out | Out-String -Width 400 | Write-Host; Fail 'hand-edit detection' }
     Invoke-Dotnet $StratumDll feature on auth --path $fs
     $lp = Join-Path $Work 'legacy-program'
     Copy-Item -Recurse $fs $lp
@@ -551,7 +551,7 @@ await app.RunAsync().ConfigureAwait(false);
     $status = (Get-DotnetOutput $StratumDll cache --path $full | Out-String)
     if ($status.Contains('[x] Product') -and $status.Contains('[ ] Category') -and (Get-Content (Join-Path $full 'src\Orders.Api\StratumWiring.g.cs') -Raw) -notlike '*Categories.Category)*') {
         Pass 'cache off --entity: that entity reads from the database'
-    } else { $status | Out-Host; Fail 'cache off --entity' }
+    } else { $status | Out-String -Width 400 | Write-Host; Fail 'cache off --entity' }
     Invoke-Dotnet $StratumDll cache on --entity Category --path $full
     if ((Get-Content (Join-Path $full 'src\Orders.Api\StratumWiring.g.cs') -Raw) -like '*Categories.Category)*') { Pass 'cache on --entity adds it back' } else { Fail 'cache on --entity' }
 
@@ -591,7 +591,7 @@ await app.RunAsync().ConfigureAwait(false);
         -and (Get-Content (Join-Path $fs 'src\Shop.Api\IntegrationEvents\Catalog\ProductReclassified.g.cs') -Raw) -like '*string Line) : IntegrationEvent*' `
         -and $mapOut -match 'catalog\.product-reclassified .*Shop') {
         Pass 'published operation: ProductReclassified with its own topic, subscribable'
-    } else { $mapOut | Out-Host; Fail 'published operation' }
+    } else { $mapOut | Out-String -Width 400 | Write-Host; Fail 'published operation' }
     $bundleContract = Get-Content (Join-Path $fs 'src\Shop.Api\IntegrationEvents\Catalog\BundleUpdated.g.cs') -Raw
     if ($bundleContract -like '*IReadOnlyList<BundleUpdated.BundleLine> Lines*' -and $bundleContract -like '*public sealed record BundleLine(string Sku, decimal Price, string Line);*' `
         -and (Get-Content (Join-Path $clean 'src\Catalog.Infrastructure\Persistence\Bundles\BundleIntegrationEventsMapper.g.cs') -Raw) -like '*new Integration.BundleUpdated.BundleLine(i.Sku, i.Price, i.Line.ToString())*') {
@@ -601,16 +601,16 @@ await app.RunAsync().ConfigureAwait(false);
         Pass 'subscribe: contract copied and handler created (both architectures)'
     } else { Fail 'subscribe' }
     $out = Get-DotnetOutput $StratumDll events map --path $Work
-    if ($out -match 'shop\.product-created .*-> Catalog' -or $out -match 'shop\.product-created .*Catalog') { Pass 'events map shows who publishes and who listens' } else { $out | Out-Host; Fail 'events map' }
+    if ($out -match 'shop\.product-created .*-> Catalog' -or $out -match 'shop\.product-created .*Catalog') { Pass 'events map shows who publishes and who listens' } else { $out | Out-String -Width 400 | Write-Host; Fail 'events map' }
     # A change that breaks what another service listens to: the plan says so first.
     $breakPlan = Get-DotnetOutput $StratumDll entity update Product --path $fs --props 'Title:string' --dry-run
-    if ($breakPlan -like '*ROMPE EVENTOS QUE ESCUCHAN CATALOG*' -and $breakPlan -like '*ProductCreated deja de llevar Name*') { Pass "a change that breaks a consumer's event is flagged in the plan" } else { $breakPlan | Out-Host; Fail 'breaking change not flagged' }
+    if ($breakPlan -like '*ROMPE EVENTOS QUE ESCUCHAN CATALOG*' -and $breakPlan -like '*ProductCreated deja de llevar Name*') { Pass "a change that breaks a consumer's event is flagged in the plan" } else { $breakPlan | Out-String -Width 400 | Write-Host; Fail 'breaking change not flagged' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $check = Get-DotnetOutput $StratumDll events check --path $Work
-    if ($check -like '*ProductCreated lleva tambi*n Sku: Catalog lo ignora*') { Pass 'events check: a consumer left behind (compatible: data it does not take yet)' } else { $check | Out-Host; Fail 'events check (compatible)' }
+    if ($check -like '*ProductCreated lleva tambi*n Sku: Catalog lo ignora*') { Pass 'events check: a consumer left behind (compatible: data it does not take yet)' } else { $check | Out-String -Width 400 | Write-Host; Fail 'events check (compatible)' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Title:string, Sku:string?' --no-consumers
     $check = Get-DotnetOutput $StratumDll events check --path $Work
-    if ($LASTEXITCODE -eq 1 -and $check -like '*ProductCreated ya no lleva Name, que Catalog usa*') { Pass 'events check: what breaks, exit code 1 (for CI)' } else { $check | Out-Host; Fail 'events check (breaking)' }
+    if ($LASTEXITCODE -eq 1 -and $check -like '*ProductCreated ya no lleva Name, que Catalog usa*') { Pass 'events check: what breaks, exit code 1 (for CI)' } else { $check | Out-String -Width 400 | Write-Host; Fail 'events check (breaking)' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     $sync = Get-DotnetOutput $StratumDll subscribe --sync --path $clean
@@ -657,7 +657,7 @@ await app.RunAsync().ConfigureAwait(false);
     $followed = (Get-DotnetOutput $StratumDll entity update Product --props 'Title:string, Price:string, Stock:int, Size:Dimensions?' --path $clean --dry-run) -join "`n"
     if ($followed -like '*Shop (escucha estos eventos)*' -and $followed -like '*se actualiza tambi?n al aplicar*' -and $followed -like '*Price cambia de tipo*') {
         Pass 'contract changes: the services that listen are updated with it (shown in the plan)'
-    } else { $followed | Out-Host; Fail 'contract changes followed' }
+    } else { $followed | Out-String -Width 400 | Write-Host; Fail 'contract changes followed' }
 
     Step 'Guided migrations (stratum migration review)'
     $mig = Join-Path $Work 'migration'
@@ -717,13 +717,13 @@ namespace Catalog.Infrastructure.Migrations
     $out = Get-DotnetOutput $StratumDll migration review --path $mig --dry-run
     if ($LASTEXITCODE -eq 0 -and $out -like '*RenameColumn*' -and $out -like '*Borra la tabla tags*' -and (Get-Content $mf -Raw) -notlike '*RenameColumn*') {
         Pass 'review --dry-run reports the rename fix and the dropped table without writing'
-    } else { $out | Out-Host; Fail 'migration review --dry-run' }
+    } else { $out | Out-String -Width 400 | Write-Host; Fail 'migration review --dry-run' }
     Invoke-Dotnet $StratumDll migration review --path $mig
     $fixed = Get-Content $mf -Raw
     $upPart = $fixed.Substring(0, $fixed.IndexOf('void Down'))
     if ($fixed -like '*migrationBuilder.RenameColumn*' -and $upPart -notlike '*AddColumn*' -and (Get-Content (Join-Path $mig 'stratum.json') -Raw) -notlike '*pendingRenames*') {
         Pass 'review turns drop + add into RenameColumn and clears pendingRenames'
-    } else { $fixed | Out-Host; Fail 'migration review' }
+    } else { $fixed | Out-String -Width 400 | Write-Host; Fail 'migration review' }
 
     # Undo without a database (stratum migration undo --offline): the files out, the snapshot back to the previous model.
     $md = Split-Path $mf -Parent
@@ -763,7 +763,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $null = Get-DotnetOutput $StratumDll migration undo --offline --path $mig
     if ($undoOk -and ($LASTEXITCODE -eq 0) -and -not (Test-Path $snapshotFile) -and -not (Test-Path (Join-Path $md '20980101000000_Initial.cs'))) {
         Pass 'migration undo --offline: files out, the snapshot back to the previous model (deleted with the first one)'
-    } else { $undo | Out-Host; Fail 'migration undo' }
+    } else { $undo | Out-String -Width 400 | Write-Host; Fail 'migration undo' }
 
     Step 'N-M relations'
     Invoke-Dotnet $StratumDll relation add Supplier Product --many --on-delete cascade --path $full
@@ -852,7 +852,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $map = Get-DotnetOutput $StratumDll events map --path $sys
     if ($hostCode -like '*AddAzureServiceBus("servicebus")*' -and $hostCode -like '*AddServiceBusSubscription("notifications-orders-order-created", "notifications")*' -and (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw) -like '*Aspire.Hosting.Azure.ServiceBus*' -and (Get-Content (Join-Path $notifications 'src\Notifications.Api\StratumWiring.g.cs') -Raw) -like '*UseAzureServiceBus*' -and $map -like '*no le llegar*') {
         Pass 'Azure Service Bus: emulator, topics and subscriptions in the AppHost; broker mismatch reported'
-    } else { $map | Out-Host; Fail 'Azure Service Bus' }
+    } else { $map | Out-String -Width 400 | Write-Host; Fail 'Azure Service Bus' }
     Invoke-Dotnet $StratumDll add entity Notice --path $notifications --props 'Text:string'
     Invoke-Dotnet $StratumDll replica add (Join-Path $sys 'orders') Order --fields 'Number' --path $notifications
     Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
@@ -884,7 +884,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and (Get-Content (Join-Path $rl 'ProductReplica.g.cs') -Raw).Contains('public string Title') `
         -and $printAfter -ne $printBefore -and (Get-Content (Join-Path $fwStore 'src\Store.Api\Replicas\ReplicaLoading.g.cs') -Raw).Contains('__StratumReplicas')) {
         Pass 'a renamed field reaches the services that copy it (contract, replica, pending rename; the replica reloads)'
-    } else { $follow | Out-Host; Fail 'consumers follow the publisher' }
+    } else { $follow | Out-String -Width 400 | Write-Host; Fail 'consumers follow the publisher' }
 
     # GitHub (0.56): the publish plan (one repository for the system, or one per service), without gh and without writing.
     $ghPlan = (Get-DotnetOutput $StratumDll github publish --owner acme --path $fw) -join "`n"
@@ -892,7 +892,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($ghPlan.Contains('acme/follow') -and $ghPlan.Contains('(inventory, store)') -and $ghPlan.Contains('.github/workflows/inventory.yml') `
         -and $ghPlanSvc.Contains('acme/follow-store') -and -not (Test-Path (Join-Path $fw '.git'))) {
         Pass 'github publish: the plan (one repository for the system, or one per service) without writing anything'
-    } else { $ghPlan | Out-Host; Fail 'github publish plan' }
+    } else { $ghPlan | Out-String -Width 400 | Write-Host; Fail 'github publish plan' }
     # GitHub (0.65): a folder that already points to a GitHub repository is only connected (nothing created, committed or pushed).
     $ghx = Join-Path $Work 'gh-existing'
     if (Test-Path $ghx) { Remove-Item $ghx -Recurse -Force }
@@ -911,7 +911,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($ghxStatus.Contains('stratum github connect') -and $ghxConnect.Contains('acme/existing') -and $ghxFile.Contains('"repository": "acme/existing"') `
         -and $ghxFile.Contains('"workflows": false') -and $ghxCount -eq '1' -and -not (Test-Path (Join-Path $ghx '.github'))) {
         Pass 'github: a folder that is already a repository on GitHub is used as it is (nothing created, committed or pushed)'
-    } else { $ghxStatus | Out-Host; $ghxConnect | Out-Host; Fail 'github connect' }
+    } else { $ghxStatus | Out-String -Width 400 | Write-Host; $ghxConnect | Out-String -Width 400 | Write-Host; Fail 'github connect' }
     Remove-Item $ghx -Recurse -Force -ErrorAction SilentlyContinue
     # Worker (stratum new --worker): no public API; it reacts to events, keeps replicas and runs scheduled jobs.
     $mailer = Join-Path $sys 'mailer'
@@ -1252,12 +1252,12 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $mcpText = $mcpOut -join "`n"
     if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
-    } else { $mcpText | Out-Host; Fail 'MCP server' }
+    } else { $mcpText | Out-String -Width 400 | Write-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
     Invoke-Dotnet $StratumDll new Legacy -o $legacy --package-source $Pkgs
     Invoke-Dotnet $StratumDll aspire --path $sys --name Shop
     $out = Get-DotnetOutput $StratumDll service remove $legacy --path $sys
-    if ($out -notlike '*No se ha tocado nada*' -or -not (Test-Path $legacy)) { $out | Out-Host; Fail 'service remove (dry run)' }
+    if ($out -notlike '*No se ha tocado nada*' -or -not (Test-Path $legacy)) { $out | Out-String -Width 400 | Write-Host; Fail 'service remove (dry run)' }
     Invoke-Dotnet $StratumDll service remove $legacy --path $sys --yes
     $appHostFiles = (Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw) + (Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw) + (Get-Content (Join-Path $sys 'Shop.slnx') -Raw)
     if (-not (Test-Path $legacy) -and $appHostFiles -notlike '*Legacy*') { Pass 'service remove: dry run first, then folder and AppHost references gone' } else { Fail 'service remove' }
@@ -1265,7 +1265,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $dropDb = Get-DotnetOutput $StratumDll service remove (Join-Path $sys 'orders') --path $sys --drop-database
     if ($keepDb -like '*orders-db (postgres) se conserva*' -and $dropDb -like '*base de datos orders-db*' -and (Test-Path (Join-Path $sys 'orders'))) {
         Pass 'service remove --drop-database: its database goes from the server''s container (Docker or Podman), the rest stays'
-    } else { $dropDb | Out-Host; Fail 'service remove --drop-database' }
+    } else { $dropDb | Out-String -Width 400 | Write-Host; Fail 'service remove --drop-database' }
     $hostCode = Get-Content (Join-Path $sys 'Shop.AppHost\StratumServices.g.cs') -Raw
     $hostProj = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw
     if ($hostCode -like '*Notifications_Api*' -and $hostProj -like '*Notifications.Api.csproj*') { Pass 'a new service is added to the AppHost' } else { Fail 'new service not added' }
@@ -1328,7 +1328,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $mrgOut.Contains('sistema regenerado con 4 servicio')) {
         Invoke-Git $mrg commit -qm 'merge luis' | Out-Null
         Pass "merge: $mrgConflicts files in conflict (models, generated code, AppHost, .slnx) resolved, the same as both changes one after the other"
-    } else { $mrgOut | Out-Host; $treeDiff | Select-Object -First 10 | Out-Host; Fail 'stratum merge' }
+    } else { $mrgOut | Out-String -Width 400 | Write-Host; $treeDiff | Select-Object -First 10 | Out-String -Width 400 | Write-Host; Fail 'stratum merge' }
     Invoke-Git $mrg worktree remove --force $truth | Out-Null
     # The same thing changed differently: it stops and says what to decide; --prefer decides.
     $orders = Join-Path $mrg 'orders'
@@ -1345,7 +1345,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and (Get-Content (Join-Path $orders 'src\Orders.Domain\Products\Product.g.cs') -Raw) -like '*public long Price*') {
         Invoke-Git $mrg commit -qm p2 | Out-Null
         Pass 'merge: the same property changed differently in both branches stops with what to decide; --prefer theirs decides'
-    } else { $mrgOut | Out-Host; $preferOut | Out-Host; Fail 'stratum merge with a model conflict' }
+    } else { $mrgOut | Out-String -Width 400 | Write-Host; $preferOut | Out-String -Width 400 | Write-Host; Fail 'stratum merge with a model conflict' }
     Invoke-Git $mrg checkout -q ana | Out-Null
 
     Step 'stratum verify (the generated code is what the models generate)'
@@ -1364,7 +1364,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and (Get-Content (Join-Path $vf 'orders\.gitattributes') -Raw) -like '*.g.cs *linguist-generated=true*' `
         -and $ci.Contains('"$RUNNER_TEMP/stratum/stratum" verify') -and $ci.Contains('jq -r .stratumVersion stratum.json')) {
         Pass 'verify: a system just generated matches its models (services, AppHost, gateway, backoffice); .gitattributes folds the generated; the CI runs verify'
-    } else { $vfOut | Out-Host; Fail 'stratum verify on a clean system' }
+    } else { $vfOut | Out-String -Width 400 | Write-Host; Fail 'stratum verify on a clean system' }
     $orderG = Join-Path $vf 'orders\src\Orders.Domain\Orders\Order.g.cs'
     $text = [IO.File]::ReadAllText($orderG)
     $at = $text.IndexOf('public ')
@@ -1385,13 +1385,43 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and -not (Test-Path (Join-Path $vf 'orders\src\Orders.Domain\Orders\Old.g.cs')) -and (Get-Content $orderG -Raw) -notlike '*a mano*' `
         -and (Get-Content (Join-Path $vf 'catalog\src\Catalog.Api\Features\Items\Item.g.cs') -Raw) -like '*Code*') {
         Pass 'verify: a .g.cs edited by hand, a model changed without regenerating, what is left over and the system out of date (code 1); --fix regenerates'
-    } else { $vfOut | Out-Host; $vfFix | Out-Host; Fail 'stratum verify finds and fixes' }
+    } else { $vfOut | Out-String -Width 400 | Write-Host; $vfFix | Out-String -Width 400 | Write-Host; Fail 'stratum verify finds and fixes' }
     $model = Get-Content $catalogJson -Raw
     [IO.File]::WriteAllText($catalogJson, ($model -replace '"stratumVersion": "[^"]*"', '"stratumVersion": "0.1.0"'))
     $vfOut = Get-DotnetOutput $StratumDll verify --path (Join-Path $vf 'catalog')
     if ($LASTEXITCODE -eq 1 -and $vfOut -like '*generado con Stratum 0.1.0*') {
         Pass 'verify: a service of another Stratum version asks to verify it with that version (as the CI does)'
-    } else { $vfOut | Out-Host; Fail 'stratum verify with another version' }
+    } else { $vfOut | Out-String -Width 400 | Write-Host; Fail 'stratum verify with another version' }
+
+    Step 'Optimistic concurrency (row version, ETag, If-Match -> 412)'
+    $cc = Join-Path $Work 'concurrency'
+    Invoke-Dotnet $StratumDll new Shop -o (Join-Path $cc 'shop') --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Item --path (Join-Path $cc 'shop') --props 'Name:string' --db sqlserver
+    Invoke-Dotnet $StratumDll new Sales -o (Join-Path $cc 'sales') --architecture clean-ddd --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Sale --path (Join-Path $cc 'sales') --props 'Number:string'
+    $reserved = Get-DotnetOutput $StratumDll add entity Doc --path (Join-Path $cc 'shop') --props 'RowVersion:int'
+    $shopItems = Join-Path $cc 'shop\src\Shop.Api\Features\Items'
+    $sales = Join-Path $cc 'sales\src'
+    function Read-Text([string]$path) { Get-Content $path -Raw }
+    $null = Get-DotnetOutput $StratumDll verify --path (Join-Path $cc 'shop'); $shopOk = $LASTEXITCODE -eq 0
+    $null = Get-DotnetOutput $StratumDll verify --path (Join-Path $cc 'sales'); $salesOk = $LASTEXITCODE -eq 0
+    if ((Read-Text (Join-Path $shopItems 'Item.g.cs')) -like '*public byte`[`] RowVersion*' `
+        -and (Read-Text (Join-Path $shopItems 'ItemConfiguration.g.cs')) -like '*RowVersion).IsRowVersion()*' `
+        -and (Read-Text (Join-Path $sales 'Sales.Domain\Sales\Sale.g.cs')) -like '*public uint RowVersion { get; private set; }*' `
+        -and (Read-Text (Join-Path $sales 'Sales.Infrastructure\Persistence\Sales\SaleConfiguration.g.cs')) -like '*RowVersion).IsRowVersion()*' `
+        -and (Read-Text (Join-Path $shopItems 'ItemEndpoints.g.cs')) -like '*AddEndpointFilter(Concurrency.Filter)*' `
+        -and (Read-Text (Join-Path $shopItems 'ItemEndpoints.g.cs')) -like '*ToDelete(db, id).ExecuteDeleteAsync*' `
+        -and (Read-Text (Join-Path $sales 'Sales.Api\Features\Sales\SaleEndpoints.g.cs')) -like '*AddEndpointFilter(Concurrency.Filter)*' `
+        -and (Read-Text (Join-Path $shopItems 'ItemContracts.g.cs')) -like '*: IRowVersioned*' `
+        -and (Read-Text (Join-Path $sales 'Sales.Application\Sales\SaleQueries.g.cs')) -like '*RowVersion = entity.RowVersion.ToString*' `
+        -and (Read-Text (Join-Path $cc 'shop\src\Shop.Api\Data\RowVersions.g.cs')) -like '*Convert.FromHexString*' `
+        -and (Read-Text (Join-Path $sales 'Sales.Infrastructure\Persistence\RowVersions.g.cs')) -like '*uint.TryParse*' `
+        -and (Read-Text (Join-Path $cc 'shop\tests\Shop.Api.Tests\ApiFactory.g.cs')) -like '*ReplaceService<IModelCustomizer, SqliteModelCustomizer>*' `
+        -and $reserved -like '*RowVersion*' -and -not (Test-Path (Join-Path $cc 'shop\src\Shop.Api\Features\Docs')) `
+        -and (Read-Text (Join-Path $bo 'src\stratum\http.g.ts')) -like '*"If-Match"*' -and (Read-Text (Join-Path $bo 'src\stratum\ui.g.tsx')) -like '*status === 412*' `
+        -and $shopOk -and $salesOk) {
+        Pass 'concurrency: row version (xmin / rowversion) in both architectures, ETag and If-Match in the endpoints (412), RowVersion reserved; the backoffice sends it'
+    } else { $reserved | Out-String -Width 400 | Write-Host; Fail 'optimistic concurrency' }
 
     Step 'stratum studio'
     $studioPort = 5988
@@ -1744,7 +1774,7 @@ components:
     $out = Get-DotnetOutput $StratumDll import openapi (Join-Path $Work 'library.yaml') -a clean-ddd -o (Join-Path $Work 'imported') --package-source $Pkgs
     if ($out -like '*Author (/api/v1/authors): FullName:string, Born:date?*' -and $out -like '*Book (/api/v1/books): Title:string, AuthorId:Author, Pages:int?*' -and $out -like '*Lend(Member:string)*BookLent*' -and $out -like '*Pages:int?, Tags:string`[`]*' -and $out -like '*GET /stats*' -and (Test-Path (Join-Path $Work 'imported\src\LibraryAPI.Domain\Books\Book.Lend.cs'))) {
         Pass 'import openapi: entities, references, operations and a report of the rest'
-    } else { $out | Out-Host; Fail 'import openapi' }
+    } else { $out | Out-String -Width 400 | Write-Host; Fail 'import openapi' }
 
     Step 'stratum upgrade: services from before 0.22 (Msg.*, msg.json)'
     $old = Join-Path $Work 'oldnames'
@@ -1771,7 +1801,7 @@ components:
         -and (Get-Content (Join-Path $old 'src\Shipping.Api\Program.cs') -Raw) -like '*AddStratumWiring()*' -and -not $leftovers `
         -and (Get-Content (Join-Path $old 'Directory.Packages.props') -Raw) -like '*Include="StratumKit.ServiceDefaults"*') {
         Pass 'upgrade migrates Msg.* / msg.json / MsgWiring to Stratum (user code included)'
-    } else { $leftovers | Out-Host; Fail 'legacy names migration' }
+    } else { $leftovers | Out-String -Width 400 | Write-Host; Fail 'legacy names migration' }
 
     Step 'Full services'
     foreach ($s in 'full', 'auth', 'regen', 'clean', 'features', 'imported', 'oldnames', 'team\services\orders', 'system\mailer') {
@@ -1823,7 +1853,7 @@ components:
             -and -not ($migrations | Where-Object { $_ -like '*StratumMerge*' })) {
             Invoke-Ef migrations has-pending-model-changes
             Pass "merge: migrations on both branches ($efSnapshot snapshot in conflict): the snapshot follows the merged model, both migrations stay, nothing pending"
-        } else { $efOut | Out-Host; Fail 'stratum merge with migrations' }
+        } else { $efOut | Out-String -Width 400 | Write-Host; Fail 'stratum merge with migrations' }
     } else {
         Write-Host '  - merge with migrations skipped (dotnet-ef could not be installed)' -ForegroundColor Yellow
     }

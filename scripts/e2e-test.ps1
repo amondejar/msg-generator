@@ -29,7 +29,7 @@ function Pass([string]$msg) { Write-Host "  [OK]   $msg" -ForegroundColor Green 
 function Fail([string]$msg) {
     Write-Host "  [FAIL] $msg" -ForegroundColor Red
     foreach ($log in $AppLog, "$AppLog.err") {
-        if (Test-Path $log) { Write-Host "  --- $(Split-Path $log -Leaf) (last lines) ---"; Get-Content $log -Tail 40 | Out-Host }
+        if (Test-Path $log) { Write-Host "  --- $(Split-Path $log -Leaf) (last lines) ---"; Get-Content $log -Tail 40 | Out-String -Width 400 | Write-Host }
     }
     throw "End-to-end test failed: $msg"
 }
@@ -45,8 +45,8 @@ function Invoke-Dotnet {
         $ErrorActionPreference = $eap
     }
     if ($code -ne 0) {
-        $out | Where-Object { $_ -match ' error ' } | Select-Object -Unique -First 20 | Out-Host
-        if (-not ($out | Where-Object { $_ -match ' error ' })) { $out | Select-Object -Last 30 | Out-Host }
+        $out | Where-Object { $_ -match ' error ' } | Select-Object -Unique -First 20 | Out-String -Width 400 | Write-Host
+        if (-not ($out | Where-Object { $_ -match ' error ' })) { $out | Select-Object -Last 30 | Out-String -Width 400 | Write-Host }
         Fail "dotnet $($args -join ' ') (exit $code)"
     }
 }
@@ -64,9 +64,10 @@ function Get-DotnetOutput {
 }
 
 # An HTTP call that never throws for a status code: Status (0 when nothing answers), Body (text), Json, Location.
-function Call([string]$Method, [string]$Url, [string]$Json = $null) {
+function Call([string]$Method, [string]$Url, [string]$Json = $null, [hashtable]$Headers = @{}) {
     $request = New-Object System.Net.Http.HttpRequestMessage((New-Object System.Net.Http.HttpMethod($Method)), $Url)
     if ($Json) { $request.Content = New-Object System.Net.Http.StringContent($Json, [Text.Encoding]::UTF8, 'application/json') }
+    foreach ($name in $Headers.Keys) { $null = $request.Headers.TryAddWithoutValidation($name, [string]$Headers[$name]) }
     try {
         $response = $Http.SendAsync($request).GetAwaiter().GetResult()
     } catch {
@@ -78,7 +79,8 @@ function Call([string]$Method, [string]$Url, [string]$Json = $null) {
         try { $parsed = $body | ConvertFrom-Json } catch { $parsed = $null }
     }
     $location = if ($response.Headers.Location) { $response.Headers.Location.ToString() } else { $null }
-    return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $body; Json = $parsed; Location = $location }
+    $etag = if ($response.Headers.ETag) { $response.Headers.ETag.Tag.Trim('"') } else { $null }
+    return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $body; Json = $parsed; Location = $location; ETag = $etag }
 }
 
 # The AppHost's databases and broker are persistent containers with data volumes (they outlive the run): the ones of
@@ -107,8 +109,8 @@ function Show-Containers([string]$runtime) {
     $eap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $runtime ps -a --no-trunc --format '{{.Names}} | {{.Image}} | {{.Status}} | {{.Labels}} | {{.Mounts}}' 2>&1 | ForEach-Object { "  $_" } | Out-Host
-        & $runtime system df 2>&1 | ForEach-Object { "  $_" } | Out-Host
+        & $runtime ps -a --no-trunc --format '{{.Names}} | {{.Image}} | {{.Status}} | {{.Labels}} | {{.Mounts}}' 2>&1 | ForEach-Object { "  $_" } | Out-String -Width 400 | Write-Host
+        & $runtime system df 2>&1 | ForEach-Object { "  $_" } | Out-String -Width 400 | Write-Host
     } finally { $ErrorActionPreference = $eap }
 }
 
@@ -193,6 +195,21 @@ try {
             foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         }
     }
+    # The ports of the test's projects (launchSettings) have to be free: a service of yours with the same name (Catalog,
+    # Orders...) gets the same development port, and if your system is running the test would talk to it instead.
+    $busy = @()
+    foreach ($settings in Get-ChildItem $sys -Recurse -Filter 'launchSettings.json' | Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' }) {
+        $profile = (Get-Content $settings.FullName -Raw | ConvertFrom-Json).profiles.http
+        if (-not $profile -or -not $profile.applicationUrl) { continue }
+        foreach ($url in ($profile.applicationUrl -split ';')) {
+            $port = ([Uri]$url).Port
+            $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $port)
+            try { $listener.Start(); $listener.Stop() } catch { $busy += "$port ($(Split-Path (Split-Path (Split-Path $settings.FullName)) -Leaf))" }
+        }
+    }
+    if ($busy.Count -gt 0) {
+        Fail "these ports are in use by another program, probably your own system running (Aspire, the Studio): $($busy -join ', '). Stop it and run the test again"
+    }
     Remove-E2eContainers $runtime   # leftovers of an earlier run (its data would be here)
     $AppHost = Start-AppHost
 
@@ -247,6 +264,22 @@ try {
     if ($order.Status -eq 201 -and $list.Status -eq 200 -and @($list.Json.items | Where-Object { $_.id -eq $order.Json.id }).Count -eq 1) { Pass 'the clean-ddd service through the same gateway' } else {
         Fail "orders: $($order.Status) $(Short $order.Body) / $($list.Status) $(Short $list.Body)"
     }
+
+    # Optimistic concurrency (0.73): GET gives the row version (ETag and rowVersion); a change with it saves and returns the
+    # new one; a change or a delete with an old one is refused (412) and overwrites nothing.
+    $v1 = Call GET "$gateway/api/v1/products/$product"
+    $saved = Call PUT "$gateway/api/v1/products/$product" '{"name":"Lamp XXL","price":22}' @{ 'If-Match' = '"' + $v1.Json.rowVersion + '"' }
+    $stale = Call PUT "$gateway/api/v1/products/$product" '{"name":"Lost","price":1}' @{ 'If-Match' = '"' + $v1.Json.rowVersion + '"' }
+    $staleDelete = Call DELETE "$gateway/api/v1/products/$product" $null @{ 'If-Match' = '"' + $v1.Json.rowVersion + '"' }
+    $now = Call GET "$gateway/api/v1/products/$product"
+    $orderRead = Call GET "$gateway/api/v1/orders/$($order.Json.id)"
+    $orderDelete = Call DELETE "$gateway/api/v1/orders/$($order.Json.id)" $null @{ 'If-Match' = '"' + $orderRead.Json.rowVersion + '9"' }
+    $orderAgain = Call GET "$gateway/api/v1/orders/$($order.Json.id)"
+    if ($v1.Status -eq 200 -and $v1.ETag -and $v1.ETag -eq $v1.Json.rowVersion -and $saved.Status -eq 204 -and $saved.ETag -and $saved.ETag -ne $v1.ETag `
+        -and $stale.Status -eq 412 -and $staleDelete.Status -eq 412 -and $now.Json.name -eq 'Lamp XXL' -and $now.Json.rowVersion -eq $saved.ETag `
+        -and $orderRead.Json.rowVersion -and $orderDelete.Status -eq 412 -and $orderAgain.Status -eq 200) {
+        Pass 'concurrency: ETag/rowVersion; If-Match saves while it matches, an old one is refused (412) in both architectures'
+    } else { Fail "concurrency: $($v1.Status)/$($v1.ETag) $($saved.Status)/$($saved.ETag) $($stale.Status) $($staleDelete.Status) $($orderDelete.Status) $(Short $stale.Body)" }
 
     # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
     $processed = $false
@@ -351,7 +384,7 @@ try {
     Start-Sleep -Seconds 10
     $extracted = Get-DotnetOutput $Stratum monolith extract Orders --move-data --yes --path $sys
     if ($LASTEXITCODE -ne 0 -or -not $extracted.Contains('Orders: esquema orders movido de e2e-db a orders-db')) {
-        $extracted | Out-Host
+        $extracted | Out-String -Width 400 | Write-Host
         Show-Containers $runtime
         Fail 'stratum monolith extract Orders --move-data'
     }
@@ -384,7 +417,7 @@ try {
     Stop-Process -Id $AppHost.Id -Force -ErrorAction SilentlyContinue
     Start-Sleep -Seconds 10
     $moved = Get-DotnetOutput $Stratum monolith off --move-data --yes --path $sys
-    if ($LASTEXITCODE -ne 0 -or -not $moved.Contains('Catalog: esquema catalog movido de e2e-db a catalog-db') -or $moved.Contains('Orders: esquema')) { $moved | Out-Host; Fail 'stratum monolith off --move-data' }
+    if ($LASTEXITCODE -ne 0 -or -not $moved.Contains('Catalog: esquema catalog movido de e2e-db a catalog-db') -or $moved.Contains('Orders: esquema')) { $moved | Out-String -Width 400 | Write-Host; Fail 'stratum monolith off --move-data' }
     Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
     $AppHost = Start-AppHost
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
