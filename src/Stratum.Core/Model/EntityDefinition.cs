@@ -142,6 +142,15 @@ public sealed record EntityDefinition
     /// </summary>
     public LifecycleDefinition? Lifecycle { get; init; }
 
+    /// <summary>
+    /// History of its changes (stratum entity audit): who created, changed or deleted each row, when, and each field
+    /// before and after, in the service's audit_entries table; GET .../{id}/history and the backoffice show it.
+    /// </summary>
+    public bool? Audit { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsAudited => Audit == true;
+
     /// <summary>How the system's backoffice shows it ("stratum backoffice entity"): null = everything by default.</summary>
     public BackofficeSettings? Backoffice { get; init; }
 

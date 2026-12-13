@@ -951,6 +951,25 @@ Si dos personas abren el mismo registro y guardan, la segunda ya no pisa a la pr
   Server añade la columna. Si tu DbContext tiene su propio `OnConfiguring`, muévelo a otro nombre: el generado añade el
   interceptor de versiones.
 
+### Historial de cambios (`stratum entity audit`) (0.76)
+
+```bash
+stratum entity audit Order          # --off lo desactiva (lo guardado se queda)
+```
+
+Cada alta, cambio y baja de la entidad deja una línea en la tabla `audit_entries` del servicio, en la misma transacción
+que el cambio:
+- **quién**: el usuario autenticado (`preferred_username`, el nombre o `sub`); vacío en un job o un manejador de eventos;
+- **cuándo** y la **traza** de la petición (para encontrarla en las trazas);
+- **qué**: `Created` con sus campos, `Updated` con cada campo que cambia antes y después (también los de sus value
+  objects), y `Deleted`.
+
+`GET /api/v1/orders/{id}/history` lo devuelve, lo más reciente primero (hasta 200), y el backoffice lo muestra en la
+pestaña **Historial** del detalle. Las fechas y la versión de fila no cuentan como cambio. Las listas de elementos se
+guardan como campos del agregado cuando son columnas (JSON); los elementos que van en su propia tabla no se auditan.
+La primera entidad auditada añade la tabla: crea una migración. En el Studio: **Entidades → Historial de cambios**; en
+MCP: `set_audit`.
+
 ### Operaciones del agregado (clean-ddd)
 
 ```bash
@@ -1871,7 +1890,7 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
 63. ✅ Value objects: `stratum valueobject` (records iguales por valor y válidos desde su constructor, con un archivo tuyo para su comportamiento), guardados como *complex types* de EF Core 10 (columnas de la entidad, opcionales, listas en JSON) y los de un solo campo como una columna con conversión; en el Studio y en MCP.
 64. ✅ Backoffice, fase A: `stratum backoffice`, React + TypeScript + Vite generado de los servicios y servido por el gateway (listados, detalle con lo relacionado, formularios con las reglas de la API, operaciones), cliente tipado de la API, ajustes por entidad y `src/custom` para lo tuyo.
-65. ⏳ Backoffice, fase B: permisos por rol del realm y tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: historial de cambios, exportar a CSV y acciones en lote.
+65. ⏳ Backoffice, fase B: permisos por rol del realm y tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: exportar a CSV y acciones en lote (el historial de cambios ya está, 0.76).
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
@@ -1879,4 +1898,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 70. ✅ Concurrencia optimista (0.73): versión de fila por entidad (xmin / rowversion), ETag e If-Match en la API (412), y el backoffice la envía y ofrece recargar.
 71. ✅ Ciclo de vida del agregado (0.74): estados y transiciones por operación (`stratum entity lifecycle`), con su comprobación en el dominio (422), el diagrama en el Studio y la especificación, y en el backoffice solo las operaciones posibles en el estado actual. Después: el backoffice en la prueba e2e con navegador; sagas; auditoría.
 72. ✅ Equipos, fase 3 (0.75): responsables de cada servicio y del sistema en `.github/CODEOWNERS` (`stratum owners`, Studio, MCP) y el plan del cambio de cada pull request (`stratum diff`: qué cambia en los modelos, qué rompe la API o los eventos, la base de datos sin migración y quién revisa), comentado por el CI.
+73. ✅ Historial de cambios (0.76): `stratum entity audit` guarda quién, cuándo y cada campo antes y después de cada cambio (tabla audit_entries, en la misma transacción), `GET .../{id}/history` y la pestaña Historial del backoffice; Studio y MCP.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

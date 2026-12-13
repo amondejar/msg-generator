@@ -242,6 +242,15 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["off"] = Bool("Quitar el ciclo de vida."),
                 ["apply"] = Apply(),
             }, ["service", "entity"], ReadOnly: false),
+        new("set_audit", "Historial de cambios de una entidad",
+            "Activa (o desactiva con off) el historial de una entidad: cada alta, cambio y baja guarda quién (el usuario autenticado), cuándo, la traza y cada campo antes y después, en la tabla audit_entries del servicio y en la misma transacción. Lo devuelve GET /api/v1/<entidades>/{id}/history y el backoffice lo muestra en el detalle. La primera vez hace falta una migración. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["entity"] = Text("Entidad."),
+                ["off"] = Bool("Dejar de guardar su historial (lo guardado se queda)."),
+                ["apply"] = Apply(),
+            }, ["service", "entity"], ReadOnly: false),
         new("publish_operation", "Publicar una operación para otros servicios",
             "Publica (o deja de publicar) una operación del agregado como evento de integración propio (OrderShipped), que otros servicios pueden escuchar con subscribe. " + PlanNote,
             new JsonObject
@@ -535,6 +544,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "remove_value_object" => Cli(apply, ["valueobject", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "remove_type" => Cli(apply, ["type", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "set_lifecycle" => SetLifecycle(args, apply),
+            "set_audit" => Cli(apply, ["entity", "audit", Str(args, "entity"), "--path", Folder(args, "service"), .. Flag(args, "off", "--off")]),
             "add_operation" => Cli(apply, ["entity", "operation", "add", Str(args, "entity"), Str(args, "name"), "--path", Folder(args, "service"),
                 .. Optional(args, "parameters", "--params"), .. Optional(args, "event", "--event"), .. Flag(args, "publish", "--publish")]),
             "publish_operation" => Cli(apply, ["entity", "operation", "publish", Str(args, "entity"), Str(args, "name"), "--path", Folder(args, "service"),

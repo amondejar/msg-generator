@@ -230,6 +230,7 @@ public static class ServiceGenerator
             "hasLists" => entity.Properties.Any(p => p.IsList),
             "searchable" => ListingCodeGen.Searchable(entity).Count > 0,
             "cached" => EntityCodeGen.IsCached(definition, entity),
+            "audited" => entity.IsAudited && definition.Persistence is not null,
             _ => isEnabled(feature),
         };
 
@@ -351,6 +352,7 @@ public static class ServiceGenerator
             ["StratumVersion"] = StratumInfo.Version,
             ["JobRegistrations"] = Jobs.Registrations(definition),
             ["Schema"] = definition.Persistence?.Schema ?? string.Empty,
+            ["AuditedEntities"] = string.Join(", ", definition.Entities.Where(e => e.IsAudited).Select(e => $"\"{e.Name}\"")),
         };
 
         foreach (var (key, value) in EntityCodeGen.ServiceTokens(definition))
@@ -393,10 +395,11 @@ public static class ServiceGenerator
             "jobs" => definition.Jobs is { Count: > 0 },
             "schema" => definition.Persistence?.Schema is not null,
             "entityCache" => definition.Features.Cache && provider is not null,
+            "audit" => provider is not null && definition.Entities.Any(e => e.IsAudited),
             _ when !FeatureSet.Names.Contains(feature, StringComparer.OrdinalIgnoreCase) => throw new StratumException(
                 $"condición desconocida '{feature}'. Válidas: {string.Join(", ", FeatureSet.Names)}, " +
-                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, worker, api, jobs, schema, entityCache " +
-                "(y hasRequiredString, publishEvents, hasReferences, hasRequiredReferences, referenced, relations, unlinks, deleteChecks, hasLinks, hasOperations, hasLists, searchable, cached, integrationEvents, publishCreated/Updated/Deleted en plantillas de entidad)."),
+                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, worker, api, jobs, schema, entityCache, audit " +
+                "(y hasRequiredString, publishEvents, hasReferences, hasRequiredReferences, referenced, relations, unlinks, deleteChecks, hasLinks, hasOperations, hasLists, searchable, cached, audited, integrationEvents, publishCreated/Updated/Deleted en plantillas de entidad)."),
             _ => definition.Features.IsEnabled(feature),
         };
     }

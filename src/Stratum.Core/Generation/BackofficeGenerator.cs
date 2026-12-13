@@ -192,7 +192,12 @@ public static partial class BackofficeGenerator
             })]),
         };
 
-        // Only with a lifecycle, so the model of the rest stays as it was.
+        // Only when audited / with a lifecycle, so the model of the rest stays as it was.
+        if (entity.IsAudited && service.Definition.Persistence is not null)
+        {
+            model["audit"] = true;
+        }
+
         if (entity.Lifecycle is { } lifecycle)
         {
             model["lifecycle"] = new JsonObject

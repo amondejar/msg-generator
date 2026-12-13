@@ -4,6 +4,9 @@
 // </auto-generated>
 #nullable enable
 using Microsoft.AspNetCore.Builder;
+// @stratum:if audit
+using Microsoft.Extensions.DependencyInjection;
+// @stratum:end
 // @stratum:if persistence
 using {{Service}}.Infrastructure.Persistence;
 // @stratum:end
@@ -17,6 +20,9 @@ public static partial class InfrastructureExtensions
         ArgumentNullException.ThrowIfNull(builder);
         // @stratum:if persistence
         builder.AddPersistence();
+        // @stratum:end
+        // @stratum:if audit
+        builder.Services.AddScoped<global::{{Service}}.Application.Auditing.IAuditTrail, AuditTrail>();   // GET .../{id}/history
         // @stratum:end
         AddCustomInfrastructure(builder);
         return builder;

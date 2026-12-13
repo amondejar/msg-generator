@@ -64,6 +64,9 @@ internal static class StratumWiring
         // @stratum:end
 
         builder.Services.AddValidation();   // DataAnnotations on request DTOs → 400 ProblemDetails
+        // @stratum:if audit
+        builder.Services.AddHttpContextAccessor();   // who makes each change, for the history of the audited entities
+        // @stratum:end
         // @stratum:if messaging
 
         // Integration events (before AddFeatures: the outbox interceptor must run before the domain events one).

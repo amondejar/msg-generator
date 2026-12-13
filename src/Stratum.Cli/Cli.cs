@@ -45,6 +45,9 @@ internal static partial class Cli
           stratum entity lifecycle <Entidad> [--state <Propiedad> --transition "Op: Origen, Origen -> Destino" ...] [--off]
                                                  Ciclo de vida del agregado (clean-ddd): estado enumerado y qué operación
                                                  lo lleva de qué estados a cuál (sin opciones: lo muestra)
+          stratum entity audit <Entidad> [--off] [--path] [--dry-run]
+                                                 Historial de cambios: quién, cuándo y cada campo antes y después
+                                                 (tabla audit_entries, GET .../{{id}}/history y el backoffice)
           stratum entity convert <Entidad> [--path] [--dry-run]
                                                  Pasa una entidad anterior a 0.10 al formato editable
           stratum feature list|on|off <feature>... [--path <carpeta>] [--dry-run]
@@ -2799,6 +2802,11 @@ internal static partial class Cli
             return EntityLifecycle(args[1..], output);
         }
 
+        if (args[0] == "audit")
+        {
+            return EntityAudit(args[1..], output);
+        }
+
         var action = args[0];
         string? name = null, props = null;
         var path = ".";
@@ -3117,6 +3125,54 @@ internal static partial class Cli
     }
 
     /// <summary>"stratum entity lifecycle": the state and transitions of an aggregate (clean-ddd); without options, shows them.</summary>
+    /// <summary>"stratum entity audit": the history of an entity's changes, on or off.</summary>
+    private static int EntityAudit(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum entity audit <Entidad> [--off] [--path] [--dry-run]";
+        string? name = null;
+        var path = ".";
+        var dryRun = false;
+        var off = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--off": off = true; break;
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--dry-run": dryRun = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default:
+                    if (!args[i].StartsWith('-') && name is null)
+                    {
+                        name = args[i];
+                        break;
+                    }
+
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        if (name is null)
+        {
+            throw new StratumException(usage);
+        }
+
+        var current = ServicePlanner.Load(path);
+        var entity = ServicePlanner.FindEntity(current, name);
+        var updated = ServicePlanner.SetAudit(current, entity.Name, audit: !off);
+        var plan = ServicePlanner.Plan(path, current, updated, new GenerationOptions { Team = TeamTemplates.Find(path) });
+        PrintPlan(output, plan, dryRun);
+        if (!dryRun && plan.Changes.Count > 0)
+        {
+            plan.Apply();
+        }
+
+        output.WriteLine(off
+            ? $"{entity.Name} ya no guarda historial (la tabla audit_entries y lo guardado se quedan)."
+            : $"{entity.Name} guarda su historial: GET /api/v1/{ServiceName.ToKebab(entity.Plural)}/{{id}}/history.");
+        return 0;
+    }
+
     private static int EntityLifecycle(string[] args, TextWriter output)
     {
         const string usage = "Uso: stratum entity lifecycle <Entidad> [--state <Propiedad>] [--transition \"Op: Origen, Origen -> Destino\" ...] [--off] [--path] [--dry-run]";

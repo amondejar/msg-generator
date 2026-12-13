@@ -807,6 +807,25 @@ grep -q '"name": "ProductIds"' "$WORK/full/stratum.json" \
   && ! "${MSG[@]}" relation add Product Category --many --optional --path "$WORK/clean" >/dev/null 2>&1 \
   && pass "N–M relations: list of ids checked to exist, ?productId= filter, restrict (409) or leave the list on delete" || fail "N–M relations"
 
+echo "▶ Change history (stratum entity audit)"
+# Shipment (vertical, with lists and enums) and Book (clean-ddd): built and tested below.
+AU_OUT=$("${MSG[@]}" entity audit Shipment --path "$WORK/full")
+"${MSG[@]}" entity audit Book --path "$WORK/imported" >/dev/null
+FD="$WORK/full/src/Orders.Api"; ID="$WORK/imported/src"
+grep -q "GET /api/v1/shipments/{id}/history" <<<"$AU_OUT" && grep -q '"audit": true' "$WORK/full/stratum.json" \
+  && grep -qF 'Audited = new(StringComparer.Ordinal) { "Shipment" }' "$FD/Data/Audit.g.cs" && grep -q 'builder.ToTable("audit_entries")' "$FD/Data/Audit.g.cs" \
+  && grep -q "optionsBuilder.AddInterceptors(AuditInterceptor.Instance);" "$FD/Data/RowVersions.g.cs" \
+  && grep -q "builder.Services.AddHttpContextAccessor();" "$FD/StratumWiring.g.cs" \
+  && grep -q 'group.MapGet("/{id:guid}/history", History).WithName("GetShipmentHistory")' "$FD/Features/Shipments/ShipmentEndpoints.g.cs" \
+  && grep -q 'db.Add(AuditEntry.Deleted("Shipment", id));' "$FD/Features/Shipments/ShipmentEndpoints.g.cs" \
+  && ! grep -q "History" "$FD/Features/Products/ProductEndpoints.g.cs" \
+  && grep -q "public interface IAuditTrail" "$ID/LibraryAPI.Application/Auditing/AuditTrail.g.cs" \
+  && grep -q "AddScoped<global::LibraryAPI.Application.Auditing.IAuditTrail, AuditTrail>" "$ID/LibraryAPI.Infrastructure/InfrastructureExtensions.g.cs" \
+  && grep -q 'trail.ReadAsync("Book", id, cancellationToken)' "$ID/LibraryAPI.Api/Features/Books/BookEndpoints.g.cs" \
+  && "${MSG[@]}" verify --path "$WORK/full" >/dev/null && "${MSG[@]}" verify --path "$WORK/imported" >/dev/null \
+  && pass "entity audit: history of each change (who, when, each field before and after), GET .../{id}/history, vertical and clean-ddd" \
+  || { echo "$AU_OUT"; fail "entity audit"; }
+
 echo "▶ Team templates (.stratum)"
 TEAM="$WORK/team"; mkdir -p "$TEAM/services"
 "${MSG[@]}" templates eject service/src/__Service__.Api/Program.cs --path "$TEAM" >/dev/null
@@ -1263,7 +1282,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" && grep -q '"name":"set_lifecycle"' <<<"$MCP_OUT" && grep -q '"name":"change_plan"' <<<"$MCP_OUT" && grep -q '"name":"set_owners"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" && grep -q '"name":"set_lifecycle"' <<<"$MCP_OUT" && grep -q '"name":"change_plan"' <<<"$MCP_OUT" && grep -q '"name":"set_owners"' <<<"$MCP_OUT" && grep -q '"name":"set_audit"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"

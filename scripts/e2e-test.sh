@@ -89,12 +89,14 @@ mkdir -p "$SYS"
   "${MSG[@]}" messaging on --broker kafka --path catalog
   "${MSG[@]}" events on Product --path catalog
   "${MSG[@]}" cache on --path catalog
+  "${MSG[@]}" entity audit Product --path catalog
   "${MSG[@]}" new Orders -o orders --architecture clean-ddd --package-source "$PKGS" --no-tests
   "${MSG[@]}" enum add OrderStatus --values "Draft, Confirmed, Cancelled" --path orders
   "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int, Status:OrderStatus" --path orders
   "${MSG[@]}" entity operation add Order Confirm --path orders
   "${MSG[@]}" entity operation add Order Cancel --params "Reason:string" --path orders
   "${MSG[@]}" entity lifecycle Order --state Status --transition "Confirm: Draft -> Confirmed" --transition "Cancel: Draft, Confirmed -> Cancelled" --path orders
+  "${MSG[@]}" entity audit Order --path orders
   "${MSG[@]}" messaging on --broker kafka --path orders
   "${MSG[@]}" replica add catalog Product --fields "Name, Price" --path orders
   "${MSG[@]}" new Mailer -o mailer --worker --package-source "$PKGS" --no-tests
@@ -215,6 +217,15 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- |
   && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] && [[ "$(json 'd["status"]')" == Cancelled && "$(json 'd["quantity"]')" == 2 ]] \
   && pass "lifecycle: Draft → Confirm → Cancel; outside its states an operation (or an update of the state) is 422" \
   || fail "lifecycle: $(head -c 400 "$WORK/body")"
+# Change history (0.76): each change of Product (vertical) and Order (clean-ddd), newest first, field by field.
+[[ "$(code "$GATEWAY/api/v1/products/$PRODUCT/history")" == 200 ]] \
+  && [[ "$(json 'd[-1]["action"] + ":" + d[-1]["changes"]["Name"]["after"]')" == "Created:Lamp" ]] \
+  && [[ "$(json '[e["changes"]["Name"]["after"] for e in d if e["action"] == "Updated" and "Name" in e["changes"]][-1]')" == "Lamp XL" ]] \
+  && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER/history")" == 200 ]] \
+  && [[ "$(json 'd[0]["action"] + ":" + d[0]["changes"]["Status"]["before"] + ">" + d[0]["changes"]["Status"]["after"]')" == "Updated:Confirmed>Cancelled" ]] \
+  && [[ "$(json 'd[-1]["action"]')" == Created ]] && [[ "$(json 'str(len([e for e in d if "Status" in e["changes"] and e["action"] == "Updated"]))')" == 2 ]] \
+  && pass "audit: the history of Product and Order (who, when, each field before and after), newest first" \
+  || fail "audit: $(head -c 400 "$WORK/body")"
 
 # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
 RECEIVED=""

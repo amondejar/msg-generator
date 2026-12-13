@@ -1250,7 +1250,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try { $mcpOut = @($mcpIn | & dotnet $StratumDll mcp --path $sys 2>$null | ForEach-Object { "$_" }) }
     finally { $ErrorActionPreference = $eap }
     $mcpText = $mcpOut -join "`n"
-    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and $mcpText -like '*"name":"set_lifecycle"*' -and $mcpText -like '*"name":"change_plan"*' -and $mcpText -like '*"name":"set_owners"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
+    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and $mcpText -like '*"name":"set_lifecycle"*' -and $mcpText -like '*"name":"change_plan"*' -and $mcpText -like '*"name":"set_owners"*' -and $mcpText -like '*"name":"set_audit"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
     } else { $mcpText | Out-String -Width 400 | Write-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
@@ -1862,6 +1862,29 @@ components:
         -and $lcSpec.Contains('OnShelf --> Lent: Lend') -and $lcVerified) {
         Pass 'entity lifecycle: states and transitions with their checks, the diagram and the specification'
     } else { "$lcOut`n$lcBad" | Out-String -Width 400 | Write-Host; Fail 'entity lifecycle' }
+
+    # Change history (stratum entity audit): Shipment (vertical, with lists and enums) and Book (clean-ddd), built and tested below.
+    $auFull = Join-Path $Work 'full'
+    $auOut = Get-DotnetOutput $StratumDll entity audit Shipment --path $auFull
+    Invoke-Dotnet $StratumDll entity audit Book --path $imp
+    $fd = Join-Path $auFull 'src\Orders.Api'
+    $auAudit = Get-Content (Join-Path $fd 'Data\Audit.g.cs') -Raw
+    $auShip = Get-Content (Join-Path $fd 'Features\Shipments\ShipmentEndpoints.g.cs') -Raw
+    $auBook = Get-Content (Join-Path $imp 'src\LibraryAPI.Api\Features\Books\BookEndpoints.g.cs') -Raw
+    $auInfra = Get-Content (Join-Path $imp 'src\LibraryAPI.Infrastructure\InfrastructureExtensions.g.cs') -Raw
+    $null = Get-DotnetOutput $StratumDll verify --path $auFull
+    $auVerified = $LASTEXITCODE -eq 0
+    $null = Get-DotnetOutput $StratumDll verify --path $imp
+    $auVerified = $auVerified -and $LASTEXITCODE -eq 0
+    if ($auOut -like '*GET /api/v1/shipments/{id}/history*' -and $auAudit.Contains('Audited = new(StringComparer.Ordinal) { "Shipment" }') `
+        -and $auAudit.Contains('builder.ToTable("audit_entries")') -and (Get-Content (Join-Path $fd 'Data\RowVersions.g.cs') -Raw).Contains('optionsBuilder.AddInterceptors(AuditInterceptor.Instance);') `
+        -and (Get-Content (Join-Path $fd 'StratumWiring.g.cs') -Raw).Contains('builder.Services.AddHttpContextAccessor();') `
+        -and $auShip.Contains('WithName("GetShipmentHistory")') -and $auShip.Contains('db.Add(AuditEntry.Deleted("Shipment", id));') `
+        -and -not (Get-Content (Join-Path $fd 'Features\Products\ProductEndpoints.g.cs') -Raw).Contains('History') `
+        -and (Test-Path (Join-Path $imp 'src\LibraryAPI.Application\Auditing\AuditTrail.g.cs')) -and $auInfra.Contains('AddScoped<global::LibraryAPI.Application.Auditing.IAuditTrail, AuditTrail>') `
+        -and $auBook.Contains('trail.ReadAsync("Book", id, cancellationToken)') -and $auVerified) {
+        Pass 'entity audit: history of each change (who, when, each field before and after), GET .../{id}/history, vertical and clean-ddd'
+    } else { $auOut | Out-String -Width 400 | Write-Host; Fail 'entity audit' }
 
     Step 'stratum upgrade: services from before 0.22 (Msg.*, msg.json)'
     $old = Join-Path $Work 'oldnames'

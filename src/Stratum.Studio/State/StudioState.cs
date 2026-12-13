@@ -1108,6 +1108,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 definition = WithCache(definition, entity.Name, entity.Cache);
                 definition = WithBackoffice(definition, entity.Name, entity);
                 definition = WithLifecycle(definition, entity.Name, entity);
+                definition = entity.Audit == entity.OriginalAudit ? definition : ServicePlanner.SetAudit(definition, entity.Name, entity.Audit);
             }
             catch (StratumException ex)
             {
@@ -1130,6 +1131,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 definition = WithCache(definition, accepted.Name, entity.Cache);
                 definition = WithBackoffice(definition, accepted.Name, entity);
                 definition = WithLifecycle(definition, accepted.Name, entity);
+                definition = entity.Audit ? ServicePlanner.SetAudit(definition, accepted.Name, audit: true) : definition;
             }
             catch (StratumException ex)
             {

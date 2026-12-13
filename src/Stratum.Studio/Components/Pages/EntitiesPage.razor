@@ -211,6 +211,16 @@ else
                 }
             </section>
 
+            <section class="stack" aria-labelledby="h-audit">
+                <h2 class="section" id="h-audit">@L("Historial de cambios", "Change history")</h2>
+                <label class="row" style="gap: 8px">
+                    <input type="checkbox" checked="@entity.Audit" disabled="@(!entity.CanEdit)"
+                           @onchange="e => { entity.Audit = e.Value is true; State.Recompute(); }" />
+                    @L(@<text>Guardar quién la crea, cambia o borra, cuándo y cada campo antes y después (<span class="mono">GET /@Route(entity)/{id}/history</span>)</text>, @<text>Record who creates, changes or deletes it, when, and each field before and after (<span class="mono">GET /@Route(entity)/{id}/history</span>)</text>)
+                </label>
+                <span class="hint">@L("Se guarda en la tabla audit_entries del servicio, en la misma transacción que el cambio, y el backoffice lo muestra en su detalle. Al activarlo por primera vez, crea una migración.", "It's stored in the service's audit_entries table, in the same transaction as the change, and the backoffice shows it in its detail. The first time you turn it on, create a migration.")</span>
+            </section>
+
             <section class="stack" aria-labelledby="h-backoffice">
                 <h2 class="section" id="h-backoffice">Backoffice</h2>
                 @{ var bo = entity.Backoffice; }

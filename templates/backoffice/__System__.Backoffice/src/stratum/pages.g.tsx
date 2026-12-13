@@ -8,7 +8,7 @@ import {
 } from "./core.g";
 import { FieldRow, RefLink, Value, type Env } from "./fields.g";
 import { ApiError, http, isConflict, versionOf, type Page } from "./http.g";
-import { t } from "./i18n.g";
+import { locale, t } from "./i18n.g";
 import { Link, navigate, setQuery, useLocation } from "./router.g";
 import { Banner, Confirm, Modal, Spinner, messageOf, useToast } from "./ui.g";
 import type { Customizations, EntityModel, FieldModel, OperationModel, Row, ServiceModel, SystemModel } from "./types.g";
@@ -284,17 +284,22 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
         ))}
       </dl>
 
-      {children.length > 0 ? (
+      {children.length > 0 || entity.audit ? (
         <div className="bo-tabs">
           <div role="tablist">
             {children.map((c, i) => (
               <button key={`${c.entity}-${c.filter}`} type="button" role="tab" aria-selected={tab === i} onClick={() => setTab(i)}>{c.label}</button>
             ))}
+            {entity.audit ? (
+              <button type="button" role="tab" aria-selected={tab === children.length} onClick={() => setTab(children.length)}>{t("Historial", "History")}</button>
+            ) : null}
           </div>
           {children[tab] ? (
             <ListPage key={`${children[tab].entity}-${children[tab].filter}`}
               ctx={{ ...ctx, service: children[tab].target!.service, entity: children[tab].target!.entity }}
               fixed={{ filter: children[tab].filter, value: id }} />
+          ) : entity.audit && tab === children.length ? (
+            <History key={versionOf(row) ?? ""} entity={entity} id={id} />
           ) : null}
         </div>
       ) : null}
@@ -310,6 +315,62 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
           onDone={() => { setOperation(null); forgetLabel(entity, id); reload(); toast(t(`${operation.label}: hecho.`, `${operation.label}: done.`)); }} />
       ) : null}
     </section>
+  );
+}
+
+interface AuditRecord {
+  at: string;
+  action: string;
+  user: string | null;
+  changes: Record<string, { before?: unknown; after?: unknown }>;
+  traceId: string | null;
+}
+
+/** Who changed it and when ("stratum entity audit"), newest first: each field before and after. */
+function History({ entity, id }: { entity: EntityModel; id: string }) {
+  const [entries, setEntries] = useState<AuditRecord[] | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  useEffect(() => {
+    http.get<AuditRecord[]>(`${entity.api}/${id}/history`).then(setEntries, setError);
+  }, [entity.api, id]);
+
+  if (error) return <Banner error={error} />;
+  if (!entries) return <Spinner />;
+  if (entries.length === 0) return <p className="bo-note">{t("Sin cambios registrados todavía.", "No changes recorded yet.")}</p>;
+
+  // The API names the fields as in C# (Price, UnitPrice.Amount); the backoffice's labels go by their JSON names.
+  const label = (name: string) => {
+    const json = name.split(".").map((part) => part.charAt(0).toLowerCase() + part.slice(1));
+    const field = entity.fields.find((f) => f.name === json[0]);
+    return field ? [field.label, ...json.slice(1)].join(" · ") : name;
+  };
+  const show = (value: unknown) => value === null || value === undefined ? "—" : typeof value === "object" ? JSON.stringify(value) : String(value);
+  const actions: Record<string, string> = { Created: t("Alta", "Created"), Updated: t("Cambio", "Updated"), Deleted: t("Baja", "Deleted") };
+
+  return (
+    <div className="bo-table-wrap">
+      <table className="bo-table bo-history">
+        <thead>
+          <tr><th>{t("Cuándo", "When")}</th><th>{t("Quién", "Who")}</th><th>{t("Qué", "What")}</th><th>{t("Cambios", "Changes")}</th></tr>
+        </thead>
+        <tbody>
+          {entries.map((e, i) => (
+            <tr key={i}>
+              <td>{new Date(e.at).toLocaleString(locale, { dateStyle: "medium", timeStyle: "medium" })}</td>
+              <td>{e.user ?? <span className="bo-note">{t("sistema", "system")}</span>}</td>
+              <td>{actions[e.action] ?? e.action}</td>
+              <td>
+                {Object.entries(e.changes).map(([name, change]) => (
+                  <div key={name}>
+                    <b>{label(name)}</b>: {e.action === "Updated" ? <>{show(change.before)} → {show(change.after)}</> : show(change.after)}
+                  </div>
+                ))}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

@@ -44,6 +44,11 @@ public static partial class {{Entity}}Endpoints
         group.MapDelete("/{id:guid}", Delete).WithName("Delete{{Entity}}")
             .WithSummary("Delete a {{Entity}}")
             .WithDescription("Deletes the {{Entity}}: 204, or 404 when it doesn't exist.");
+        // @stratum:if audited
+        group.MapGet("/{id:guid}/history", History).WithName("Get{{Entity}}History")
+            .WithSummary("History of a {{Entity}}")
+            .WithDescription("Who changed it and when, newest first (up to 200): Created, Updated with each field before and after, Deleted.");
+        // @stratum:end
 
         MapCustomEndpoints(group);
         return api;
@@ -248,6 +253,15 @@ public static partial class {{Entity}}Endpoints
         }
 
         // @stratum:end
+        // @stratum:if audited
+        if (deleted > 0)
+        {
+            // ExecuteDelete doesn't go through SaveChanges: its line in the history goes now.
+            db.Add(AuditEntry.Deleted("{{Entity}}", id));
+            await db.SaveChangesAsync(CancellationToken.None);
+        }
+
+        // @stratum:end
         if (deleted == 0 && db.RowVersions.ExpectedFor(id) is not null && await db.{{Entities}}.AnyAsync(e => e.Id == id, cancellationToken))
         {
             throw new DbUpdateConcurrencyException("Otro usuario lo ha cambiado: su versión ya no es la de If-Match.");   // → 412
@@ -256,6 +270,11 @@ public static partial class {{Entity}}Endpoints
         return deleted == 0 ? TypedResults.NotFound() : TypedResults.NoContent();
     }
 
+    // @stratum:if audited
+    private static async Task<Ok<IReadOnlyList<AuditRecord>>> History(Guid id, {{Service}}DbContext db, CancellationToken cancellationToken) =>
+        TypedResults.Ok(await AuditTrail.ReadAsync(db, "{{Entity}}", id, cancellationToken));
+
+    // @stratum:end
     /// <summary>The row DELETE removes: with If-Match, only while it is at that version (ExecuteDelete skips SaveChanges).</summary>
     private static IQueryable<{{Entity}}> ToDelete({{Service}}DbContext db, Guid id) =>
         db.RowVersions.ExpectedFor(id) is not { } expected ? db.{{Entities}}.Where(e => e.Id == id)

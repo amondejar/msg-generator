@@ -159,12 +159,14 @@ try {
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $catalog
     Invoke-Dotnet $Stratum events on Product --path $catalog
     Invoke-Dotnet $Stratum cache on --path $catalog
+    Invoke-Dotnet $Stratum entity audit Product --path $catalog
     Invoke-Dotnet $Stratum new Orders -o $orders --architecture clean-ddd --package-source $Packages --no-tests
     Invoke-Dotnet $Stratum enum add OrderStatus --values 'Draft, Confirmed, Cancelled' --path $orders
     Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int, Status:OrderStatus' --path $orders
     Invoke-Dotnet $Stratum entity operation add Order Confirm --path $orders
     Invoke-Dotnet $Stratum entity operation add Order Cancel --params 'Reason:string' --path $orders
     Invoke-Dotnet $Stratum entity lifecycle Order --state Status --transition 'Confirm: Draft -> Confirmed' --transition 'Cancel: Draft, Confirmed -> Cancelled' --path $orders
+    Invoke-Dotnet $Stratum entity audit Order --path $orders
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $orders
     Invoke-Dotnet $Stratum replica add $catalog Product --fields 'Name, Price' --path $orders
     $mailer = Join-Path $sys 'mailer'
@@ -301,6 +303,19 @@ try {
         -and $cancel.Status -eq 204 -and $cancelAgain.Status -eq 422 -and $cancelled.Json.status -eq 'Cancelled' -and $cancelled.Json.quantity -eq 2) {
         Pass 'lifecycle: Draft -> Confirm -> Cancel; outside its states an operation (or an update of the state) is 422'
     } else { Fail "lifecycle: $($draft.Json.status) $($confirm.Status) $($confirmed.Json.status) $($confirmAgain.Status) $($backToDraft.Status) $($cancel.Status) $($cancelAgain.Status) $(Short $confirmAgain.Body)" }
+
+    # Change history (0.76): each change of Product (vertical) and Order (clean-ddd), newest first, field by field.
+    $productHistory = Call GET "$gateway/api/v1/products/$product/history"
+    $orderHistory = Call GET "$orderUrl/history"
+    $ph = @($productHistory.Json)
+    $oh = @($orderHistory.Json)
+    $nameChanges = @($ph | Where-Object { $_.action -eq 'Updated' -and $_.changes.Name } | ForEach-Object { $_.changes.Name.after })
+    $statusChanges = @($oh | Where-Object { $_.action -eq 'Updated' -and $_.changes.Status })
+    if ($productHistory.Status -eq 200 -and $ph.Count -ge 2 -and $ph[-1].action -eq 'Created' -and $ph[-1].changes.Name.after -eq 'Lamp' -and $nameChanges -contains 'Lamp XL' `
+        -and $orderHistory.Status -eq 200 -and $oh[0].action -eq 'Updated' -and $oh[0].changes.Status.before -eq 'Confirmed' -and $oh[0].changes.Status.after -eq 'Cancelled' `
+        -and $oh[-1].action -eq 'Created' -and $statusChanges.Count -eq 2) {
+        Pass 'audit: the history of Product and Order (who, when, each field before and after), newest first'
+    } else { Fail "audit: $($productHistory.Status) $($orderHistory.Status) $(Short $productHistory.Body) $(Short $orderHistory.Body)" }
 
     # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
     $processed = $false

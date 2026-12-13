@@ -17,6 +17,9 @@ public sealed partial class {{Service}}DbContext
     {
         ArgumentNullException.ThrowIfNull(optionsBuilder);
         optionsBuilder.AddInterceptors(RowVersionInterceptor.Instance);
+        // @stratum:if audit
+        optionsBuilder.AddInterceptors(AuditInterceptor.Instance);   // the history of the audited entities (Audit.g.cs)
+        // @stratum:end
         base.OnConfiguring(optionsBuilder);
     }
 }

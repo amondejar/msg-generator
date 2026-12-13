@@ -10,6 +10,9 @@ using Stratum.Ddd;
 // @stratum:if cached
 using Stratum.ServiceDefaults;
 // @stratum:end
+// @stratum:if audited
+using {{Service}}.Application.Auditing;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -46,6 +49,11 @@ public static partial class {{Entity}}Endpoints
         group.MapDelete("/{id:guid}", Delete).WithName("Delete{{Entity}}")
             .WithSummary("Delete a {{Entity}}")
             .WithDescription("Deletes the {{Entity}}: 204, or 404 when it doesn't exist.");
+        // @stratum:if audited
+        group.MapGet("/{id:guid}/history", History).WithName("Get{{Entity}}History")
+            .WithSummary("History of a {{Entity}}")
+            .WithDescription("Who changed it and when, newest first (up to 200): Created, Updated with each field before and after, Deleted.");
+        // @stratum:end
 
         MapOperationEndpoints(group);
         MapCustomEndpoints(group);
@@ -56,6 +64,11 @@ public static partial class {{Entity}}Endpoints
     static partial void MapOperationEndpoints(RouteGroupBuilder group);
 
     static partial void MapCustomEndpoints(RouteGroupBuilder group);
+    // @stratum:if audited
+
+    private static async Task<Ok<IReadOnlyList<AuditRecord>>> History(Guid id, IAuditTrail trail, CancellationToken cancellationToken) =>
+        TypedResults.Ok(await trail.ReadAsync("{{Entity}}", id, cancellationToken));
+    // @stratum:end
 
     // @stratum:if cached
     private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(

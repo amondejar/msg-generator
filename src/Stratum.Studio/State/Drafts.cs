@@ -197,6 +197,12 @@ public sealed class EntityDraft
     /// <summary>The settings it had when opened (to know whether they changed).</summary>
     public BackofficeSettings? OriginalBackoffice { get; init; }
 
+    /// <summary>History of its changes (who, when, each field before and after): stratum entity audit.</summary>
+    public bool Audit { get; set; }
+
+    /// <summary>Whether it was audited when opened.</summary>
+    public bool OriginalAudit { get; init; }
+
     /// <summary>Its lifecycle (clean-ddd: the state and which operation takes it from which states to which); null: none.</summary>
     public LifecycleDefinition? Lifecycle { get; set; }
 
@@ -240,6 +246,7 @@ public sealed class EntityDraft
             Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes, Cache = entity.Cache != false,
             Backoffice = entity.Backoffice, OriginalBackoffice = isNew ? null : entity.Backoffice,
             Lifecycle = entity.Lifecycle, OriginalLifecycle = isNew ? null : entity.Lifecycle,
+            Audit = entity.IsAudited, OriginalAudit = !isNew && entity.IsAudited,
         };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
         draft.Operations.AddRange((entity.Operations ?? []).Select(OperationDraft.From));

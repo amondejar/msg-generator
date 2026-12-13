@@ -438,6 +438,14 @@ public static class ServicePlanner
         return updated;
     }
 
+    /// <summary>Turns the history of an entity's changes on or off ("stratum entity audit").</summary>
+    public static ServiceDefinition SetAudit(ServiceDefinition current, string entityName, bool audit)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        var entity = FindEntity(current, entityName);
+        return current with { Entities = [.. current.Entities.Select(e => e == entity ? e with { Audit = audit ? true : null } : e)] };
+    }
+
     /// <summary>Sets (or, with null, removes) the lifecycle of an entity ("stratum entity lifecycle").</summary>
     public static ServiceDefinition SetLifecycle(ServiceDefinition current, string entityName, LifecycleDefinition? lifecycle)
     {
@@ -1116,6 +1124,14 @@ public static class ServicePlanner
                 (updated.Persistence?.Provider == PersistenceSettings.SqlServer
                     ? "(añade la columna rowversion a sus tablas)."
                     : "(en PostgreSQL es la columna de sistema xmin: la migración no cambia la base de datos, pero EF la necesita para arrancar)."));
+        }
+
+        // History (0.76): the first audited entity brings the audit_entries table, which needs its migration.
+        if (!ServiceGenerator.Conditions(current)("audit") && ServiceGenerator.Conditions(updated)("audit")
+            && Path.Combine(directory, MigrationReviewer.MigrationsProject(updated), "Migrations") is var auditMigrations
+            && Directory.Exists(auditMigrations) && Directory.EnumerateFiles(auditMigrations, "*ModelSnapshot.cs").Any())
+        {
+            warnings.Add("Historial de cambios: crea una migración (añade la tabla audit_entries) antes de arrancar el servicio.");
         }
 
         warnings.AddRange(CheckReferences(directory, current, updated));

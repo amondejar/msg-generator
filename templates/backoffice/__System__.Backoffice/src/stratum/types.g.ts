@@ -48,6 +48,8 @@ export interface EntityModel {
   /** Entities that point to this one: a tab of the detail, filtered (?customerId=). */
   children: { entity: string; filter: string; label: string }[];
   operations: OperationModel[];
+  /** Its changes are recorded ("stratum entity audit"): GET {api}/{id}/history. */
+  audit?: boolean;
   /** Its state machine (clean-ddd "lifecycle"): the field that is its state and what each operation needs and does. */
   lifecycle?: LifecycleModel;
 }

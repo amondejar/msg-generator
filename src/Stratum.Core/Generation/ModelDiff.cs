@@ -361,6 +361,11 @@ public static class ModelDiff
                     Breaking: old.Lifecycle is not null && now.Lifecycle is not null));
             }
 
+            if (old.IsAudited != now.IsAudited)
+            {
+                changes.Add(new($"{(now.IsAudited ? "guarda" : "deja de guardar")} el historial de cambios de {old.Name}", Database: now.IsAudited));
+            }
+
             if ((old.PublishEvents ?? false) != (now.PublishEvents ?? false))
             {
                 changes.Add(new($"{(now.PublishEvents == true ? "publica" : "deja de publicar")} los eventos de {old.Name}", Breaking: now.PublishEvents != true));
