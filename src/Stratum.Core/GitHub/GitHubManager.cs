@@ -658,11 +658,48 @@ public static partial class GitHubManager
                 .AppendLine()
                 .AppendLine("      - name: Build the AppHost")
                 .AppendLine($"        run: dotnet build {appHost} -c Release")
+                .AppendLine()
+                .Append(PlanJob($"$(jq -r .stratumVersion {string.Join(' ', system.Services.Select(s => s.RelativeDirectory.TrimEnd('/') + "/stratum.json"))} | sort -V | tail -1)"))
                 .ToString()));
         }
 
         return workflows;
     }
+
+    /// <summary>
+    /// The job that comments the plan of the change on each pull request (stratum diff against its base): what changes
+    /// in the models, what breaks, the missing migrations and who reviews. One comment, edited on each push.
+    /// </summary>
+    /// <param name="version">Shell expression with the Stratum version to install.</param>
+    public static string PlanJob(string version) => new StringBuilder()
+        .AppendLine("  # The plan of the change on the pull request: what it changes in the models, what breaks, who reviews.")
+        .AppendLine("  plan:")
+        .AppendLine("    if: github.event_name == 'pull_request'")
+        .AppendLine("    runs-on: ubuntu-latest")
+        .AppendLine("    permissions:")
+        .AppendLine("      contents: read")
+        .AppendLine("      pull-requests: write")
+        .AppendLine("    steps:")
+        .AppendLine("      - uses: actions/checkout@v4")
+        .AppendLine("        with:")
+        .AppendLine("          fetch-depth: 0")
+        .AppendLine()
+        .AppendLine("      - uses: actions/setup-dotnet@v4")
+        .AppendLine("        with:")
+        .AppendLine("          dotnet-version: '10.0.x'")
+        .AppendLine()
+        .AppendLine("      - name: Plan of the change (stratum diff)")
+        .AppendLine("        continue-on-error: true   # a fork's pull request can't comment")
+        .AppendLine("        env:")
+        .AppendLine("          GH_TOKEN: ${{ github.token }}")
+        .AppendLine("          PR: ${{ github.event.pull_request.number }}")
+        .AppendLine("          BASE: origin/${{ github.base_ref }}")
+        .AppendLine("        run: |")
+        .AppendLine($"          dotnet tool install StratumKit.Cli --tool-path \"$RUNNER_TEMP/stratum\" --version \"{version}\"")
+        .AppendLine("          \"$RUNNER_TEMP/stratum/stratum\" diff --base \"$BASE\" --markdown > \"$RUNNER_TEMP/plan.md\"")
+        .AppendLine("          cat \"$RUNNER_TEMP/plan.md\" >> \"$GITHUB_STEP_SUMMARY\"")
+        .AppendLine("          gh pr comment \"$PR\" --edit-last --body-file \"$RUNNER_TEMP/plan.md\" 2>/dev/null || gh pr comment \"$PR\" --body-file \"$RUNNER_TEMP/plan.md\"")
+        .ToString();
 
     /// <summary>
     /// The files of the system's repository that depend on the layout: the workflows (one repository) or the

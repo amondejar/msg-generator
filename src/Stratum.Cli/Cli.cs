@@ -93,6 +93,11 @@ internal static partial class Cli
           stratum verify [--fix] [--path <servicio o sistema>]
                                                  ¿El código generado es el que generan los modelos? Un .g.cs editado
                                                  a mano, un stratum.json sin regenerar o lo que sobra (código 1; CI)
+          stratum diff [--base <rama>] [--markdown] [--path <servicio o sistema>]
+                                                 Plan del cambio de una rama: qué cambia en los modelos respecto a la
+                                                 base (main), qué rompe (API, eventos) y si falta migración (PR en CI)
+          stratum owners [set <@usuario|@org/equipo|email>... | clear] [--system] [--path <servicio o sistema>]
+                                                 Responsables de cada servicio (o del sistema): .github/CODEOWNERS
           stratum merge [--prefer ours|theirs] [--no-migrations] [--dry-run] [--path <carpeta>]
                                                  Tras un git merge/rebase con conflictos: fusiona los stratum.json por
                                                  significado, regenera lo generado (servicios, AppHost) y rehace el
@@ -222,6 +227,8 @@ internal static partial class Cli
             "aspire" => Aspire(args[1..], output),
             "merge" => Merge(args[1..], output),
             "verify" => Verify(args[1..], output),
+            "diff" => Diff(args[1..], output),
+            "owners" => Owners(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
@@ -731,6 +738,130 @@ internal static partial class Cli
         output.WriteLine();
         output.WriteLine("Edítalas y haz commit de .stratum: stratum new, stratum add entity y stratum studio las usarán en todo el repo.");
         output.WriteLine("Un archivo vacío desactiva esa plantilla; un archivo nuevo se añade a lo que genera Stratum.");
+        return 0;
+    }
+
+    /// <summary>"stratum diff": what the branch changes in the models against its base (the plan of a pull request).</summary>
+    private static int Diff(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum diff [--base <rama>] [--markdown] [--fail-on-breaking] [--path <servicio o sistema>]";
+        var path = ".";
+        string? baseRef = null;
+        var markdown = false;
+        var failOnBreaking = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--base": baseRef = Value(args, ref i, args[i]); break;
+                case "--markdown": markdown = true; break;
+                case "--fail-on-breaking": failOnBreaking = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default: throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        baseRef ??= DefaultBase(path);
+        var diffs = ModelDiff.Against(path, baseRef);
+        output.Write(markdown ? ModelDiff.Markdown(diffs, baseRef) : ModelDiff.Text(diffs, baseRef));
+        return failOnBreaking && diffs.Any(d => d.Changes.Any(c => c.Breaking) || d.Impacts.Any(x => x.Breaking)) ? 1 : 0;
+
+        static string DefaultBase(string folder)
+        {
+            var head = Stratum.Core.GitHub.GitHubTools.Git(Path.GetFullPath(folder), "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
+            if (head.Ok && head.Output.Trim().Length > 0)
+            {
+                return head.Output.Trim();   // origin/main
+            }
+
+            return Stratum.Core.GitHub.GitHubTools.Git(Path.GetFullPath(folder), "rev-parse", "--verify", "--quiet", "origin/main").Ok ? "origin/main" : "main";
+        }
+    }
+
+    /// <summary>"stratum owners": who owns each service (and the system), written to .github/CODEOWNERS.</summary>
+    private static int Owners(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum owners [set <@usuario|@org/equipo|email>... | clear] [--system] [--path <servicio o sistema>]";
+        var path = ".";
+        var system = false;
+        string? action = null;
+        var values = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--system": system = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                case "set" or "clear" when action is null: action = args[i]; break;
+                default:
+                    if (action == "set" && !args[i].StartsWith("--", StringComparison.Ordinal))
+                    {
+                        values.Add(args[i]);
+                        break;
+                    }
+
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        var full = Path.GetFullPath(path);
+        var isService = ServiceGenerator.FindDefinition(full) is not null;
+        if (system && isService)
+        {
+            full = Path.GetDirectoryName(full) ?? full;   // the system of that service
+            isService = false;
+        }
+
+        if (action is not null)
+        {
+            var owners = action == "set" ? CodeOwners.Parse(values) : [];
+            if (action == "set" && owners.Count == 0)
+            {
+                throw new StratumException(usage);
+            }
+
+            if (isService)
+            {
+                var current = ServicePlanner.Load(full);
+                var updated = current with { Service = current.Service with { Owners = owners.Count == 0 ? null : owners } };
+                ServicePlanner.Plan(full, current, updated, new GenerationOptions { Team = TeamTemplates.Find(full) }).Apply();
+                output.WriteLine(owners.Count == 0 ? $"{current.Service.Name} ya no tiene responsables." : $"Responsables de {current.Service.Name}: {string.Join(' ', owners)}");
+            }
+            else if (system)
+            {
+                WorkspaceFile.SaveOwners(full, owners);
+                output.WriteLine(owners.Count == 0 ? "El sistema ya no tiene responsables." : $"Responsables del sistema: {string.Join(' ', owners)}");
+            }
+            else
+            {
+                throw new StratumException("Indica de quién: --path <servicio>, o --system para los del sistema (AppHost, gateway, backoffice).");
+            }
+
+            foreach (var file in CodeOwners.Update(full))
+            {
+                output.WriteLine($"  ↻ {Path.GetRelativePath(Directory.GetCurrentDirectory(), file).Replace('\\', '/')}");
+            }
+
+            return 0;
+        }
+
+        // List them.
+        if (isService)
+        {
+            var definition = ServicePlanner.Load(full);
+            output.WriteLine($"{definition.Service.Name}: {(definition.Service.Owners is { Count: > 0 } own ? string.Join(' ', own) : "sin responsables")}");
+            return 0;
+        }
+
+        var systemOwners = WorkspaceFile.Load(full).Owners ?? [];
+        output.WriteLine($"Sistema: {(systemOwners.Count > 0 ? string.Join(' ', systemOwners) : "sin responsables")}");
+        foreach (var (name, folder, own) in CodeOwners.List(full))
+        {
+            output.WriteLine($"  {name} ({folder}): {(own.Count > 0 ? string.Join(' ', own) : systemOwners.Count > 0 ? "los del sistema" : "sin responsables")}");
+        }
+
         return 0;
     }
 

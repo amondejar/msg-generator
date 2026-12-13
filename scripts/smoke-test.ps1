@@ -1250,7 +1250,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try { $mcpOut = @($mcpIn | & dotnet $StratumDll mcp --path $sys 2>$null | ForEach-Object { "$_" }) }
     finally { $ErrorActionPreference = $eap }
     $mcpText = $mcpOut -join "`n"
-    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and $mcpText -like '*"name":"set_lifecycle"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
+    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and $mcpText -like '*"name":"set_lifecycle"*' -and $mcpText -like '*"name":"change_plan"*' -and $mcpText -like '*"name":"set_owners"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
     } else { $mcpText | Out-String -Width 400 | Write-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
@@ -1392,6 +1392,72 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($LASTEXITCODE -eq 1 -and $vfOut -like '*generado con Stratum 0.1.0*') {
         Pass 'verify: a service of another Stratum version asks to verify it with that version (as the CI does)'
     } else { $vfOut | Out-String -Width 400 | Write-Host; Fail 'stratum verify with another version' }
+
+    Step 'Teams: owners (CODEOWNERS) and the plan of the change (stratum diff)'
+    $pd = Join-Path $Work 'plan'
+    New-Item -ItemType Directory -Path $pd | Out-Null
+    function Invoke-PlanGit {
+        $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try { $out = & git -C $pd -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false @args 2>&1 | ForEach-Object { "$_" } }
+        finally { $ErrorActionPreference = $eap }
+        return ($out -join "`n")
+    }
+    $pdOrders = Join-Path $pd 'orders'
+    $pdCatalog = Join-Path $pd 'catalog'
+    Invoke-Dotnet $StratumDll new Orders -o $pdOrders --architecture clean-ddd --package-source $Pkgs
+    Invoke-Dotnet $StratumDll enum add OrderStatus --values 'Draft, Confirmed, Cancelled' --path $pdOrders
+    Invoke-Dotnet $StratumDll add entity Order --path $pdOrders --props 'Number:string, Status:OrderStatus'
+    Invoke-Dotnet $StratumDll entity operation add Order Confirm --path $pdOrders
+    Invoke-Dotnet $StratumDll new Catalog -o $pdCatalog --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Product --path $pdCatalog --props 'Name:string, Price:decimal, Sku:string?'
+    Invoke-Dotnet $StratumDll aspire --path $pd --name Shop
+    $pdMigrations = Join-Path $pdOrders 'src\Orders.Infrastructure\Migrations'
+    New-Item -ItemType Directory -Path $pdMigrations -Force | Out-Null
+    Set-Content -Path (Join-Path $pdMigrations 'OrdersDbContextModelSnapshot.cs') -Value '// snapshot'
+    $null = Invoke-PlanGit init -q
+    $null = Invoke-PlanGit add -A
+    $null = Invoke-PlanGit commit -qm base
+    $null = Invoke-PlanGit checkout -qb feature
+    $owSet = Get-DotnetOutput $StratumDll owners set '@acme/pedidos' 'ana@acme.com' --path $pdOrders
+    Invoke-Dotnet $StratumDll owners set '@acme/plataforma' --system --path $pd
+    Add-Content -Path (Join-Path $pd '.github\CODEOWNERS') -Value '/docs/ @acme/docs'
+    Invoke-Dotnet $StratumDll owners set '@acme/pedidos' '@luis' --path $pdOrders
+    $owBad = Get-DotnetOutput $StratumDll owners set 'no vale' --path $pdOrders
+    $owList = Get-DotnetOutput $StratumDll owners --path $pd
+    $codeOwners = @(Get-Content (Join-Path $pd '.github\CODEOWNERS'))
+    $serviceOwners = @(Get-Content (Join-Path $pdOrders '.github\CODEOWNERS'))
+    if ($owSet -like '*Responsables de Orders: @acme/pedidos ana@acme.com*' -and $owBad -like '*no es un responsable v*lido*' `
+        -and $codeOwners -contains '* @acme/plataforma' -and $codeOwners -contains '/orders/ @acme/pedidos @luis' -and $codeOwners -contains '/docs/ @acme/docs' `
+        -and @($codeOwners | Where-Object { $_ -like '*stratum: responsables*' }).Count -eq 1 -and $serviceOwners -contains '* @acme/pedidos @luis' `
+        -and (Get-Content (Join-Path $pdOrders 'stratum.json') -Raw).Contains('"owners": [') -and (Get-Content (Join-Path $pd 'stratum.workspace.json') -Raw).Contains('"owners": [') `
+        -and $owList -like '*Catalog (catalog): los del sistema*') {
+        Pass "owners: each service's and the system's in .github/CODEOWNERS (Stratum's block; your lines stay), checked"
+    } else { "$owSet`n$owList`n$($codeOwners -join "`n")" | Out-String -Width 400 | Write-Host; Fail 'stratum owners' }
+
+    Invoke-Dotnet $StratumDll entity update Product --path $pdCatalog --props 'Name:string, Price:int, Stock:int'
+    Invoke-Dotnet $StratumDll entity update Order --path $pdOrders --props 'Number:string, Status:OrderStatus, Notes:string?'
+    Invoke-Dotnet $StratumDll entity operation add Order Cancel --params 'Reason:string' --path $pdOrders
+    Invoke-Dotnet $StratumDll entity lifecycle Order --state Status --transition 'Confirm: Draft -> Confirmed' --transition 'Cancel: Draft, Confirmed -> Cancelled' --path $pdOrders
+    $pdText = Get-DotnetOutput $StratumDll diff --base main --path $pd
+    $pdMd = Get-DotnetOutput $StratumDll diff --base main --markdown --path $pd
+    $null = Get-DotnetOutput $StratumDll diff --base main --fail-on-breaking --path $pd
+    $pdFail = $LASTEXITCODE
+    Set-Content -Path (Join-Path $pdMigrations '20261213000000_Notes.cs') -Value '// migration'
+    $pdMig = Get-DotnetOutput $StratumDll diff --base main --path $pd
+    $pdSvc = Get-DotnetOutput $StratumDll diff --base main --path $pdOrders
+    if ($pdText -like '*cambia Product.Price:decimal * Price:int  (rompe la API)*' -and $pdText -like '*quita la propiedad Product.Sku  (rompe la API)*' `
+        -and $pdText -like '*a*ade la propiedad Product.Stock:int  `[base de datos`]*' -and $pdText -like '*Order.Cancel(Reason:string)*' `
+        -and $pdText -like '*ciclo de vida de Order: Status*' -and $pdText -like '*Orders: cambia la base de datos y el PR no trae migraci*' `
+        -and $pdText -like '*revisan @acme/pedidos @luis*' -and $pdText -like '*Catalog (catalog)  * revisan @acme/plataforma*' -and $pdFail -eq 1 `
+        -and $pdMd.StartsWith('<!-- stratum:plan -->') -and $pdMd.Contains('#### Orders (`orders`)') -and $pdMd -like '*rompe la API*' `
+        -and $pdMig -notlike '*no trae migraci*' -and $pdMig -like '*trae una migraci*n de EF Core*' -and $pdSvc -like 'Orders (.)*' -and $pdSvc -notlike '*Catalog*') {
+        Pass 'diff: the plan of the change against main (what breaks the API, the database without migration, who reviews; markdown for the PR)'
+    } else { "$pdText`n$pdMig`n$pdSvc" | Out-String -Width 400 | Write-Host; Fail 'stratum diff' }
+
+    $ci = Get-Content (Join-Path $pdOrders '.github\workflows\ci.yml') -Raw
+    if ($ci.Contains('diff --base "$BASE" --markdown') -and $ci.Contains('pull-requests: write') -and $ci.Contains("if: github.event_name == 'pull_request'")) {
+        Pass 'the CI comments the plan of the change on each pull request (stratum diff)'
+    } else { Fail 'plan job in the CI' }
 
     Step 'Optimistic concurrency (row version, ETag, If-Match -> 412)'
     $cc = Join-Path $Work 'concurrency'

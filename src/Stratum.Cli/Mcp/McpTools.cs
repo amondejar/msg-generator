@@ -30,6 +30,22 @@ internal sealed class McpTools(string root, string? packageSource)
         new("verify_generated", "Comprobar el código generado",
             "¿El código generado (*.g.cs del servicio; StratumServices.g.cs, gateway y backoffice del sistema) es exactamente el que generan los modelos (stratum.json)? Lista lo editado a mano, lo que no se regeneró tras cambiar un modelo y lo que sobra. Solo lee. Úsalo antes de un commit o para explicar un fallo del CI.",
             [], [], ReadOnly: true),
+        new("change_plan", "Plan del cambio de una rama",
+            "Qué cambia la rama actual en los modelos (stratum.json) de cada servicio respecto a la rama base de git (por defecto origin/main), como lo lee quien revisa el pull request: entidades, propiedades, operaciones, enumerados, ciclo de vida, features...; qué rompe la API (💥) o los eventos que escuchan otros servicios, qué cambia la base de datos y si falta la migración, y quién revisa cada servicio (responsables). Incluye lo no confirmado. Solo lee. Es lo que el CI comenta en cada pull request.",
+            new JsonObject
+            {
+                ["base"] = Text("Rama o commit base (origin/main, main, un sha). Por defecto, la rama principal del remoto."),
+            }, [], ReadOnly: true),
+        new("set_owners", "Responsables de un servicio",
+            "Quién es responsable de un servicio (o del sistema: AppHost, gateway, backoffice): @usuario, @organización/equipo o un email. Stratum lo guarda (stratum.json o stratum.workspace.json) y escribe .github/CODEOWNERS (el del servicio y el del sistema), así GitHub les pide revisar los pull requests que lo tocan. Sin owners ni clear, lista los responsables. Sin apply, solo dice qué haría.",
+            new JsonObject
+            {
+                ["service"] = Text("Servicio (nombre o carpeta). Sin él y sin system, lista los de todo el sistema."),
+                ["system"] = Bool("Los responsables del sistema en lugar de los de un servicio."),
+                ["owners"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Responsables (@ana, @acme/pedidos, ana@acme.com). Sustituyen a los que tenga." },
+                ["clear"] = Bool("Quitar sus responsables."),
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
         new("resolve_merge", "Resolver una fusión de git",
             "Después de un git merge, rebase o cherry-pick con conflictos: fusiona los stratum.json de las dos ramas por significado (entidades, propiedades, enumerados, operaciones... por nombre; los renombrados de una rama se respetan en la otra), regenera el código generado de los servicios y el sistema (AppHost, .slnx, gateway, backoffice) y rehace el ModelSnapshot de EF si las dos ramas traen migraciones. Lo resuelto se añade a git; dice qué queda (código del usuario) y qué cambios del modelo chocan: entonces pregunta al usuario y repite con \"prefer\". " + PlanNote,
             new JsonObject
@@ -485,6 +501,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "check_event_contracts" => EventContractsOutcome(),
             "resolve_merge" => ResolveMerge(args, apply),
             "verify_generated" => VerifyGenerated(),
+            "change_plan" => ChangePlan(args),
+            "set_owners" => SetOwners(args, apply),
             "get_asyncapi" => AsyncApi(args["save"]?.GetValue<bool>() ?? false),
             "get_specification" => Specification(args),
             "generate_docs" => Cli(apply, ["spec", "--path", string.IsNullOrWhiteSpace(args["service"]?.GetValue<string>()) ? root : Folder(args, "service")]),
@@ -1113,6 +1131,31 @@ internal sealed class McpTools(string root, string? packageSource)
         var output = new StringWriter();
         global::Stratum.Cli.Cli.Run(["verify", "--path", root], output);
         return new(output.ToString().TrimEnd());
+    }
+
+    /// <summary>stratum diff against the base branch.</summary>
+    private ToolOutcome ChangePlan(JsonObject args) => Run(["diff", "--path", root, .. Optional(args, "base", "--base")]);
+
+    /// <summary>stratum owners: lists them, or sets them (with apply) in the service or the system.</summary>
+    private ToolOutcome SetOwners(JsonObject args, bool apply)
+    {
+        var target = args["system"]?.GetValue<bool>() == true ? ["--system", "--path", root]
+            : args["service"] is JsonValue service && service.TryGetValue<string>(out var name) && name.Length > 0 ? ["--path", Folder(args, "service")]
+            : new[] { "--path", root };
+        var owners = (args["owners"] as JsonArray ?? []).Select(o => o!.GetValue<string>()).ToList();
+        var clear = args["clear"]?.GetValue<bool>() == true;
+        if (owners.Count == 0 && !clear)
+        {
+            return Run(["owners", .. target]);
+        }
+
+        if (!apply)
+        {
+            var list = clear ? "ninguno" : string.Join(' ', CodeOwners.Parse(owners));
+            return new($"Responsables: {list}. Se guardarían y se reescribiría .github/CODEOWNERS. Repite con \"apply\": true.");
+        }
+
+        return Run(clear ? ["owners", "clear", .. target] : ["owners", "set", .. owners, .. target]);
     }
 
     /// <summary>stratum merge: its report whatever is left (exit code 1 means "there is something left for you").</summary>

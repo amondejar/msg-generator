@@ -1263,7 +1263,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" && grep -q '"name":"set_lifecycle"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" && grep -q '"name":"set_lifecycle"' <<<"$MCP_OUT" && grep -q '"name":"change_plan"' <<<"$MCP_OUT" && grep -q '"name":"set_owners"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"
@@ -1369,6 +1369,56 @@ VF_OUT=$("${MSG[@]}" verify --path "$VF/catalog") && VF_CODE=0 || VF_CODE=$?
 [[ $VF_CODE == 1 ]] && grep -q "generado con Stratum 0.1.0" <<<"$VF_OUT" && grep -q "con la versión de Stratum que lo generó" <<<"$VF_OUT" \
   && pass "verify: a service of another Stratum version asks to verify it with that version (as the CI does)" \
   || { echo "$VF_OUT"; fail "stratum verify with another version"; }
+
+echo "▶ Teams: owners (CODEOWNERS) and the plan of the change (stratum diff)"
+PD="$WORK/plan"; mkdir -p "$PD"
+PGIT=(git -C "$PD" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
+"${MSG[@]}" new Orders -o "$PD/orders" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" enum add OrderStatus --values "Draft, Confirmed, Cancelled" --path "$PD/orders" >/dev/null
+"${MSG[@]}" add entity Order --path "$PD/orders" --props "Number:string, Status:OrderStatus" >/dev/null
+"${MSG[@]}" entity operation add Order Confirm --path "$PD/orders" >/dev/null
+"${MSG[@]}" new Catalog -o "$PD/catalog" --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Product --path "$PD/catalog" --props "Name:string, Price:decimal, Sku:string?" >/dev/null
+"${MSG[@]}" aspire --path "$PD" --name Shop >/dev/null
+mkdir -p "$PD/orders/src/Orders.Infrastructure/Migrations" && echo "// snapshot" > "$PD/orders/src/Orders.Infrastructure/Migrations/OrdersDbContextModelSnapshot.cs"
+echo "/docs/ @acme/docs" > "$PD/.github-CODEOWNERS.mine"
+"${PGIT[@]}" init -q && "${PGIT[@]}" add -A && "${PGIT[@]}" commit -qm base && "${PGIT[@]}" checkout -qb feature
+OW_SET=$("${MSG[@]}" owners set @acme/pedidos ana@acme.com --path "$PD/orders")
+"${MSG[@]}" owners set @acme/plataforma --system --path "$PD" >/dev/null
+mkdir -p "$PD/.github" && cat "$PD/.github-CODEOWNERS.mine" >> "$PD/.github/CODEOWNERS"
+"${MSG[@]}" owners set @acme/pedidos @luis --path "$PD/orders" >/dev/null   # again: the block is rewritten, your line stays
+OW_BAD=$("${MSG[@]}" owners set "no vale" --path "$PD/orders" 2>&1 || true)
+OW_LIST=$("${MSG[@]}" owners --path "$PD")
+"${MSG[@]}" entity update Product --path "$PD/catalog" --props "Name:string, Price:int, Stock:int" >/dev/null
+"${MSG[@]}" entity update Order --path "$PD/orders" --props "Number:string, Status:OrderStatus, Notes:string?" >/dev/null
+"${MSG[@]}" entity operation add Order Cancel --params "Reason:string" --path "$PD/orders" >/dev/null
+"${MSG[@]}" entity lifecycle Order --state Status --transition "Confirm: Draft -> Confirmed" --transition "Cancel: Draft, Confirmed -> Cancelled" --path "$PD/orders" >/dev/null
+PD_TEXT=$("${MSG[@]}" diff --base main --path "$PD")
+PD_MD=$("${MSG[@]}" diff --base main --markdown --path "$PD")
+"${MSG[@]}" diff --base main --fail-on-breaking --path "$PD" >/dev/null && PD_FAIL=0 || PD_FAIL=$?
+echo "// migration" > "$PD/orders/src/Orders.Infrastructure/Migrations/20261213000000_Notes.cs"
+PD_MIG=$("${MSG[@]}" diff --base main --path "$PD")
+PD_SVC=$("${MSG[@]}" diff --base main --path "$PD/orders")
+[[ "$OW_SET" == *"Responsables de Orders: @acme/pedidos ana@acme.com"* ]] && grep -q "no es un responsable válido" <<<"$OW_BAD" \
+  && grep -qx "\* @acme/plataforma" "$PD/.github/CODEOWNERS" && grep -qx "/orders/ @acme/pedidos @luis" "$PD/.github/CODEOWNERS" \
+  && grep -qx "/docs/ @acme/docs" "$PD/.github/CODEOWNERS" && [[ $(grep -c "stratum: responsables" "$PD/.github/CODEOWNERS") == 1 ]] \
+  && grep -qx "\* @acme/pedidos @luis" "$PD/orders/.github/CODEOWNERS" && grep -q '"owners": \[' "$PD/orders/stratum.json" \
+  && grep -q '"owners": \[' "$PD/stratum.workspace.json" && grep -q "Catalog (catalog): los del sistema" <<<"$OW_LIST" \
+  && pass "owners: each service's and the system's in .github/CODEOWNERS (Stratum's block; your lines stay), checked" \
+  || { echo "$OW_SET"; echo "$OW_LIST"; cat "$PD/.github/CODEOWNERS"; fail "stratum owners"; }
+grep -q "cambia Product.Price:decimal → Price:int  (rompe la API)" <<<"$PD_TEXT" && grep -q "quita la propiedad Product.Sku  (rompe la API)" <<<"$PD_TEXT" \
+  && grep -q "añade la propiedad Product.Stock:int  \[base de datos\]" <<<"$PD_TEXT" \
+  && grep -q "añade la operación Order.Cancel(Reason:string)" <<<"$PD_TEXT" && grep -q "ciclo de vida de Order: Status" <<<"$PD_TEXT" \
+  && grep -q "Orders: cambia la base de datos y el PR no trae migración" <<<"$PD_TEXT" && grep -q "revisan @acme/pedidos @luis" <<<"$PD_TEXT" \
+  && grep -q "Catalog (catalog)  · revisan @acme/plataforma" <<<"$PD_TEXT" && [[ $PD_FAIL == 1 ]] \
+  && head -1 <<<"$PD_MD" | grep -q "<!-- stratum:plan -->" && grep -q "^#### Orders (\`orders\`)" <<<"$PD_MD" && grep -q "💥 \*rompe la API\*" <<<"$PD_MD" \
+  && ! grep -q "no trae migración" <<<"$PD_MIG" && grep -q "trae una migración de EF Core" <<<"$PD_MIG" \
+  && grep -q "^Orders (.)" <<<"$PD_SVC" && ! grep -q Catalog <<<"$PD_SVC" \
+  && pass "diff: the plan of the change against main (what breaks the API, the database without migration, who reviews; markdown for the PR)" \
+  || { echo "$PD_TEXT"; echo "$PD_MIG"; echo "$PD_SVC"; fail "stratum diff"; }
+grep -q 'diff --base "$BASE" --markdown' "$PD/orders/.github/workflows/ci.yml" && grep -q "pull-requests: write" "$PD/orders/.github/workflows/ci.yml" \
+  && python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1])); assert d["jobs"]["plan"]["if"]' "$PD/orders/.github/workflows/ci.yml" \
+  && pass "the CI comments the plan of the change on each pull request (stratum diff)" || fail "plan job in the CI"
 
 echo "▶ Optimistic concurrency (row version, ETag, If-Match → 412)"
 CC="$WORK/concurrency"; mkdir -p "$CC"

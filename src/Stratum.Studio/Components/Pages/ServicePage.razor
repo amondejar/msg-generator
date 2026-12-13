@@ -151,6 +151,16 @@ else
             </div>
         </section>
 
+        <section class="stack" aria-labelledby="h-owners">
+            <h2 class="section" id="h-owners">@L("Responsables", "Owners")</h2>
+            <span class="hint">@L(@<text>Quién revisa sus cambios: <span class="mono">@@usuario</span>, <span class="mono">@@organización/equipo</span> o un email. Stratum los escribe en <span class="mono">.github/CODEOWNERS</span> (el del servicio y el del sistema) y GitHub les pide revisar cada pull request que lo toca. El plan del cambio del PR los nombra.</text>,
+                                  @<text>Who reviews its changes: <span class="mono">@@user</span>, <span class="mono">@@organization/team</span> or an email. Stratum writes them to <span class="mono">.github/CODEOWNERS</span> (the service's and the system's) and GitHub asks them to review each pull request that touches it. The pull request's change plan names them.</text>)</span>
+            <label class="field" style="max-width: 520px">
+                @L("Responsables", "Owners")
+                <input type="text" placeholder="@@acme/pedidos @@ana" value="@draft.Owners" @onchange="e => { draft.Owners = e.Value?.ToString() ?? string.Empty; State.Recompute(); }" />
+            </label>
+        </section>
+
         <section class="stack" aria-labelledby="h-next">
             <h2 class="section" id="h-next">@L("Del servicio", "Of the service")</h2>
             <div class="actions">

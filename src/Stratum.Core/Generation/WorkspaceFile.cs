@@ -25,6 +25,11 @@ public sealed class WorkspaceFile
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public GitHubSettings? GitHub { get; set; }
 
+    /// <summary>Owners of the system's own files (AppHost, gateway, backoffice) and of the services without their own (CODEOWNERS "*").</summary>
+    [JsonPropertyName("owners")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Owners { get; set; }
+
     public static WorkspaceFile Load(string root)
     {
         var path = Path.Combine(root, FileName);
@@ -117,6 +122,15 @@ public sealed class WorkspaceFile
         var rootFull = Path.GetFullPath(root);
         var file = Load(rootFull);
         file.GitHub = settings;
+        Save(rootFull, file);
+    }
+
+    /// <summary>Sets the system's owners (empty: none).</summary>
+    public static void SaveOwners(string root, IReadOnlyList<string> owners)
+    {
+        var rootFull = Path.GetFullPath(root);
+        var file = Load(rootFull);
+        file.Owners = owners.Count == 0 ? null : [.. owners];
         Save(rootFull, file);
     }
 

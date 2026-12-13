@@ -37,3 +37,31 @@ jobs:
       - name: Docker image
         run: docker build -t {{service-kebab}}:${{ github.sha }} .
       # @stratum:end
+
+  # The plan of the change on the pull request: what it changes in the model, what breaks, who reviews.
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Plan of the change (stratum diff)
+        continue-on-error: true   # a fork's pull request can't comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: origin/${{ github.base_ref }}
+        run: |
+          dotnet tool install StratumKit.Cli --tool-path "$RUNNER_TEMP/stratum" --version "$(jq -r .stratumVersion stratum.json)"
+          "$RUNNER_TEMP/stratum/stratum" diff --base "$BASE" --markdown > "$RUNNER_TEMP/plan.md"
+          cat "$RUNNER_TEMP/plan.md" >> "$GITHUB_STEP_SUMMARY"
+          gh pr comment "$PR" --edit-last --body-file "$RUNNER_TEMP/plan.md" 2>/dev/null || gh pr comment "$PR" --body-file "$RUNNER_TEMP/plan.md"

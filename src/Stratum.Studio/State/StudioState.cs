@@ -439,6 +439,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         var before = HasEntitiesInDatabase(full);
         plan.Apply();
         WorkspaceFile.Add(Workspace, full);   // no-op inside the workspace
+        CodeOwners.Update(full);              // its owners, in its CODEOWNERS and the system's
         Reload();
         LastMessage = L($"✔ {count} archivo(s) escritos en {full}", $"✔ {count} file(s) written in {full}")
             + (plan.Consumers.Count == 0 ? string.Empty
@@ -976,6 +977,17 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         if (draft.IsNew && draft.IsWorker)
         {
             definition = ServiceKinds.AsWorker(definition, draft.Provider);
+        }
+
+        // Its owners (CODEOWNERS, written when applying).
+        try
+        {
+            var owners = CodeOwners.Parse([draft.Owners]);
+            definition = definition with { Service = definition.Service with { Owners = owners.Count == 0 ? null : owners } };
+        }
+        catch (StratumException ex)
+        {
+            errors.Add(ex.Message);
         }
 
         // Enumerations first: entity properties may use them.

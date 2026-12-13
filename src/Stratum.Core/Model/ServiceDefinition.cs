@@ -146,6 +146,12 @@ public sealed record ServiceInfo
 {
     /// <summary>PascalCase service name, e.g. <c>Orders</c>. Used for namespaces and project names.</summary>
     public required string Name { get; init; }
+
+    /// <summary>
+    /// Who owns the service ("@alice", "@acme/payments", an email): its lines of .github/CODEOWNERS, so GitHub asks them
+    /// to review the pull requests that touch it ("stratum owners set"). Null when it has none.
+    /// </summary>
+    public IReadOnlyList<string>? Owners { get; init; }
 }
 
 /// <summary>

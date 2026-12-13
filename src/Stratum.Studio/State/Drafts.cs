@@ -265,6 +265,9 @@ public sealed class ServiceDraft
 
     public FeatureSet Features { get; set; } = new();
 
+    /// <summary>Its owners as typed ("@alice @acme/payments"): its lines of .github/CODEOWNERS.</summary>
+    public string Owners { get; set; } = string.Empty;
+
     /// <summary>Scheduled jobs being edited (name and interval as typed).</summary>
     public List<JobDraft> Jobs { get; } = [];
 
@@ -376,6 +379,7 @@ public sealed class ServiceDraft
             OriginalSchema = definition.Persistence?.Schema,
             Broker = definition.Messaging?.Broker,
             StratumVersion = definition.StratumVersion,
+            Owners = string.Join(' ', definition.Service.Owners ?? []),
         };
         draft.Entities.AddRange(definition.Entities.Select(e => EntityDraft.From(e)));
         draft.Enums.AddRange((definition.Enums ?? []).Select(EnumDraft.From));

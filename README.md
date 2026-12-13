@@ -327,6 +327,36 @@ Cada versión de Stratum genera su código, así que un servicio se verifica con
 
 Asistentes de IA: `verify_generated`.
 
+## Responsables y plan del cambio en cada PR (`stratum owners`, `stratum diff`) (0.75)
+
+```bash
+stratum owners set @acme/pedidos ana@acme.com --path orders   # responsables de un servicio
+stratum owners set @acme/plataforma --system                  # los del sistema (AppHost, gateway, backoffice, el resto)
+stratum owners                                                # quién es responsable de qué
+stratum diff                    # qué cambia tu rama en los modelos respecto a origin/main (o --base <rama>)
+stratum diff --markdown         # lo mismo, para un comentario de PR; --fail-on-breaking: código 1 si rompe algo
+```
+
+**Responsables.** Se guardan en el `stratum.json` del servicio (`service.owners`) y en `stratum.workspace.json` los
+del sistema. Stratum escribe con ellos `.github/CODEOWNERS`: el del sistema (`* @acme/plataforma` y una línea
+`/orders/ …` por servicio) y el de cada servicio, que le sirve si tiene repositorio propio. GitHub pide su revisión en
+cada pull request que toca su carpeta. Stratum solo reescribe su bloque del archivo; lo que añadas después del bloque
+es tuyo y manda sobre él. En el Studio: **Servicio → Responsables**; en MCP: `set_owners`.
+
+**Plan del cambio.** `stratum diff` compara el modelo de cada servicio con el de la rama base de git (lo confirmado y
+lo que no) y lo cuenta como lo lee quien revisa:
+- entidades, propiedades, operaciones, enumerados, tipos, ciclo de vida, features, suscripciones, réplicas y jobs que
+  se añaden, quitan o cambian;
+- lo que **rompe la API** (💥): una propiedad o una operación que se quita, un tipo que cambia, un texto obligatorio
+  nuevo; y los **eventos** que escuchan otros servicios y se rompen (como `stratum events check`);
+- lo que cambia la **base de datos** (🗄️) y, si el servicio usa migraciones y la rama no trae ninguna, el aviso;
+- quién revisa cada servicio (sus responsables, o los del sistema).
+
+El CI lo comenta en cada pull request: el workflow del sistema (y el `ci.yml` de un servicio nuevo) tiene un job
+`plan` que ejecuta `stratum diff --markdown` contra la rama base y deja **un** comentario, que edita en cada push
+(también queda en el resumen del job). Los servicios que ya tienes lo reciben con `stratum github` (workflows del
+sistema); el `ci.yml` de un servicio es tuyo: copia el job `plan` de uno nuevo. En MCP: `change_plan`.
+
 ## `stratum aspire`
 
 En la carpeta que contiene tus servicios:
@@ -1845,7 +1875,8 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
-69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2 ✅ (0.72): `stratum verify` y comprobaciones en los pull requests (verify y `stratum events check` en el CI generado, lo generado plegado con `.gitattributes`). Fase 3 ⏳: el plan del cambio comentado en el PR y responsables por servicio.
+69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2 ✅ (0.72): `stratum verify` y comprobaciones en los pull requests (verify y `stratum events check` en el CI generado, lo generado plegado con `.gitattributes`). Fase 3 ✅ (0.75): responsables por servicio (`stratum owners`, CODEOWNERS) y el plan del cambio comentado en cada PR (`stratum diff`).
 70. ✅ Concurrencia optimista (0.73): versión de fila por entidad (xmin / rowversion), ETag e If-Match en la API (412), y el backoffice la envía y ofrece recargar.
 71. ✅ Ciclo de vida del agregado (0.74): estados y transiciones por operación (`stratum entity lifecycle`), con su comprobación en el dominio (422), el diagrama en el Studio y la especificación, y en el backoffice solo las operaciones posibles en el estado actual. Después: el backoffice en la prueba e2e con navegador; sagas; auditoría.
+72. ✅ Equipos, fase 3 (0.75): responsables de cada servicio y del sistema en `.github/CODEOWNERS` (`stratum owners`, Studio, MCP) y el plan del cambio de cada pull request (`stratum diff`: qué cambia en los modelos, qué rompe la API o los eventos, la base de datos sin migración y quién revisa), comentado por el CI.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
