@@ -91,6 +91,13 @@
 
         .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
         .card { padding: 14px 16px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text); text-align: left; font: inherit; }
+        /* Lifecycle of an aggregate (Entities): one card per state, in the enum's order, with what leaves it. */
+        .lifecycle { display: flex; flex-wrap: wrap; gap: 10px; }
+        .lifecycle-state { display: flex; flex-direction: column; gap: 4px; min-width: 150px; padding: 10px 12px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); }
+        .lifecycle-state.initial { border-color: var(--accent, #7C5CFF); }
+        .lifecycle-state.final { opacity: .85; border-style: dashed; }
+        .lifecycle-name { font-weight: 600; }
+        .lifecycle-exit { font-size: 12.5px; color: var(--muted, #9aa0aa); }
         button.card, a.card { cursor: pointer; text-decoration: none; display: flex; flex-direction: column; gap: 6px; }
         .card.selected { border-color: var(--accent); background: var(--accent-bg); }
         .card.new { border-color: var(--warn); }

@@ -166,7 +166,7 @@ public static partial class BackofficeGenerator
                     ["label"] = Label(other.Backoffice, other.Name, Humanize(other.Plural)) + (other.References.Count(x => x.References == entity.Name) > 1 ? $" ({Humanize(StripId(r.Name))})" : string.Empty),
                 }))
             .ToList();
-        return new JsonObject
+        var model = new JsonObject
         {
             ["name"] = entity.Name,
             ["key"] = $"{service.ResourceName}.{entity.Name}",
@@ -191,6 +191,23 @@ public static partial class BackofficeGenerator
                 ["params"] = new JsonArray([.. o.Parameters.Select(p => (JsonNode)Field(p, service, services, null))]),
             })]),
         };
+
+        // Only with a lifecycle, so the model of the rest stays as it was.
+        if (entity.Lifecycle is { } lifecycle)
+        {
+            model["lifecycle"] = new JsonObject
+            {
+                ["field"] = JsonName(lifecycle.Property),
+                ["transitions"] = new JsonArray([.. lifecycle.Transitions.Select(x => (JsonNode)new JsonObject
+                {
+                    ["operation"] = x.Operation,
+                    ["from"] = new JsonArray([.. x.From.Select(f => (JsonNode)f)]),
+                    ["to"] = x.To,
+                })]),
+            };
+        }
+
+        return model;
     }
 
     /// <summary>A property as the API carries it: a single-value value object is its value; a reference knows its entity.</summary>

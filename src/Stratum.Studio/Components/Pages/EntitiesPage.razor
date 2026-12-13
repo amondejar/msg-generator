@@ -314,6 +314,44 @@ else
                         </div>
                     }
                 </section>
+
+                <section class="stack" aria-labelledby="h-lifecycle">
+                    <div class="row" style="justify-content: space-between; align-items: center">
+                        <h2 class="section" id="h-lifecycle" style="margin: 0">@L("Ciclo de vida", "Lifecycle")</h2>
+                        @if (entity.CanEdit)
+                        {
+                            <button type="button" class="btn btn-dashed" @onclick="() => lifecycleOpen = true">@(entity.Lifecycle is null ? L("+ Definir ciclo de vida", "+ Define lifecycle") : L("Editar ciclo de vida", "Edit lifecycle"))</button>
+                        }
+                    </div>
+                    @if (LifecycleStates(entity) is { Count: > 0 } states)
+                    {
+                        <span class="hint">@L(@<text>Su estado es <span class="mono">@entity.Lifecycle!.Property</span>: empieza en <span class="mono">@states[0].State</span> y solo lo cambian estas operaciones (fuera de sus estados, 422). Una actualización no lo cambia.</text>, @<text>Its state is <span class="mono">@entity.Lifecycle!.Property</span>: it starts in <span class="mono">@states[0].State</span> and only these operations change it (outside their states, 422). An update doesn't change it.</text>)</span>
+                        <div class="lifecycle" role="list">
+                            @foreach (var s in states)
+                            {
+                                <div class="lifecycle-state @(s.Initial ? "initial" : null) @(s.Exits.Count == 0 ? "final" : null)" role="listitem">
+                                    <span class="lifecycle-name mono">@s.State</span>
+                                    @if (s.Initial)
+                                    {
+                                        <span class="hint">@L("inicial", "initial")</span>
+                                    }
+                                    @if (s.Exits.Count == 0)
+                                    {
+                                        <span class="hint">@L("final", "final")</span>
+                                    }
+                                    @foreach (var (operation, to) in s.Exits)
+                                    {
+                                        <span class="lifecycle-exit"><span class="mono">@operation</span> → <span class="mono">@to</span></span>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <span class="hint">@L("Una máquina de estados: qué operación lleva al agregado de qué estados a cuál (Draft → Confirm → Confirmed). Stratum genera la comprobación, el cambio de estado y que el backoffice solo ofrezca lo posible.", "A state machine: which operation takes the aggregate from which states to which (Draft → Confirm → Confirmed). Stratum generates the check, the change of state and a backoffice that only offers what's possible.")</span>
+                    }
+                </section>
             }
         }
 
@@ -429,6 +467,10 @@ else
     {
         <BackofficeDialog Entity="entity" HasBackoffice="State.HasBackoffice" OnSaved="() => { backofficeOpen = false; State.Recompute(); }" OnClose="() => backofficeOpen = false" />
     }
+    @if (entity is not null && lifecycleOpen)
+    {
+        <LifecycleDialog Entity="entity" Enums="draft.Enums" OnSaved="() => { lifecycleOpen = false; State.Recompute(); }" OnClose="() => lifecycleOpen = false" />
+    }
 
     @if (enumEditor is not null)
     {
@@ -449,6 +491,25 @@ else
 
     // The open dialogs (at most one per kind; an enum or item type dialog can open on top of the property one).
     private bool backofficeOpen;
+    private bool lifecycleOpen;
+
+    /// <summary>The lifecycle as the editor has it: each state of its enumeration (in order) and the operations that leave it.</summary>
+    private IReadOnlyList<LifecycleDiagram.StateRow> LifecycleStates(EntityDraft entity)
+    {
+        if (entity.Lifecycle is not { } lifecycle
+            || entity.Properties.FirstOrDefault(p => p.Name.Trim() == lifecycle.Property)?.Enum is not { } enumName
+            || State.Current?.Enums.FirstOrDefault(e => e.Name == enumName) is not { } enumeration)
+        {
+            return [];
+        }
+
+        var values = enumeration.Values.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return [.. values.Select((state, i) =>
+        {
+            var exits = lifecycle.Transitions.Where(t => t.From.Contains(state)).Select(t => (t.Operation, t.To)).ToList();
+            return new LifecycleDiagram.StateRow(state, i == 0, exits.Count == 0, exits);
+        })];
+    }
     private EntityEditors.PropertyEditor? propertyEditor;
     private EntityEditors.OperationEditor? operationEditor;
     private EntityEditors.EnumEditor? enumEditor;

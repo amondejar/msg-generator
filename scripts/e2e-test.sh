@@ -90,7 +90,11 @@ mkdir -p "$SYS"
   "${MSG[@]}" events on Product --path catalog
   "${MSG[@]}" cache on --path catalog
   "${MSG[@]}" new Orders -o orders --architecture clean-ddd --package-source "$PKGS" --no-tests
-  "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int" --path orders
+  "${MSG[@]}" enum add OrderStatus --values "Draft, Confirmed, Cancelled" --path orders
+  "${MSG[@]}" add entity Order --props "ProductId:guid, Quantity:int, Status:OrderStatus" --path orders
+  "${MSG[@]}" entity operation add Order Confirm --path orders
+  "${MSG[@]}" entity operation add Order Cancel --params "Reason:string" --path orders
+  "${MSG[@]}" entity lifecycle Order --state Status --transition "Confirm: Draft -> Confirmed" --transition "Cancel: Draft, Confirmed -> Cancelled" --path orders
   "${MSG[@]}" messaging on --broker kafka --path orders
   "${MSG[@]}" replica add catalog Product --fields "Name, Price" --path orders
   "${MSG[@]}" new Mailer -o mailer --worker --package-source "$PKGS" --no-tests
@@ -198,6 +202,19 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- |
   && [[ "$(code -X DELETE "$GATEWAY/api/v1/orders/$ORDER" -H "If-Match: \"${OV}9\"")" == 412 ]] && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] \
   && pass "concurrency: ETag/rowVersion; If-Match saves while it matches, an old one is refused (412) in both architectures" \
   || fail "concurrency: $(head -c 400 "$WORK/body")"
+# Lifecycle (0.74): a new order starts in Draft; an operation outside its states is refused (422) and changes nothing,
+# inside them it moves the state; an update can't change it.
+[[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] && [[ "$(json 'd["status"]')" == Draft ]] \
+  && [[ "$(code -X POST "$GATEWAY/api/v1/orders/$ORDER/confirm" -H 'Content-Type: application/json' -d '{}')" == 204 ]] \
+  && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] && [[ "$(json 'd["status"]')" == Confirmed ]] \
+  && [[ "$(code -X POST "$GATEWAY/api/v1/orders/$ORDER/confirm" -H 'Content-Type: application/json' -d '{}')" == 422 ]] \
+  && grep -q "Confirm needs Status Draft (it is Confirmed)" "$WORK/body" \
+  && [[ "$(code -X PUT "$GATEWAY/api/v1/orders/$ORDER" -H 'Content-Type: application/json' -d "{\"productId\":\"$PRODUCT\",\"quantity\":3,\"status\":\"Draft\"}")" == 422 ]] \
+  && [[ "$(code -X POST "$GATEWAY/api/v1/orders/$ORDER/cancel" -H 'Content-Type: application/json' -d '{"reason":"No stock"}')" == 204 ]] \
+  && [[ "$(code -X POST "$GATEWAY/api/v1/orders/$ORDER/cancel" -H 'Content-Type: application/json' -d '{"reason":"Again"}')" == 422 ]] \
+  && [[ "$(code "$GATEWAY/api/v1/orders/$ORDER")" == 200 ]] && [[ "$(json 'd["status"]')" == Cancelled && "$(json 'd["quantity"]')" == 2 ]] \
+  && pass "lifecycle: Draft → Confirm → Cancel; outside its states an operation (or an update of the state) is 422" \
+  || fail "lifecycle: $(head -c 400 "$WORK/body")"
 
 # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
 RECEIVED=""

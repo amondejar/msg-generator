@@ -202,6 +202,13 @@ function sections(entity: EntityModel): { title: string | null; fields: FieldMod
   return rest.length ? [...result, { title: t("Otros", "Other"), fields: rest }] : result;
 }
 
+/** The states an operation needs when the row is in none of them (its button is off), or null when it can run. */
+function blockedBy(entity: EntityModel, operation: OperationModel, row: Row): string[] | null {
+  const transition = entity.lifecycle?.transitions.find((x) => x.operation === operation.name);
+  if (!transition || !entity.lifecycle) return null;
+  return transition.from.includes(String(row[entity.lifecycle.field])) ? null : transition.from;
+}
+
 export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
   const { entity, service, model } = ctx;
   const env = envOf(ctx);
@@ -245,9 +252,14 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
           <h1>{displayOf(entity, row)}</h1>
         </div>
         <div className="bo-actions">
-          {entity.operations.map((op) => (
-            <button key={op.name} type="button" className="bo-button" onClick={() => setOperation(op)}>{op.label}</button>
-          ))}
+          {entity.operations.map((op) => {
+            // Outside its states the API says no (422): the button says why instead.
+            const needs = blockedBy(entity, op, row);
+            return (
+              <button key={op.name} type="button" className="bo-button" disabled={needs !== null} onClick={() => setOperation(op)}
+                title={needs ? t(`Solo desde ${needs.join(" o ")}`, `Only from ${needs.join(" or ")}`) : undefined}>{op.label}</button>
+            );
+          })}
           <Link className="bo-button bo-primary" to={`${path}/${id}/edit`}>{t("Editar", "Edit")}</Link>
           <button type="button" className="bo-button bo-danger" onClick={() => setDeleting(true)}>{t("Borrar", "Delete")}</button>
         </div>
@@ -454,7 +466,14 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
       {sections(entity).map((section, i) => (
         <fieldset key={i} className="bo-card">
           {section.title ? <legend>{section.title}</legend> : null}
-          {section.fields.map((f) => (
+          {section.fields.map((f) => f.name === entity.lifecycle?.field ? (
+            // The state isn't edited: a new one starts in the first value and only its operations change it.
+            <div key={f.name} className="bo-field">
+              <label>{f.label}</label>
+              <input readOnly disabled value={values[f.name] === null || values[f.name] === undefined ? "" : String(values[f.name])} />
+              <div className="bo-note">{t("Lo cambian sus operaciones.", "Its operations change it.")}</div>
+            </div>
+          ) : (
             <FieldRow key={f.name} env={env} field={f} value={values[f.name]} error={errors[f.name]} onChange={(v) => set(f.name, v)} />
           ))}
         </fieldset>

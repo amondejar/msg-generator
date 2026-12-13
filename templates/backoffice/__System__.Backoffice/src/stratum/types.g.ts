@@ -48,6 +48,15 @@ export interface EntityModel {
   /** Entities that point to this one: a tab of the detail, filtered (?customerId=). */
   children: { entity: string; filter: string; label: string }[];
   operations: OperationModel[];
+  /** Its state machine (clean-ddd "lifecycle"): the field that is its state and what each operation needs and does. */
+  lifecycle?: LifecycleModel;
+}
+
+export interface LifecycleModel {
+  /** The state field, as in the API's JSON: "status". A new one starts in the first value of its enumeration. */
+  field: string;
+  /** Per operation, the states it can run from and the one it leaves; an operation not listed can always run. */
+  transitions: { operation: string; from: string[]; to: string }[];
 }
 
 export type FieldKind =

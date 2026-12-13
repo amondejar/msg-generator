@@ -1250,7 +1250,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try { $mcpOut = @($mcpIn | & dotnet $StratumDll mcp --path $sys 2>$null | ForEach-Object { "$_" }) }
     finally { $ErrorActionPreference = $eap }
     $mcpText = $mcpOut -join "`n"
-    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
+    if ($mcpOut.Count -eq 5 -and $mcpText -like '*"protocolVersion":"2025-11-25"*' -and $mcpText -like '*"name":"subscribe"*' -and $mcpText -like '*"name":"add_relation"*' -and $mcpText -like '*"name":"scenario_run"*' -and $mcpText -like '*"name":"resolve_merge"*' -and $mcpText -like '*"name":"verify_generated"*' -and $mcpText -like '*"name":"set_lifecycle"*' -and (Get-Content (Join-Path $sys 'orders\stratum.json') -Raw) -notlike '*ParentId*' -and $mcpText -like '*"structuredContent":{"root"*' -and -not (Test-Path (Join-Path $sys 'orders\src\Orders.Api\Features\Coupons'))) {
         Pass 'MCP server: handshake, tools, plan without writing'
     } else { $mcpText | Out-String -Width 400 | Write-Host; Fail 'MCP server' }
     $legacy = Join-Path $sys 'legacy'
@@ -1775,6 +1775,27 @@ components:
     if ($out -like '*Author (/api/v1/authors): FullName:string, Born:date?*' -and $out -like '*Book (/api/v1/books): Title:string, AuthorId:Author, Pages:int?*' -and $out -like '*Lend(Member:string)*BookLent*' -and $out -like '*Pages:int?, Tags:string`[`]*' -and $out -like '*GET /stats*' -and (Test-Path (Join-Path $Work 'imported\src\LibraryAPI.Domain\Books\Book.Lend.cs'))) {
         Pass 'import openapi: entities, references, operations and a report of the rest'
     } else { $out | Out-String -Width 400 | Write-Host; Fail 'import openapi' }
+    # Lifecycle of an aggregate (clean-ddd): the state, its transitions per operation and their checks (built and tested below).
+    $imp = Join-Path $Work 'imported'
+    $ibd = Join-Path $imp 'src\LibraryAPI.Domain\Books'
+    Invoke-Dotnet $StratumDll enum add BookState --values 'OnShelf, Lent, Lost' --path $imp
+    Invoke-Dotnet $StratumDll entity update Book --props 'Title:string, AuthorId:Author, Pages:int?, Tags:string[], State:BookState' --path $imp
+    Invoke-Dotnet $StratumDll entity operation add Book Return --path $imp
+    $lcBad = Get-DotnetOutput $StratumDll entity lifecycle Book --state State --transition 'Lend: OnShelf -> Gone' --path $imp
+    $lcOut = Get-DotnetOutput $StratumDll entity lifecycle Book --state State --transition 'Lend: OnShelf -> Lent' --transition 'Return: Lent -> OnShelf' --path $imp
+    Invoke-Dotnet $StratumDll spec --path $imp
+    $lcOps = Get-Content (Join-Path $ibd 'BookOperations.g.cs') -Raw
+    $lcEntity = Get-Content (Join-Path $ibd 'Book.g.cs') -Raw
+    $lcHandler = Get-Content (Join-Path $imp 'src\LibraryAPI.Application\Books\BookOperations.g.cs') -Raw
+    $lcSpec = Get-Content (Join-Path $imp 'docs\especificacion.g.md') -Raw
+    $null = Get-DotnetOutput $StratumDll verify --path $imp
+    $lcVerified = $LASTEXITCODE -eq 0
+    if ($lcOut -like '*OnShelf (inicial): Lend * Lent*' -and $lcOut -like '*Lost: final*' -and $lcBad -like "*'Gone' no es un valor de BookState*" `
+        -and $lcOps.Contains('public bool CanLend => State is BookState.OnShelf;') -and $lcOps.Contains('throw new DomainException($"Return needs State Lent (it is {State}).");') `
+        -and $lcHandler.Contains('entity.PerformLend(command.Member);') -and $lcEntity.Contains('if (state != BookState.OnShelf)') `
+        -and $lcSpec.Contains('OnShelf --> Lent: Lend') -and $lcVerified) {
+        Pass 'entity lifecycle: states and transitions with their checks, the diagram and the specification'
+    } else { "$lcOut`n$lcBad" | Out-String -Width 400 | Write-Host; Fail 'entity lifecycle' }
 
     Step 'stratum upgrade: services from before 0.22 (Msg.*, msg.json)'
     $old = Join-Path $Work 'oldnames'

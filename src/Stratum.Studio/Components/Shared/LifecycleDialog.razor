@@ -1,0 +1,168 @@
+@* The lifecycle of an aggregate (stratum.json: "lifecycle"; the CLI's "stratum entity lifecycle"): which enum property is
+   its state (a new one starts in its first value) and, for each operation, from which states it can run and in which
+   state it leaves the aggregate. *@
+<Modal Title="@L($"Ciclo de vida de {Entity.Name}", $"Lifecycle of {Entity.Name}")"
+       Subtitle="@L("Se guarda en su stratum.json y se aplica con el resto de cambios. Fuera de sus estados, una operación responde 422; una actualización no cambia el estado.", "Saved in its stratum.json and applied with the rest of the changes. Outside its states an operation answers 422; an update doesn't change the state.")"
+       Error="@(attempted ? Error : null)" Width="760" OnSave="Save" OnClose="OnClose">
+    @if (States.Count == 0)
+    {
+        <span class="hint">@L(@<text>Hace falta una propiedad de tipo enumerado, no opcional, que sea su estado (por ejemplo <span class="mono">Status: # @(Entity.Name)Status</span> con <span class="mono">Draft, Confirmed, Cancelled</span>).</text>, @<text>It needs a non-optional enumeration property to be its state (for example <span class="mono">Status: # @(Entity.Name)Status</span> with <span class="mono">Draft, Confirmed, Cancelled</span>).</text>)</span>
+    }
+    else
+    {
+        <label class="field">
+            @L("Estado", "State")
+            <select @bind="state">
+                <option value="">@L("Sin ciclo de vida", "No lifecycle")</option>
+                @foreach (var p in States)
+                {
+                    <option value="@p.Name">@p.Name (@p.Enum)</option>
+                }
+            </select>
+            @if (Values.Count > 0)
+            {
+                <span class="hint">@L($"Uno nuevo empieza en {Values[0]} (el primer valor de {Enum}; cambia su orden para cambiarlo).", $"A new one starts in {Values[0]} (the first value of {Enum}; reorder it to change that).")</span>
+            }
+        </label>
+
+        @if (Values.Count > 0)
+        {
+            <div class="stack" style="gap: 6px">
+                <span class="hint" style="font-weight: 600">@L("Transiciones", "Transitions") <span style="font-weight: 400">@L("(una operación sin estados de origen se puede hacer siempre y no cambia el estado)", "(an operation without source states can always run and doesn't change the state)")</span></span>
+                <div class="rows">
+                    @foreach (var operation in Operations)
+                    {
+                        var row = rows[operation];
+                        <div class="r" style="grid-template-columns: 130px 1fr 170px; align-items: center">
+                            <span class="mono">@operation</span>
+                            <span class="row" style="gap: 10px; flex-wrap: wrap">
+                                <span class="hint">@L("desde", "from")</span>
+                                @foreach (var value in Values)
+                                {
+                                    <label class="row" style="gap: 4px; align-items: center">
+                                        <input type="checkbox" checked="@row.From.Contains(value)" @onchange="e => Toggle(row.From, value, e.Value is true)" />
+                                        <span class="mono">@value</span>
+                                    </label>
+                                }
+                            </span>
+                            <select aria-label="@L($"Estado tras {operation}", $"State after {operation}")" @bind="row.To">
+                                <option value="">@L("→ (sin transición)", "→ (no transition)")</option>
+                                @foreach (var value in Values)
+                                {
+                                    <option value="@value">→ @value</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                </div>
+                @if (Operations.Count == 0)
+                {
+                    <span class="hint">@L("Añade antes sus operaciones (Confirm, Ship, Cancel…): cada transición es una operación.", "Add its operations first (Confirm, Ship, Cancel…): each transition is an operation.")</span>
+                }
+            </div>
+        }
+    }
+</Modal>
+
+@code {
+    private sealed class Row
+    {
+        public HashSet<string> From { get; } = new(StringComparer.Ordinal);
+
+        public string To { get; set; } = string.Empty;
+    }
+
+    private bool attempted;
+    private string state = string.Empty;
+    private readonly Dictionary<string, Row> rows = new(StringComparer.Ordinal);
+
+    [Parameter, EditorRequired] public EntityDraft Entity { get; set; } = default!;
+
+    /// <summary>The service's enumerations as they are now in the editor.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<EnumDraft> Enums { get; set; } = [];
+
+    [Parameter] public EventCallback OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    /// <summary>Properties that can be the state: a non-optional enumeration.</summary>
+    private IReadOnlyList<(string Name, string Enum)> States =>
+        [.. Entity.Properties.Where(p => p.Enum is not null && !p.Nullable && !p.List && !string.IsNullOrWhiteSpace(p.Name)).Select(p => (p.Name.Trim(), p.Enum!))];
+
+    private string? Enum => States.FirstOrDefault(s => s.Name == state).Enum;
+
+    private IReadOnlyList<string> Values =>
+        Enums.FirstOrDefault(e => e.Name == Enum)?.Values.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+
+    private IReadOnlyList<string> Operations =>
+        [.. Entity.Operations.Where(o => !string.IsNullOrWhiteSpace(o.Name)).Select(o => o.Name.Trim())];
+
+    protected override void OnInitialized()
+    {
+        state = Entity.Lifecycle?.Property ?? States.FirstOrDefault().Name ?? string.Empty;
+        foreach (var operation in Operations)
+        {
+            var row = new Row();
+            if (Entity.Lifecycle?.Transitions.FirstOrDefault(t => t.Operation == operation) is { } transition)
+            {
+                row.From.UnionWith(transition.From);
+                row.To = transition.To;
+            }
+
+            rows[operation] = row;
+        }
+    }
+
+    private LifecycleDefinition? Lifecycle => state.Length == 0 ? null : new LifecycleDefinition
+    {
+        Property = state,
+        Transitions = [.. Operations.Select(o => (Operation: o, Row: rows[o]))
+            .Where(x => x.Row.From.Count > 0 && x.Row.To.Length > 0)
+            .Select(x => new LifecycleTransition { Operation = x.Operation, From = [.. Values.Where(x.Row.From.Contains)], To = x.Row.To })],
+    };
+
+    private string? Error
+    {
+        get
+        {
+            if (state.Length == 0)
+            {
+                return null;
+            }
+
+            var incomplete = Operations.Where(o => rows[o].From.Count > 0 != rows[o].To.Length > 0).ToList();
+            if (incomplete.Count > 0)
+            {
+                return L($"{string.Join(", ", incomplete)}: marca desde qué estados y a cuál lleva (o ninguno de los dos).", $"{string.Join(", ", incomplete)}: tick the source states and pick the target (or neither).");
+            }
+
+            return Lifecycle!.Transitions.Count == 0
+                ? L("Marca al menos una transición, o elige «Sin ciclo de vida».", "Set at least one transition, or choose \"No lifecycle\".")
+                : null;
+        }
+    }
+
+    private static void Toggle(HashSet<string> set, string value, bool on)
+    {
+        if (on)
+        {
+            set.Add(value);
+        }
+        else
+        {
+            set.Remove(value);
+        }
+    }
+
+    private async Task Save()
+    {
+        attempted = true;
+        if (Error is not null)
+        {
+            return;
+        }
+
+        Entity.Lifecycle = Lifecycle;
+        await OnSaved.InvokeAsync();
+    }
+}

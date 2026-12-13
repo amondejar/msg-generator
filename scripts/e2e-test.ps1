@@ -160,7 +160,11 @@ try {
     Invoke-Dotnet $Stratum events on Product --path $catalog
     Invoke-Dotnet $Stratum cache on --path $catalog
     Invoke-Dotnet $Stratum new Orders -o $orders --architecture clean-ddd --package-source $Packages --no-tests
-    Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int' --path $orders
+    Invoke-Dotnet $Stratum enum add OrderStatus --values 'Draft, Confirmed, Cancelled' --path $orders
+    Invoke-Dotnet $Stratum add entity Order --props 'ProductId:guid, Quantity:int, Status:OrderStatus' --path $orders
+    Invoke-Dotnet $Stratum entity operation add Order Confirm --path $orders
+    Invoke-Dotnet $Stratum entity operation add Order Cancel --params 'Reason:string' --path $orders
+    Invoke-Dotnet $Stratum entity lifecycle Order --state Status --transition 'Confirm: Draft -> Confirmed' --transition 'Cancel: Draft, Confirmed -> Cancelled' --path $orders
     Invoke-Dotnet $Stratum messaging on --broker kafka --path $orders
     Invoke-Dotnet $Stratum replica add $catalog Product --fields 'Name, Price' --path $orders
     $mailer = Join-Path $sys 'mailer'
@@ -280,6 +284,23 @@ try {
         -and $orderRead.Json.rowVersion -and $orderDelete.Status -eq 412 -and $orderAgain.Status -eq 200) {
         Pass 'concurrency: ETag/rowVersion; If-Match saves while it matches, an old one is refused (412) in both architectures'
     } else { Fail "concurrency: $($v1.Status)/$($v1.ETag) $($saved.Status)/$($saved.ETag) $($stale.Status) $($staleDelete.Status) $($orderDelete.Status) $(Short $stale.Body)" }
+
+    # Lifecycle (0.74): a new order starts in Draft; an operation outside its states is refused (422) and changes nothing,
+    # inside them it moves the state; an update can't change it.
+    $orderUrl = "$gateway/api/v1/orders/$($order.Json.id)"
+    $draft = Call GET $orderUrl
+    $confirm = Call POST "$orderUrl/confirm" '{}'
+    $confirmed = Call GET $orderUrl
+    $confirmAgain = Call POST "$orderUrl/confirm" '{}'
+    $backToDraft = Call PUT $orderUrl ('{"productId":"' + $product + '","quantity":3,"status":"Draft"}')
+    $cancel = Call POST "$orderUrl/cancel" '{"reason":"No stock"}'
+    $cancelAgain = Call POST "$orderUrl/cancel" '{"reason":"Again"}'
+    $cancelled = Call GET $orderUrl
+    if ($draft.Json.status -eq 'Draft' -and $confirm.Status -eq 204 -and $confirmed.Json.status -eq 'Confirmed' `
+        -and $confirmAgain.Status -eq 422 -and $confirmAgain.Body -like '*Confirm needs Status Draft (it is Confirmed)*' -and $backToDraft.Status -eq 422 `
+        -and $cancel.Status -eq 204 -and $cancelAgain.Status -eq 422 -and $cancelled.Json.status -eq 'Cancelled' -and $cancelled.Json.quantity -eq 2) {
+        Pass 'lifecycle: Draft -> Confirm -> Cancel; outside its states an operation (or an update of the state) is 422'
+    } else { Fail "lifecycle: $($draft.Json.status) $($confirm.Status) $($confirmed.Json.status) $($confirmAgain.Status) $($backToDraft.Status) $($cancel.Status) $($cancelAgain.Status) $(Short $confirmAgain.Body)" }
 
     # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
     $processed = $false

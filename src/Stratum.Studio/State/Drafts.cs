@@ -197,6 +197,16 @@ public sealed class EntityDraft
     /// <summary>The settings it had when opened (to know whether they changed).</summary>
     public BackofficeSettings? OriginalBackoffice { get; init; }
 
+    /// <summary>Its lifecycle (clean-ddd: the state and which operation takes it from which states to which); null: none.</summary>
+    public LifecycleDefinition? Lifecycle { get; set; }
+
+    /// <summary>The lifecycle it had when opened.</summary>
+    public LifecycleDefinition? OriginalLifecycle { get; init; }
+
+    /// <summary>The lifecycle was changed in this edit (only then it's written: renames and removed operations follow it otherwise).</summary>
+    public bool LifecycleChanged =>
+        System.Text.Json.JsonSerializer.Serialize(Lifecycle) != System.Text.Json.JsonSerializer.Serialize(OriginalLifecycle);
+
     /// <summary>The backoffice settings were changed in this edit (only then they're written).</summary>
     public bool BackofficeChanged => !Equals(Json(Backoffice), Json(OriginalBackoffice));
 
@@ -229,6 +239,7 @@ public sealed class EntityDraft
         {
             Name = entity.Name, Plural = entity.Plural, IsNew = isNew, IsLegacy = !isNew && !entity.IsEditable, PublishEvents = entity.Publishes, Cache = entity.Cache != false,
             Backoffice = entity.Backoffice, OriginalBackoffice = isNew ? null : entity.Backoffice,
+            Lifecycle = entity.Lifecycle, OriginalLifecycle = isNew ? null : entity.Lifecycle,
         };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
         draft.Operations.AddRange((entity.Operations ?? []).Select(OperationDraft.From));

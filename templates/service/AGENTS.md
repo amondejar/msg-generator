@@ -41,6 +41,7 @@ stratum rule set Order.Number --max-length 20 --pattern "^[A-Z0-9-]+$" --example
 stratum replica add ../customers Customer --fields "Name"   # local copy of another service's entity, kept up to date by its events
 <!-- @stratum:if cleanDdd -->
 stratum entity operation add Order Cancel --params "Reason:string"
+stratum entity lifecycle Order --state Status --transition "Cancel: Draft, Paid -> Cancelled"   # state machine: 422 outside those states
 <!-- @stratum:end -->
 stratum migration review                              # after "dotnet ef migrations add": fixes renames, warns about data loss
 stratum migration undo [--revert]                     # undo the newest migration (asks the system database, not localhost:5432)

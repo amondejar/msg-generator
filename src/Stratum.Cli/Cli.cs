@@ -42,6 +42,9 @@ internal static partial class Cli
                                                  --publish: también evento de integración propio (OrderShipped)
           stratum entity operation publish <Entidad> <Operación> [--off] [--path] [--dry-run]
           stratum entity operation remove <Entidad> <Operación> [--path] [--dry-run]
+          stratum entity lifecycle <Entidad> [--state <Propiedad> --transition "Op: Origen, Origen -> Destino" ...] [--off]
+                                                 Ciclo de vida del agregado (clean-ddd): estado enumerado y qué operación
+                                                 lo lleva de qué estados a cuál (sin opciones: lo muestra)
           stratum entity convert <Entidad> [--path] [--dry-run]
                                                  Pasa una entidad anterior a 0.10 al formato editable
           stratum feature list|on|off <feature>... [--path <carpeta>] [--dry-run]
@@ -2660,6 +2663,11 @@ internal static partial class Cli
             return EntityOperations(args[1..], output);
         }
 
+        if (args[0] == "lifecycle")
+        {
+            return EntityLifecycle(args[1..], output);
+        }
+
         var action = args[0];
         string? name = null, props = null;
         var path = ".";
@@ -2972,6 +2980,80 @@ internal static partial class Cli
                 output.WriteLine();
                 output.WriteLine($"Úsalo como tipo de una propiedad: stratum entity update <Entidad> --props \"..., Status:{ServiceName.Normalize(name)}\"");
             }
+        }
+
+        return 0;
+    }
+
+    /// <summary>"stratum entity lifecycle": the state and transitions of an aggregate (clean-ddd); without options, shows them.</summary>
+    private static int EntityLifecycle(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum entity lifecycle <Entidad> [--state <Propiedad>] [--transition \"Op: Origen, Origen -> Destino\" ...] [--off] [--path] [--dry-run]";
+        string? name = null, state = null;
+        var transitions = new List<LifecycleTransition>();
+        var path = ".";
+        var dryRun = false;
+        var off = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--state": state = Value(args, ref i, args[i]); break;
+                case "--transition": transitions.Add(ServicePlanner.ParseTransition(Value(args, ref i, args[i]))); break;
+                case "--off": off = true; break;
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--dry-run": dryRun = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default:
+                    if (!args[i].StartsWith('-') && name is null)
+                    {
+                        name = args[i];
+                        break;
+                    }
+
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        if (name is null)
+        {
+            throw new StratumException(usage);
+        }
+
+        var current = ServicePlanner.Load(path);
+        var entity = ServicePlanner.FindEntity(current, name);
+        if (state is null && transitions.Count == 0 && !off)
+        {
+            output.WriteLine(entity.Lifecycle is null
+                ? $"{entity.Name} no tiene ciclo de vida. Defínelo con --state <Propiedad> --transition \"Op: Origen -> Destino\"."
+                : LifecycleDiagram.Text(current, entity));
+            return 0;
+        }
+
+        LifecycleDefinition? lifecycle = null;
+        if (!off)
+        {
+            var property = state ?? entity.Lifecycle?.Property
+                ?? throw new StratumException($"Falta --state: la propiedad enumerada que es el estado de {entity.Name}.");
+            lifecycle = new LifecycleDefinition
+            {
+                Property = entity.Properties.FirstOrDefault(p => p.Name.Equals(property, StringComparison.OrdinalIgnoreCase))?.Name ?? property,
+                Transitions = transitions.Count > 0 ? transitions : entity.Lifecycle?.Transitions ?? [],
+            };
+        }
+
+        var updated = ServicePlanner.SetLifecycle(current, entity.Name, lifecycle);
+        var plan = ServicePlanner.Plan(path, current, updated, new GenerationOptions { Team = TeamTemplates.Find(path) });
+        PrintPlan(output, plan, dryRun);
+        if (!dryRun && plan.Changes.Count > 0)
+        {
+            plan.Apply();
+        }
+
+        if (lifecycle is not null)
+        {
+            output.WriteLine();
+            output.WriteLine(LifecycleDiagram.Text(updated, ServicePlanner.FindEntity(updated, entity.Name)));
         }
 
         return 0;

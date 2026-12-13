@@ -482,6 +482,23 @@ grep -q "Author (/api/v1/authors): FullName:string, Born:date?" <<<"$OUT" \
   && grep -q "Pages:int?, Tags:string\[\]" <<<"$OUT" && grep -q "GET /stats" <<<"$OUT" \
   && [[ -f "$WORK/imported/src/LibraryAPI.Domain/Books/Book.Lend.cs" ]] \
   && pass "import openapi: entities, references, operations and a report of the rest" || { echo "$OUT"; fail "import openapi"; }
+# Lifecycle of an aggregate (clean-ddd): the state, its transitions per operation and their checks (built and tested below).
+IMP="$WORK/imported"; IBD="$IMP/src/LibraryAPI.Domain/Books"
+"${MSG[@]}" enum add BookState --values "OnShelf, Lent, Lost" --path "$IMP" >/dev/null
+"${MSG[@]}" entity update Book --props "Title:string, AuthorId:Author, Pages:int?, Tags:string[], State:BookState" --path "$IMP" >/dev/null
+"${MSG[@]}" entity operation add Book Return --path "$IMP" >/dev/null
+LC_BAD=$("${MSG[@]}" entity lifecycle Book --state State --transition "Lend: OnShelf -> Gone" --path "$IMP" 2>&1 || true)
+LC_OUT=$("${MSG[@]}" entity lifecycle Book --state State --transition "Lend: OnShelf -> Lent" --transition "Return: Lent -> OnShelf" --path "$IMP")
+"${MSG[@]}" spec --path "$IMP" >/dev/null
+grep -q "OnShelf (inicial): Lend → Lent" <<<"$LC_OUT" && grep -q "Lost: final" <<<"$LC_OUT" \
+  && grep -q "'Gone' no es un valor de BookState" <<<"$LC_BAD" \
+  && grep -q "public bool CanLend => State is BookState.OnShelf;" "$IBD/BookOperations.g.cs" \
+  && grep -qF 'throw new DomainException($"Return needs State Lent (it is {State}).");' "$IBD/BookOperations.g.cs" \
+  && grep -q "entity.PerformLend(command.Member);" "$IMP/src/LibraryAPI.Application/Books/BookOperations.g.cs" \
+  && grep -q "if (state != BookState.OnShelf)" "$IBD/Book.g.cs" \
+  && grep -q "OnShelf --> Lent: Lend" "$IMP/docs/especificacion.g.md" \
+  && "${MSG[@]}" verify --path "$IMP" >/dev/null \
+  && pass "entity lifecycle: states and transitions with their checks, the diagram and the specification" || { echo "$LC_OUT"; echo "$LC_BAD"; fail "entity lifecycle"; }
 
 echo "▶ stratum upgrade: services from before 0.22 (Msg.*, msg.json)"
 OLD="$WORK/oldnames"
@@ -1246,7 +1263,7 @@ MCP_OUT=$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"add_relation","arguments":{"service":"Orders","entity":"Order","property":"ParentId","target":"Order","optional":true}}}' \
   | "${MSG[@]}" mcp --path "$SYS" 2>/dev/null)
 [ "$(echo "$MCP_OUT" | wc -l)" -eq 5 ] && grep -q '"protocolVersion":"2025-11-25"' <<<"$MCP_OUT" \
-  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" \
+  && grep -q '"name":"subscribe"' <<<"$MCP_OUT" && grep -q '"name":"add_relation"' <<<"$MCP_OUT" && grep -q '"name":"scenario_run"' <<<"$MCP_OUT" && grep -q '"name":"resolve_merge"' <<<"$MCP_OUT" && grep -q '"name":"verify_generated"' <<<"$MCP_OUT" && grep -q '"name":"set_lifecycle"' <<<"$MCP_OUT" \
   && [ "$(echo "$MCP_OUT" | grep -c 'no se ha escrito nada')" -eq 2 ] && ! grep -q ParentId "$SYS/orders/stratum.json" \
   && [ ! -e "$SYS/orders/src/Orders.Api/Features/Coupons" ] && grep -q '"structuredContent":{"root"' <<<"$MCP_OUT" \
   && pass "MCP server: handshake, tools, plan without writing" || fail "MCP server"

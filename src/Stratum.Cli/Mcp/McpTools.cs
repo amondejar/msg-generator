@@ -215,6 +215,17 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["publish"] = Bool("Publicarla también como evento de integración propio para otros servicios (OrderShipped en orders.order-shipped), con los datos de la entidad y los parámetros. Requiere mensajería."),
                 ["apply"] = Apply(),
             }, ["service", "entity", "name"], ReadOnly: false),
+        new("set_lifecycle", "Ciclo de vida del agregado",
+            "Máquina de estados de un agregado (solo clean-ddd): una propiedad enumerada es su estado (empieza en el primer valor del enumerado) y cada transición dice desde qué estados se puede hacer una operación y en cuál lo deja. Genera la comprobación (fuera de sus estados, DomainException → 422), el cambio de estado tras la operación, CanX, y que una actualización no cambie el estado; el backoffice solo ofrece las operaciones posibles. Sin transitions ni off, muestra el ciclo actual. Las operaciones tienen que existir (add_operation). " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["entity"] = Text("Entidad (agregado)."),
+                ["state"] = Text("Propiedad enumerada que es el estado (p. ej. Status). Por defecto, la que ya tiene."),
+                ["transitions"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Transiciones \"Operación: Origen, Origen -> Destino\" (Confirm: Draft -> Confirmed). Sustituyen a las que tenga." },
+                ["off"] = Bool("Quitar el ciclo de vida."),
+                ["apply"] = Apply(),
+            }, ["service", "entity"], ReadOnly: false),
         new("publish_operation", "Publicar una operación para otros servicios",
             "Publica (o deja de publicar) una operación del agregado como evento de integración propio (OrderShipped), que otros servicios pueden escuchar con subscribe. " + PlanNote,
             new JsonObject
@@ -505,6 +516,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_value_object" => SetType(args, apply, valueObject: true),
             "remove_value_object" => Cli(apply, ["valueobject", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "remove_type" => Cli(apply, ["type", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
+            "set_lifecycle" => SetLifecycle(args, apply),
             "add_operation" => Cli(apply, ["entity", "operation", "add", Str(args, "entity"), Str(args, "name"), "--path", Folder(args, "service"),
                 .. Optional(args, "parameters", "--params"), .. Optional(args, "event", "--event"), .. Flag(args, "publish", "--publish")]),
             "publish_operation" => Cli(apply, ["entity", "operation", "publish", Str(args, "entity"), Str(args, "name"), "--path", Folder(args, "service"),
@@ -1029,6 +1041,29 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return Run([.. command]);
+    }
+
+    /// <summary>stratum entity lifecycle: shows it without changes; a plan, or applied with "apply".</summary>
+    private ToolOutcome SetLifecycle(JsonObject args, bool apply)
+    {
+        var command = new List<string> { "entity", "lifecycle", Str(args, "entity"), "--path", Folder(args, "service") };
+        if (args["state"] is JsonValue state && state.TryGetValue<string>(out var stateName) && stateName.Length > 0)
+        {
+            command.AddRange(["--state", stateName]);
+        }
+
+        foreach (var transition in args["transitions"] as JsonArray ?? [])
+        {
+            command.AddRange(["--transition", transition!.GetValue<string>()]);
+        }
+
+        if (args["off"]?.GetValue<bool>() == true)
+        {
+            command.Add("--off");
+        }
+
+        // Without changes it only shows the lifecycle (nothing to plan).
+        return command.Count > 5 ? Cli(apply, [.. command]) : Run([.. command]);
     }
 
     private ToolOutcome SetIdentity(JsonObject args, bool apply)

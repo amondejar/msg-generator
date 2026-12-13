@@ -191,7 +191,8 @@ public static partial class EntityCodeGen
             ["FirstRequiredReference"] = references.FirstOrDefault(r => !r.Nullable)?.Name ?? string.Empty,
             ["FirstLink"] = links.FirstOrDefault()?.Name ?? string.Empty,
             ["TestSampleArguments"] = TestSample(entity.Properties, definition.Types),
-            ["TestChangedArguments"] = TestSample(entity.Properties, definition.Types, changed: true),
+            // The state of a lifecycle stays as it is (an update can't change it): the "changed" data keeps it.
+            ["TestChangedArguments"] = TestSample(entity.Properties, definition.Types, changed: true, unchanged: entity.Lifecycle?.Property),
             ["TestReferenceHelpers"] = string.Join("\n\n", required.Select(target =>
             {
                 var t = definition.Entities.First(e => e.Name == target);
@@ -209,7 +210,7 @@ public static partial class EntityCodeGen
                 $"public sealed record {o.Event}(Guid {entity.Name}Id{string.Concat(o.Parameters.Select(p => $", {PropertyTypes.ToCSharp(p)} {p.Name}"))}) : DomainEvent;")),
             ["OperationDeclarations"] = string.Join("\n\n", operations.Select(o =>
                 $"    /// <summary>Implemented by you in {entity.Name}.{o.Name}.cs; raises <see cref=\"{o.Event}\"/>.</summary>\n" +
-                $"    public partial void {o.Name}({Parameters(o.Parameters)});")),
+                $"    public partial void {o.Name}({Parameters(o.Parameters)});" + LifecycleMembers(definition, entity, o))),
             ["OperationCommands"] = string.Join("\n\n", operations.Select(o =>
                 $"/// <summary>{entity.Name}.{o.Name}. Returns false when the {entity.Name} does not exist.</summary>\n" +
                 $"public sealed record {o.Name}{entity.Name}(Guid Id{string.Concat(o.Parameters.Select(p => $", {PropertyTypes.ToCSharp(p)} {p.Name}"))}) : ICommand<bool>;\n\n" +
@@ -219,8 +220,10 @@ public static partial class EntityCodeGen
                 "        ArgumentNullException.ThrowIfNull(command);\n\n" +
                 "        var entity = await repository.GetAsync(command.Id, cancellationToken);\n" +
                 "        if (entity is null)\n        {\n            return false;\n        }\n\n" +
-                $"        entity.{o.Name}({string.Join(", ", o.Parameters.Select(p => $"command.{p.Name}"))});\n" +
+                $"        entity.{(Transition(entity, o) is null ? o.Name : "Perform" + o.Name)}({string.Join(", ", o.Parameters.Select(p => $"command.{p.Name}"))});\n" +
                 "        await unitOfWork.SaveChangesAsync(cancellationToken);\n        return true;\n    }\n}")),
+            ["LifecycleCreateGuard"] = LifecycleGuard(definition, entity, create: true),
+            ["LifecycleUpdateGuard"] = LifecycleGuard(definition, entity, create: false),
             ["OperationMaps"] = string.Join("\n", operations.Select(o =>
                 $"        group.MapPost(\"/{{id:guid}}/{Kebab(o.Name)}\", {o.Name}).WithName(\"{o.Name}{entity.Name}\");")),
             ["OperationEndpoints"] = string.Join("\n\n", operations.Select(o =>
@@ -286,6 +289,65 @@ public static partial class EntityCodeGen
 
         var pattern = events.Count > 1 || IntegrationEvents.Of(definition, entity).Any(e => e.Operation == operation) ? $"{operation.Event} operation" : operation.Event;
         return $"        ({pattern}, {entity.Name} entity) => [{string.Join(", ", events)}],\n";
+    }
+
+    /// <summary>The transition of <paramref name="operation"/> in the entity's lifecycle, if it has one.</summary>
+    internal static LifecycleTransition? Transition(EntityDefinition entity, EntityOperation operation) =>
+        entity.Lifecycle?.Transitions.FirstOrDefault(t => t.Operation == operation.Name);
+
+    /// <summary>The enum of the lifecycle's state and its first value (where a new aggregate starts).</summary>
+    private static (string Enum, string Initial)? LifecycleState(ServiceDefinition definition, EntityDefinition entity) =>
+        entity.Lifecycle is { } lifecycle && entity.Properties.FirstOrDefault(p => p.Name == lifecycle.Property)?.Enum is { } enumName
+        && definition.Enums?.FirstOrDefault(e => e.Name == enumName)?.Values is { Count: > 0 } values
+            ? (enumName, values[0])
+            : null;
+
+    /// <summary>
+    /// CanX and PerformX of an operation with a transition: the check of its states (DomainException → 422), the user's
+    /// rule (X), and the new state. The command handler calls PerformX.
+    /// </summary>
+    private static string LifecycleMembers(ServiceDefinition definition, EntityDefinition entity, EntityOperation operation)
+    {
+        if (Transition(entity, operation) is not { } transition || LifecycleState(definition, entity) is not { } state)
+        {
+            return string.Empty;
+        }
+
+        var property = entity.Lifecycle!.Property;
+        var from = transition.From.Count == 1 ? transition.From[0] : $"{string.Join(", ", transition.From.Take(transition.From.Count - 1))} or {transition.From[^1]}";
+        var parameters = Parameters(operation.Parameters);
+        var arguments = string.Join(", ", operation.Parameters.Select(p => Camel(p.Name)));
+        return "\n\n" +
+            $"    /// <summary>Whether {operation.Name} can run now: {property} is {from}.</summary>\n" +
+            $"    public bool Can{operation.Name} => {property} is {string.Join(" or ", transition.From.Select(v => $"{state.Enum}.{v}"))};\n\n" +
+            $"    /// <summary>\n    /// {operation.Name} in its lifecycle: only when {property} is {from} (else a <see cref=\"DomainException\"/>: the API\n" +
+            $"    /// answers 422), then your rule ({operation.Name}), then {property} = {transition.To}. The API's command runs it this way.\n    /// </summary>\n" +
+            $"    public void Perform{operation.Name}({parameters})\n    {{\n" +
+            $"        if (!Can{operation.Name})\n        {{\n" +
+            $"            throw new DomainException($\"{operation.Name} needs {property} {from} (it is {{{property}}}).\");\n        }}\n\n" +
+            $"        {operation.Name}({arguments});\n" +
+            $"        {property} = {state.Enum}.{transition.To};\n    }}";
+    }
+
+    /// <summary>
+    /// Create starts in the first state; Update keeps it (only the operations change it). Ends with a blank line, so
+    /// the template line it precedes keeps its place; empty without a lifecycle.
+    /// </summary>
+    private static string LifecycleGuard(ServiceDefinition definition, EntityDefinition entity, bool create)
+    {
+        if (LifecycleState(definition, entity) is not { } state)
+        {
+            return string.Empty;
+        }
+
+        var property = entity.Lifecycle!.Property;
+        var parameter = Camel(property);
+        var operations = string.Join(", ", entity.Lifecycle.Transitions.Select(t => t.Operation));
+        return create
+            ? $"        if ({parameter} != {state.Enum}.{state.Initial})\n        {{\n" +
+              $"            throw new DomainException(\"A new {entity.Name} starts with {property} {state.Initial}: it changes with its operations ({operations}).\");\n        }}\n\n"
+            : $"        if ({parameter} != {property})\n        {{\n" +
+              $"            throw new DomainException(\"{property} changes with the operations of {entity.Name} ({operations}), not with an update.\");\n        }}\n\n";
     }
 
     /// <summary>Operation stub tokens (the create-once file {Entity}.{Operation}.cs).</summary>
@@ -355,8 +417,8 @@ public static partial class EntityCodeGen
         definition.Entities.FirstOrDefault(e => e.Name == entity)?.Plural ?? PropertyTypes.Pluralize(entity);
 
     /// <summary>Named arguments of a sample request for the API tests.</summary>
-    private static string TestSample(IEnumerable<PropertyDefinition> properties, IReadOnlyList<ItemTypeDefinition>? types, bool changed = false) =>
-        string.Join(",\n", properties.Select(p => $"        {p.Name}: {(p.References is null ? PropertyTypes.Sample(p, types, contract: true, changed: changed) : p.IsList ? "[]" : p.Nullable ? "null" : $"await Create{p.References}Async(client)")}"));
+    private static string TestSample(IEnumerable<PropertyDefinition> properties, IReadOnlyList<ItemTypeDefinition>? types, bool changed = false, string? unchanged = null) =>
+        string.Join(",\n", properties.Select(p => $"        {p.Name}: {(p.References is null ? PropertyTypes.Sample(p, types, contract: true, changed: changed && p.Name != unchanged) : p.IsList ? "[]" : p.Nullable ? "null" : $"await Create{p.References}Async(client)")}"));
 
     /// <summary>Entities a sample of <paramref name="entity"/> needs created first, dependencies before dependents.</summary>
     private static List<string> RequiredReferenceClosure(ServiceDefinition definition, EntityDefinition entity)

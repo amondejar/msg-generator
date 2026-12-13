@@ -949,6 +949,34 @@ de eventos, en AsyncAPI y en los topics del AppHost (Service Bus incluido). Para
 por el nombre de la entidad. En el Studio: columna **Publica** de las operaciones; en MCP: `add_operation` con
 `publish` o `publish_operation`.
 
+#### Ciclo de vida: estados y transiciones (0.74)
+
+```bash
+stratum enum add OrderStatus --values "Draft, Confirmed, Shipped, Cancelled"
+stratum entity update Order --props "Number:string, Status:OrderStatus"
+stratum entity lifecycle Order --state Status \
+  --transition "Confirm: Draft -> Confirmed" \
+  --transition "Ship: Confirmed -> Shipped" \
+  --transition "Cancel: Draft, Confirmed -> Cancelled"
+stratum entity lifecycle Order          # muestra el diagrama;  --off lo quita
+```
+
+Una máquina de estados del agregado: qué operación lo lleva de qué estados a cuál. El estado es una propiedad de tipo
+enumerado (no opcional) y un pedido nuevo empieza en su **primer valor** (`Draft`). Stratum genera:
+
+- en el dominio, `CanConfirm` (¿se puede ahora?) y `PerformConfirm(...)`, que comprueba el estado, llama a tu regla
+  (`Order.Confirm.cs`, como siempre) y deja el estado nuevo. Fuera de sus estados lanza `DomainException`
+  (*"Cancel needs Status Draft or Confirmed (it is Shipped)."*), es decir, **422**;
+- que `Create` solo acepte el estado inicial y que `Update` no pueda cambiarlo (422): solo lo cambian las operaciones;
+- el handler de cada comando llama a `Perform…`; una operación sin transición (`Note`) se puede hacer siempre;
+- el diagrama en la especificación (`stratum spec`, Mermaid `stateDiagram-v2`) y en el Studio (**Entidades → Ciclo de
+  vida**, con un diálogo para marcar desde qué estados y a cuál lleva cada operación); en MCP, `set_lifecycle`;
+- en el backoffice, los botones de las operaciones que no se pueden hacer en el estado actual salen desactivados (con
+  *"Solo desde Draft o Confirmed"*) y el estado se ve en el formulario pero no se edita.
+
+`stratum verify` comprueba que los estados existen en el enumerado y que cada transición es de una operación del
+agregado; si renombras la propiedad o quitas una operación, el ciclo de vida se ajusta solo.
+
 ### El servicio como servidor MCP (feature `mcp`)
 
 ```bash
@@ -1818,5 +1846,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
 69. ✅ Equipos, fase 1: `stratum merge` resuelve las fusiones de git (modelos por significado, código generado, AppHost, snapshot de EF), también desde el Studio y el MCP. Fase 2 ✅ (0.72): `stratum verify` y comprobaciones en los pull requests (verify y `stratum events check` en el CI generado, lo generado plegado con `.gitattributes`). Fase 3 ⏳: el plan del cambio comentado en el PR y responsables por servicio.
-70. ✅ Concurrencia optimista (0.73): versión de fila por entidad (xmin / rowversion), ETag e If-Match en la API (412), y el backoffice la envía y ofrece recargar. Después: máquina de estados del agregado; el backoffice en la prueba e2e con navegador.
+70. ✅ Concurrencia optimista (0.73): versión de fila por entidad (xmin / rowversion), ETag e If-Match en la API (412), y el backoffice la envía y ofrece recargar.
+71. ✅ Ciclo de vida del agregado (0.74): estados y transiciones por operación (`stratum entity lifecycle`), con su comprobación en el dominio (422), el diagrama en el Studio y la especificación, y en el backoffice solo las operaciones posibles en el estado actual. Después: el backoffice en la prueba e2e con navegador; sagas; auditoría.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

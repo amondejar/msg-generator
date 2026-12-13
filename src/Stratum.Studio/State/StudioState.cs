@@ -876,6 +876,26 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The lifecycle as the draft has it (when it changed): following this edit's renames, checked like the CLI.</summary>
+    private static ServiceDefinition WithLifecycle(ServiceDefinition definition, string entity, EntityDraft draft)
+    {
+        if (!draft.LifecycleChanged)
+        {
+            return definition;   // the stored one already followed this edit's renames and removed operations
+        }
+
+        var renames = draft.Properties.Where(p => p.IsRenamed).ToDictionary(p => p.OriginalName!, p => p.Name.Trim(), StringComparer.Ordinal);
+        var operations = (ServicePlanner.FindEntity(definition, entity).Operations ?? []).Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
+        var lifecycle = draft.Lifecycle is { } l
+            ? l with
+            {
+                Property = renames.GetValueOrDefault(l.Property, l.Property),
+                Transitions = [.. l.Transitions.Where(t => operations.Contains(t.Operation))],
+            }
+            : null;
+        return ServicePlanner.SetLifecycle(definition, entity, lifecycle);
+    }
+
     /// <summary>
     /// How the backoffice shows the entity, as the draft has it: following the renames of this same edit (UpdateEntity
     /// renamed the stored ones), and checked like the CLI does.
@@ -1075,6 +1095,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
                 definition = WithCache(definition, entity.Name, entity.Cache);
                 definition = WithBackoffice(definition, entity.Name, entity);
+                definition = WithLifecycle(definition, entity.Name, entity);
             }
             catch (StratumException ex)
             {
@@ -1096,6 +1117,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
                 definition = WithCache(definition, accepted.Name, entity.Cache);
                 definition = WithBackoffice(definition, accepted.Name, entity);
+                definition = WithLifecycle(definition, accepted.Name, entity);
             }
             catch (StratumException ex)
             {

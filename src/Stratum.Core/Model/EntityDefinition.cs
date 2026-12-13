@@ -136,6 +136,12 @@ public sealed record EntityDefinition
     /// <summary>Business operations of the aggregate (clean-ddd only).</summary>
     public IReadOnlyList<EntityOperation>? Operations { get; init; }
 
+    /// <summary>
+    /// Its lifecycle (clean-ddd, 0.74): an enum property is its state, and each operation takes it from some states to
+    /// another. Null: no lifecycle (the operations can run in any state, as before).
+    /// </summary>
+    public LifecycleDefinition? Lifecycle { get; init; }
+
     /// <summary>How the system's backoffice shows it ("stratum backoffice entity"): null = everything by default.</summary>
     public BackofficeSettings? Backoffice { get; init; }
 
@@ -284,6 +290,30 @@ public sealed record EnumDefinition
     public required string Name { get; init; }
 
     public required IReadOnlyList<string> Values { get; init; }
+}
+
+/// <summary>
+/// The lifecycle of an aggregate ("stratum entity lifecycle"): its state is an enum property (Status: OrderStatus); a
+/// new one starts in the first value of the enum; each transition says from which states an operation can run and in
+/// which state it leaves the aggregate. Stratum generates the check (DomainException → 422 out of its states), the
+/// change of state after the operation, CanX for each one, and the update can't change the state.
+/// </summary>
+public sealed record LifecycleDefinition
+{
+    /// <summary>The state: a non-nullable enum property of the entity.</summary>
+    public required string Property { get; init; }
+
+    public IReadOnlyList<LifecycleTransition> Transitions { get; init; } = [];
+}
+
+/// <summary>Operation <see cref="Operation"/> runs from <see cref="From"/> and leaves the aggregate in <see cref="To"/>.</summary>
+public sealed record LifecycleTransition
+{
+    public required string Operation { get; init; }
+
+    public required IReadOnlyList<string> From { get; init; }
+
+    public required string To { get; init; }
 }
 
 /// <summary>

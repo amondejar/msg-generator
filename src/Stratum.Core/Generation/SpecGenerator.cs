@@ -339,6 +339,16 @@ public static partial class SpecGenerator
             s.AppendLine();
         }
 
+        if (d.Architecture == Architectures.CleanDdd && entity.Lifecycle is { } lifecycle && LifecycleDiagram.Rows(d, entity) is { Count: > 0 } states)
+        {
+            s.AppendLine("### Ciclo de vida");
+            s.AppendLine();
+            s.AppendLine($"Su estado es `{lifecycle.Property}`: empieza en `{states[0].State}` y solo lo cambian estas operaciones (fuera de sus estados, 422). Una actualización no lo cambia.");
+            s.AppendLine();
+            s.AppendLine(LifecycleDiagram.Mermaid(d, entity));
+            s.AppendLine();
+        }
+
         var events = clean
             ? new[] { $"{entity.Name}Created", $"{entity.Name}Updated", $"{entity.Name}Deleted" }.Concat(Operations(d, entity).Select(o => o.Event)).ToList()
             : [];

@@ -36,7 +36,7 @@ public sealed partial class {{Entity}} : AggregateRoot<Guid>
 
     public static {{Entity}} Create({{FactoryParameters}})
     {
-        var now = DateTimeOffset.UtcNow;
+{{LifecycleCreateGuard}}        var now = DateTimeOffset.UtcNow;
         var entity = new {{Entity}} { Id = Guid.CreateVersion7(), CreatedAt = now, UpdatedAt = now };
         entity.Apply({{FactoryArguments}});
         entity.Raise(new {{Entity}}Created(entity.Id));
@@ -45,7 +45,7 @@ public sealed partial class {{Entity}} : AggregateRoot<Guid>
 
     public void Update({{FactoryParameters}})
     {
-        Apply({{FactoryArguments}});
+{{LifecycleUpdateGuard}}        Apply({{FactoryArguments}});
         UpdatedAt = DateTimeOffset.UtcNow;
         Raise(new {{Entity}}Updated(Id));
     }

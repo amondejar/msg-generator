@@ -248,7 +248,12 @@ public static class ServicePlanner
             .ToDictionary(g => g.Key, g => g.First().To!, StringComparer.Ordinal);
         return current with
         {
-            Entities = [.. current.Entities.Select(e => e == entity ? entity with { Properties = parsed, Backoffice = entity.Backoffice?.Renamed(renamed) } : e)],
+            Entities = [.. current.Entities.Select(e => e == entity ? entity with
+            {
+                Properties = parsed,
+                Backoffice = entity.Backoffice?.Renamed(renamed),
+                Lifecycle = entity.Lifecycle is { } lifecycle && renamed.TryGetValue(lifecycle.Property, out var renamedState) ? lifecycle with { Property = renamedState } : entity.Lifecycle,
+            } : e)],
             PendingRenames = pending.Count == 0 ? null : pending,
         };
     }
@@ -403,9 +408,15 @@ public static class ServicePlanner
     {
         ArgumentNullException.ThrowIfNull(current);
         var entity = FindEntity(current, entityName);
+        // A transition of an operation that is no longer there goes with it.
+        var names = (operations ?? []).Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
         return current with
         {
-            Entities = [.. current.Entities.Select(e => e == entity ? e with { Operations = operations is { Count: > 0 } ? operations : null } : e)],
+            Entities = [.. current.Entities.Select(e => e == entity ? e with
+            {
+                Operations = operations is { Count: > 0 } ? operations : null,
+                Lifecycle = e.Lifecycle is { } lifecycle ? lifecycle with { Transitions = [.. lifecycle.Transitions.Where(t => names.Contains(t.Operation))] } : null,
+            } : e)],
         };
     }
 
@@ -427,6 +438,39 @@ public static class ServicePlanner
         return updated;
     }
 
+    /// <summary>Sets (or, with null, removes) the lifecycle of an entity ("stratum entity lifecycle").</summary>
+    public static ServiceDefinition SetLifecycle(ServiceDefinition current, string entityName, LifecycleDefinition? lifecycle)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        var entity = FindEntity(current, entityName);
+        var updated = current with { Entities = [.. current.Entities.Select(e => e == entity ? e with { Lifecycle = lifecycle } : e)] };
+        ModelRules.Validate(updated);
+        return updated;
+    }
+
+    /// <summary>
+    /// A transition as people write it: "Confirm: Draft -> Confirmed", "Cancel: Draft, Confirmed -> Cancelled" (also →).
+    /// </summary>
+    public static LifecycleTransition ParseTransition(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        var colon = text.IndexOf(':', StringComparison.Ordinal);
+        var arrow = text.Replace("→", "->", StringComparison.Ordinal);
+        var to = arrow.LastIndexOf("->", StringComparison.Ordinal);
+        if (colon <= 0 || to < 0 || to < colon)
+        {
+            throw new StratumException($"'{text}': una transición se escribe «Operación: Origen, Origen -> Destino» (Confirm: Draft -> Confirmed).");
+        }
+
+        static string[] Names(string list) => list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return new LifecycleTransition
+        {
+            Operation = arrow[..colon].Trim(),
+            From = Names(arrow[(colon + 1)..to]),
+            To = arrow[(to + 2)..].Trim(),
+        };
+    }
+
     public static ServiceDefinition RemoveOperation(ServiceDefinition current, string entityName, string operationName)
     {
         ArgumentNullException.ThrowIfNull(current);
@@ -436,7 +480,11 @@ public static class ServicePlanner
         var remaining = entity.Operations!.Where(o => o != operation).ToList();
         return current with
         {
-            Entities = [.. current.Entities.Select(e => e == entity ? e with { Operations = remaining.Count == 0 ? null : remaining } : e)],
+            Entities = [.. current.Entities.Select(e => e == entity ? e with
+            {
+                Operations = remaining.Count == 0 ? null : remaining,
+                Lifecycle = e.Lifecycle is { } lifecycle ? lifecycle with { Transitions = [.. lifecycle.Transitions.Where(t => t.Operation != operation.Name)] } : null,
+            } : e)],
         };
     }
 

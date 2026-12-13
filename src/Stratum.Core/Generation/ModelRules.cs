@@ -204,6 +204,7 @@ public static partial class ModelRules
             }
 
             ValidateOperations(definition, entity);
+            ValidateLifecycle(definition, entity);
         }
 
         // Required references can't form a cycle: none of those rows could ever be created.
@@ -557,6 +558,53 @@ public static partial class ModelRules
         }
 
         return verb + "ed";
+    }
+
+    /// <summary>The lifecycle: an enum state, existing operations and states, one transition per operation.</summary>
+    private static void ValidateLifecycle(ServiceDefinition definition, EntityDefinition entity)
+    {
+        if (entity.Lifecycle is not { } lifecycle)
+        {
+            return;
+        }
+
+        if (definition.Architecture != Architectures.CleanDdd)
+        {
+            throw new StratumException($"El ciclo de vida de {entity.Name} es de la arquitectura clean-ddd (sus transiciones son operaciones del agregado).");
+        }
+
+        var state = entity.Properties.FirstOrDefault(p => p.Name == lifecycle.Property);
+        if (state is not { Type: PropertyTypes.EnumType, Enum: { } enumName } || state.Nullable || state.IsList)
+        {
+            throw new StratumException($"El estado del ciclo de vida de {entity.Name} ('{lifecycle.Property}') tiene que ser una propiedad suya de tipo enumerado, no opcional (Status:{entity.Name}Status).");
+        }
+
+        var values = definition.Enums?.FirstOrDefault(e => e.Name == enumName)?.Values ?? [];
+        var operations = (entity.Operations ?? []).Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var transition in lifecycle.Transitions)
+        {
+            var where = $"{entity.Name}: {transition.Operation} ({string.Join(", ", transition.From)} → {transition.To})";
+            if (!operations.Contains(transition.Operation))
+            {
+                throw new StratumException($"{where}: {entity.Name} no tiene la operación {transition.Operation} (añádela antes).");
+            }
+
+            if (!seen.Add(transition.Operation))
+            {
+                throw new StratumException($"{where}: {transition.Operation} ya tiene su transición (una por operación; varios estados de origen en From).");
+            }
+
+            if (transition.From.Count == 0)
+            {
+                throw new StratumException($"{where}: falta desde qué estados se puede hacer.");
+            }
+
+            foreach (var name in transition.From.Append(transition.To).Where(n => !values.Contains(n)))
+            {
+                throw new StratumException($"{where}: '{name}' no es un valor de {enumName} ({string.Join(", ", values)}).");
+            }
+        }
     }
 
     private static void ValidateOperations(ServiceDefinition definition, EntityDefinition entity)
