@@ -39,14 +39,41 @@ remove_e2e_containers() {
   done
 }
 
+# What the system started and is still running after the AppHost: Aspire's orchestrator (dcp) stops its projects and
+# the backoffice (npm install, Vite) a moment after the AppHost ends; meanwhile npm may still be writing node_modules.
+# Any process running from the test's folder (its command line or its working folder) is stopped.
+stop_leftovers() {
+  local pid pids=() round
+  for round in 1 2 3; do
+    pids=()
+    for pid in $(ls /proc 2>/dev/null | grep -E '^[0-9]+$'); do
+      [[ "$pid" == "$$" || "$pid" == "$BASHPID" ]] && continue
+      local cwd; cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"   # another user's process: unreadable
+      if [[ "$cwd" == "$WORK" || "$cwd" == "$WORK/"* ]] \
+         || { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -qF "$WORK/"; then
+        pids+=("$pid")
+      fi
+    done
+    [[ ${#pids[@]} -eq 0 ]] && return 0
+    if [[ $round == 1 ]]; then kill "${pids[@]}" 2>/dev/null || true; sleep 3; else kill -9 "${pids[@]}" 2>/dev/null || true; sleep 1; fi
+  done
+  return 0
+}
+
 cleanup() {
+  local status=$?
+  set +e   # cleaning up never changes the result of the test
+  trap - ERR
   if [[ -n "$APPHOST_PID" ]] && kill -0 "$APPHOST_PID" 2>/dev/null; then
-    kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops its resources
+    kill "$APPHOST_PID" 2>/dev/null   # SIGTERM: Aspire stops its resources
     for _ in $(seq 1 60); do kill -0 "$APPHOST_PID" 2>/dev/null || break; sleep 1; done
-    kill -9 "$APPHOST_PID" 2>/dev/null || true
+    kill -9 "$APPHOST_PID" 2>/dev/null
   fi
+  stop_leftovers
   [[ -n "$APPHOST_PID" ]] && remove_e2e_containers
-  rm -rf "$WORK"
+  for _ in 1 2 3; do rm -rf "$WORK" 2>/dev/null && break; sleep 2; stop_leftovers; done
+  [[ -d "$WORK" ]] && echo "  (couldn't remove $WORK: delete it by hand)"
+  exit "$status"
 }
 trap cleanup EXIT
 # A command that fails where no check expected it: say which, instead of ending without a word.
@@ -163,6 +190,7 @@ stop_apphost() {
   kill "$APPHOST_PID" 2>/dev/null || true   # SIGTERM: Aspire stops the projects (the containers are persistent: they stay)
   for _ in $(seq 1 60); do kill -0 "$APPHOST_PID" 2>/dev/null || break; sleep 1; done
   kill -9 "$APPHOST_PID" 2>/dev/null || true
+  stop_leftovers   # the backoffice's Vite would keep its port for the next start
 }
 start_apphost
 
