@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End to end: generates a small system with Stratum, runs it for real (Aspire: Postgres and Kafka in Docker) and calls
 # it through its gateway: create and read, validation, an event that reaches the other service, the initial load of a
-# replica, and Scalar through the gateway. It needs Docker (or Podman) running and nuget.org; it takes a few minutes
-# (the first time, pulling the images).
+# replica, Scalar through the gateway, and the backoffice in a real browser (signing in with Keycloak). It needs Docker
+# (or Podman) running, nuget.org, Node.js 22+ (the backoffice) and Edge, Chrome or Chromium (E2E_BROWSER=<executable>
+# for another one); it takes a few minutes (the first time, pulling the images).
 #   scripts/e2e-test.sh                                   builds and packs Stratum first
 #   scripts/e2e-test.sh --stratum <stratum.dll> --packages <folder>   (what smoke-test.sh passes)
 # E2E_TIMEOUT: seconds to wait for the system to be ready (default 600).
@@ -105,8 +106,12 @@ mkdir -p "$SYS"
   "${MSG[@]}" job add Digest --every 1h --path mailer
   "${MSG[@]}" aspire --name E2e --path .
   "${MSG[@]}" gateway on --path .
+  # The backoffice signs in through the gateway (BFF) with the system's Keycloak (user demo / demo).
+  "${MSG[@]}" identity keycloak --path .
+  "${MSG[@]}" gateway on bff --path .
+  "${MSG[@]}" backoffice on --path .
 ) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
-pass "generated: Catalog (publishes Product, caches its reads), Orders (replica of Product), Mailer (worker), gateway and AppHost"
+pass "generated: Catalog (publishes Product, caches its reads), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost"
 
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds (services and gateway)"; }
 pass "the AppHost builds (services and gateway)"
@@ -136,6 +141,11 @@ for settings in pathlib.Path(sys.argv[1]).rglob("launchSettings.json"):
                 probe.bind(("127.0.0.1", port))
             except OSError:
                 busy.append(f"{port} ({settings.parent.parent.name})")
+with socket.socket() as probe:   # the system's Keycloak (a fixed port: its realm's addresses use it)
+    try:
+        probe.bind(("127.0.0.1", 8180))
+    except OSError:
+        busy.append("8180 (Keycloak)")
 print(", ".join(busy))
 PY
 )"
@@ -162,14 +172,16 @@ echo "  … waiting for the system on $GATEWAY (the first time Docker pulls Post
 for ((i = 0; i < TIMEOUT; i += 5)); do
   kill -0 "$APPHOST_PID" 2>/dev/null || fail "the AppHost stopped"
   if [[ "$(code "$GATEWAY/health/ready")" == 200 && "$(code "$GATEWAY/services/catalog/health/ready")" == 200 \
-        && "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$WORKER/health/ready")" == 200 ]]; then
+        && "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$WORKER/health/ready")" == 200 \
+        && "$(code "$GATEWAY/backoffice/")" == 200 ]]; then
     break
   fi
   (( i > 0 && i % 60 == 0 )) && echo "  … ${i}s"
   sleep 5
 done
 [[ "$(code "$GATEWAY/services/orders/health/ready")" == 200 && "$(code "$WORKER/health/ready")" == 200 ]] || fail "the system isn't ready after ${TIMEOUT}s"
-pass "running: gateway, Catalog, Orders and the Mailer worker ready (Postgres and Kafka in containers)"
+[[ "$(code "$GATEWAY/backoffice/")" == 200 ]] || fail "the backoffice isn't served by the gateway after ${TIMEOUT}s (Vite: npm install, Node.js 22+)"
+pass "running: gateway, Catalog, Orders, the Mailer worker and the backoffice ready (Postgres, Kafka and Keycloak in containers)"
 
 json() { python3 -c "import json,sys; d=json.load(open('$WORK/body')); print($1)"; }
 
@@ -226,6 +238,21 @@ LOCATION="$(grep -i '^location:' "$WORK/headers" | tr -d '\r' | cut -d' ' -f2- |
   && [[ "$(json 'd[-1]["action"]')" == Created ]] && [[ "$(json 'str(len([e for e in d if "Status" in e["changes"] and e["action"] == "Updated"]))')" == 2 ]] \
   && pass "audit: the history of Product and Order (who, when, each field before and after), newest first" \
   || fail "audit: $(head -c 400 "$WORK/body")"
+
+# The backoffice in a real browser (playwright-core with the Edge or Chrome installed): sign in with Keycloak, create,
+# validate and edit, the history, two users saving the same product (412), an order's lifecycle and a delete.
+command -v node >/dev/null || fail "the backoffice in a browser needs Node.js 22+"
+PW="$WORK/playwright"; mkdir -p "$PW"
+(cd "$PW" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright-core@1 >"$WORK/npm.log" 2>&1) || { tail -20 "$WORK/npm.log"; fail "npm install playwright-core"; }
+cp "$ROOT/scripts/e2e-backoffice.mjs" "$PW/"
+BO_CODE=0
+BO_SHOTS="${TMPDIR:-/tmp}/stratum-e2e-backoffice"   # outside $WORK: it stays after the test (its screenshots)
+GATEWAY="$GATEWAY" OUT="$BO_SHOTS" BROWSER="${E2E_BROWSER:-}" node "$PW/e2e-backoffice.mjs" || BO_CODE=$?
+case $BO_CODE in
+  0) pass "backoffice in a browser: sign in, create, rules, edit, history, 412, lifecycle and delete" ;;
+  3) echo "  – backoffice in a browser: skipped (no Edge, Chrome or Chromium; E2E_BROWSER=<executable>)" ;;
+  *) fail "backoffice in a browser (screenshots in $BO_SHOTS)" ;;
+esac
 
 # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
 RECEIVED=""

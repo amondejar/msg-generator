@@ -1747,8 +1747,14 @@ Al final, si Docker está arrancado (con contenedores Linux), los dos lanzan la 
 (`scripts/e2e-test.ps1` / `scripts/e2e-test.sh`): genera un sistema pequeño (Catalog publica `Product`, Orders en
 clean-ddd guarda una réplica, Mailer es un worker que escucha `ProductCreated`, gateway delante), lo arranca de verdad
 con Aspire (Postgres y Kafka en contenedores) y lo llama por el gateway: crear y leer (con `Location` apuntando al
-gateway), validación, el evento procesado por Orders y por el worker, la carga inicial de la réplica y Scalar a través
-del gateway. Después lo pasa a **monolito modular** y lo arranca otra vez: una sola base de datos con un esquema por
+gateway), validación, el evento procesado por Orders y por el worker, la carga inicial de la réplica, Scalar a través
+del gateway, la concurrencia (412), el ciclo de vida y el historial. Después abre el **backoffice en un navegador de
+verdad** (0.77, `scripts/e2e-backoffice.mjs`, con `playwright-core` y el Edge o Chrome que ya tienes): inicia sesión con
+el Keycloak del sistema (`demo` / `demo`), crea un producto (los números como números), comprueba las reglas del
+formulario, lo edita, mira su historial, simula a otro usuario guardando el mismo producto (412 y «Recargar»), lleva un
+pedido por su ciclo de vida (solo los botones posibles) y lo borra. Si un paso falla, deja una captura en la carpeta
+temporal (`stratum-e2e-backoffice`). Necesita Node.js 22+ (el backoffice ya lo pide); sin Edge, Chrome ni Chromium ese
+paso se salta (`E2E_BROWSER=<ejecutable>` para usar otro). Después lo pasa a **monolito modular** y lo arranca otra vez: una sola base de datos con un esquema por
 módulo, y los eventos van entre módulos dentro del proceso, sin Kafka. Por último vuelve a microservicios llevándose los
 datos (`--move-data`) y comprueba que lo creado en el monolito sigue ahí. Tarda unos minutos (la primera vez, lo que tarda Docker
 en bajar las imágenes). En CI corre en Ubuntu (el runner de Windows solo tiene contenedores Windows: se salta). Se
@@ -1899,4 +1905,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 71. ✅ Ciclo de vida del agregado (0.74): estados y transiciones por operación (`stratum entity lifecycle`), con su comprobación en el dominio (422), el diagrama en el Studio y la especificación, y en el backoffice solo las operaciones posibles en el estado actual. Después: el backoffice en la prueba e2e con navegador; sagas; auditoría.
 72. ✅ Equipos, fase 3 (0.75): responsables de cada servicio y del sistema en `.github/CODEOWNERS` (`stratum owners`, Studio, MCP) y el plan del cambio de cada pull request (`stratum diff`: qué cambia en los modelos, qué rompe la API o los eventos, la base de datos sin migración y quién revisa), comentado por el CI.
 73. ✅ Historial de cambios (0.76): `stratum entity audit` guarda quién, cuándo y cada campo antes y después de cada cambio (tabla audit_entries, en la misma transacción), `GET .../{id}/history` y la pestaña Historial del backoffice; Studio y MCP.
+74. ✅ El backoffice en la prueba de punta a punta (0.77): un navegador de verdad contra el sistema arrancado (Keycloak, BFF, crear, reglas, editar, historial, 412, ciclo de vida y borrar), con capturas si falla.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

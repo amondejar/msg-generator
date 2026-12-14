@@ -530,8 +530,8 @@ export function FormPage({ ctx, id }: { ctx: Ctx; id: string | null }) {
           {section.fields.map((f) => f.name === entity.lifecycle?.field ? (
             // The state isn't edited: a new one starts in the first value and only its operations change it.
             <div key={f.name} className="bo-field">
-              <label>{f.label}</label>
-              <input readOnly disabled value={values[f.name] === null || values[f.name] === undefined ? "" : String(values[f.name])} />
+              <label htmlFor={`bo-state-${f.name}`}>{f.label}</label>
+              <input id={`bo-state-${f.name}`} readOnly disabled value={values[f.name] === null || values[f.name] === undefined ? "" : String(values[f.name])} />
               <div className="bo-note">{t("Lo cambian sus operaciones.", "Its operations change it.")}</div>
             </div>
           ) : (

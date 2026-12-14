@@ -1145,6 +1145,9 @@ if command -v npm >/dev/null 2>&1 && (cd "$BO" && npm install --no-audit --no-fu
   rm -rf "$BO/request-check.ts" "$BO/.request-check"
   [[ $RC_OK == 1 ]] && pass "backoffice: the forms send numbers as numbers, inside value objects, items and lists too ($RC_OUT)" \
     || { echo "$RC_OUT"; fail "backoffice request bodies"; }
+  # The e2e's browser test (it runs against the real system there): at least it parses.
+  node --check "$ROOT/scripts/e2e-backoffice.mjs" && pass "backoffice: the e2e's browser test (scripts/e2e-backoffice.mjs) parses" \
+    || fail "scripts/e2e-backoffice.mjs doesn't parse"
 else
   echo "  – backoffice build skipped (npm, or the npm registry, not available)"
 fi

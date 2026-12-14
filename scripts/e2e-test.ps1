@@ -1,7 +1,8 @@
 # End to end (PowerShell 5.1 or 7+): generates a small system with Stratum, runs it for real (Aspire: Postgres and
 # Kafka in Docker) and calls it through its gateway: create and read, validation, an event that reaches the other
-# service, the initial load of a replica, and Scalar through the gateway. It needs Docker Desktop (or Podman) running
-# and nuget.org; it takes a few minutes (the first time, pulling the images).
+# service, the initial load of a replica, Scalar through the gateway, and the backoffice in a real browser (signing in
+# with Keycloak). It needs Docker Desktop (or Podman) running, nuget.org, Node.js 22+ (the backoffice) and Edge, Chrome
+# or Chromium ($env:E2E_BROWSER = <executable> for another one); it takes a few minutes (the first time, pulling images).
 #
 # Usage (from the repo root):
 #   powershell -ExecutionPolicy Bypass -File scripts\e2e-test.ps1          builds and packs Stratum first
@@ -176,7 +177,11 @@ try {
     Invoke-Dotnet $Stratum job add Digest --every 1h --path $mailer
     Invoke-Dotnet $Stratum aspire --name E2e --path $sys
     Invoke-Dotnet $Stratum gateway on --path $sys
-    Pass 'generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway and AppHost'
+    # The backoffice signs in through the gateway (BFF) with the system's Keycloak (user demo / demo).
+    Invoke-Dotnet $Stratum identity keycloak --path $sys
+    Invoke-Dotnet $Stratum gateway on bff --path $sys
+    Invoke-Dotnet $Stratum backoffice on --path $sys
+    Pass 'generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost'
 
     $appHostDir = Join-Path $sys 'E2e.AppHost'
     Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
@@ -213,6 +218,8 @@ try {
             try { $listener.Start(); $listener.Stop() } catch { $busy += "$port ($(Split-Path (Split-Path (Split-Path $settings.FullName)) -Leaf))" }
         }
     }
+    $listener = New-Object System.Net.Sockets.TcpListener([Net.IPAddress]::Loopback, 8180)   # the system's Keycloak (a fixed port)
+    try { $listener.Start(); $listener.Stop() } catch { $busy += '8180 (Keycloak)' }
     if ($busy.Count -gt 0) {
         Fail "these ports are in use by another program, probably your own system running (Aspire, the Studio): $($busy -join ', '). Stop it and run the test again"
     }
@@ -227,20 +234,21 @@ try {
     while ((Get-Date) -lt $deadline) {
         if ($AppHost.HasExited) { Fail "the AppHost stopped (exit $($AppHost.ExitCode))" }
         if ((Call GET "$gateway/health/ready").Status -eq 200 -and (Call GET "$gateway/services/catalog/health/ready").Status -eq 200 `
-            -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200 -and (Call GET "$worker/health/ready").Status -eq 200) { $ready = $true; break }
+            -and (Call GET "$gateway/services/orders/health/ready").Status -eq 200 -and (Call GET "$worker/health/ready").Status -eq 200 `
+            -and (Call GET "$gateway/backoffice/").Status -eq 200) { $ready = $true; break }
         $elapsed = [int]((Get-Date) - $started).TotalSeconds
         if ($elapsed -ge $nextNote) { Write-Host "  ... ${elapsed}s"; $nextNote += 60 }
         Start-Sleep -Seconds 5
     }
     if (-not $ready) {
-        foreach ($url in @("$gateway/health/ready", "$gateway/services/catalog/health/ready", "$gateway/services/orders/health/ready", "$worker/health/ready")) {
+        foreach ($url in @("$gateway/health/ready", "$gateway/services/catalog/health/ready", "$gateway/services/orders/health/ready", "$worker/health/ready", "$gateway/backoffice/")) {
             $check = Call GET $url
             Write-Host "  $url -> $($check.Status) $(Short $check.Body)"
         }
         Show-Containers $runtime
         Fail "the system isn't ready after ${TimeoutSeconds}s"
     }
-    Pass 'running: gateway, Catalog, Orders and the Mailer worker ready (Postgres and Kafka in containers)'
+    Pass 'running: gateway, Catalog, Orders, the Mailer worker and the backoffice ready (Postgres, Kafka and Keycloak in containers)'
 
     # Create and read through the gateway; the Location points to the gateway (the service knows it's behind it).
     $created = Call POST "$gateway/api/v1/products" '{"name":"Lamp","price":19.5}'
@@ -316,6 +324,44 @@ try {
         -and $oh[-1].action -eq 'Created' -and $statusChanges.Count -eq 2) {
         Pass 'audit: the history of Product and Order (who, when, each field before and after), newest first'
     } else { Fail "audit: $($productHistory.Status) $($orderHistory.Status) $(Short $productHistory.Body) $(Short $orderHistory.Body)" }
+
+    # The backoffice in a real browser (playwright-core with the Edge or Chrome installed): sign in with Keycloak, create,
+    # validate and edit, the history, two users saving the same product (412), an order's lifecycle and a delete.
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Fail 'the backoffice in a browser needs Node.js 22+' }
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
+    $pw = Join-Path $Work 'playwright'
+    New-Item -ItemType Directory -Path $pw -Force | Out-Null
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        Push-Location $pw
+        & $npm.Source init -y *> $null
+        $npmOut = & $npm.Source install --no-audit --no-fund playwright-core@1 2>&1 | ForEach-Object { "$_" }
+        $npmCode = $LASTEXITCODE
+    } finally { Pop-Location; $ErrorActionPreference = $eap }
+    if ($npmCode -ne 0) { $npmOut | Select-Object -Last 20 | Out-String -Width 400 | Write-Host; Fail 'npm install playwright-core' }
+    Copy-Item (Join-Path $PSScriptRoot 'e2e-backoffice.mjs') $pw
+    $boShots = Join-Path ([IO.Path]::GetTempPath()) 'stratum-e2e-backoffice'   # outside the work folder: it stays (its screenshots)
+    $boVariables = @{ GATEWAY = $gateway; OUT = $boShots; ASCII = '1'; BROWSER = $env:E2E_BROWSER }
+    $boSaved = @{}
+    foreach ($name in $boVariables.Keys) { $boSaved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $boVariables[$name]) }
+    $ErrorActionPreference = 'Continue'
+    try {
+        $boLines = & node (Join-Path $pw 'e2e-backoffice.mjs') 2>&1 | ForEach-Object { "$_" }
+        $boCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $eap
+        foreach ($name in $boSaved.Keys) { [Environment]::SetEnvironmentVariable($name, $boSaved[$name]) }
+    }
+    foreach ($line in $boLines) {
+        if ($line -match '^\s*PASS (.*)$') { Pass $Matches[1] } else { Write-Host $line }
+    }
+    if ($boCode -eq 3) {
+        Write-Host '  - backoffice in a browser: skipped (no Edge, Chrome or Chromium; $env:E2E_BROWSER = <executable>)' -ForegroundColor Yellow
+    } elseif ($boCode -ne 0) {
+        Fail "backoffice in a browser (screenshots in $boShots)"
+    }
 
     # The event reaches Orders (Kafka, inbox) and its handler keeps the replica.
     $processed = $false
