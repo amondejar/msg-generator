@@ -182,7 +182,8 @@ public static partial class IdentityGenerator
     {
         var sb = new StringBuilder();
         sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
-          .Append($"        // Realms/{Realm(appHostName)}.json (user demo / demo). Deployed, set Gateway:Oidc and Auth:Authority to your real provider.\n")
+          .Append($"        // Realms/{Realm(appHostName)}.json (user demo / demo). Deployed: on your server (stratum deploy add docker\n")
+          .Append("        // --public-url) Keycloak goes with the system; elsewhere, set Gateway:Oidc and Auth:Authority to your real provider.\n")
           .Append("        if (builder.ExecutionContext.IsRunMode)\n")
           .Append("        {\n")
           .Append($"            var localKeycloak = builder.AddKeycloak(\"keycloak\", {KeycloakPort.ToString(CultureInfo.InvariantCulture)}).WithRealmImport(\"Realms\");\n")
@@ -215,6 +216,50 @@ public static partial class IdentityGenerator
         }
 
         sb.Append("        }\n\n");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// Keycloak on the server ("stratum deploy add docker --public-url"), inside "if (server is not null)": at the public
+    /// address's /auth (behind Caddy), from the system's realm with the server's addresses and passwords; the gateway and the
+    /// services with Authentication take their tokens from it.
+    /// </summary>
+    internal static string ServerLines(
+        string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, Func<AspireService, string> variable,
+        Func<AspireService, bool>? isModule = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append(CultureInfo.InvariantCulture, $"            // Keycloak at <public address>/auth, from Realms/{Realm(appHostName)}.json with the server's addresses and passwords\n")
+          .Append("            // (.deploy/secrets.json: keycloak-admin for its console at /auth/admin, user admin; user-<name> for the realm's users).\n")
+          .Append("            // It imports the realm the first time only: afterwards, change it in its console.\n")
+          .Append("            var serverKeycloak = builder.AddKeycloak(\"keycloak\", adminPassword: builder.AddParameter(\"keycloak-admin-password\", server.Secret(\"keycloak-admin\"), secret: true))\n")
+          .Append("                .WithDataVolume()\n")
+          .Append(CultureInfo.InvariantCulture, $"                .WithRealmImport(server.Realm(\"Realms/{Realm(appHostName)}.json\", \"{GatewayClient(appHostName)}\", \"{SpaClient(appHostName)}\", \"{ScenariosClient(appHostName)}\"))\n")
+          .Append("                .WithEnvironment(\"KC_DB\", \"dev-file\")            // its database is a file in its volume (for more users: KC_DB=postgres...)\n")
+          .Append("                .WithEnvironment(\"KC_HOSTNAME\", server.Url + \"/auth\")\n")
+          .Append("                .WithEnvironment(\"KC_HTTP_RELATIVE_PATH\", \"/auth\")\n")
+          .Append("                .WithEnvironment(\"KC_HTTP_MANAGEMENT_RELATIVE_PATH\", \"/\")   // its health at /health/ready, as Aspire checks it\n")
+          .Append("                .WithEnvironment(\"KC_HTTP_ENABLED\", \"true\")      // http behind Caddy, which puts the HTTPS\n")
+          .Append("                .WithEnvironment(\"KC_PROXY_HEADERS\", \"xforwarded\");\n")
+          .Append(CultureInfo.InvariantCulture, $"            var serverAuthority = server.Url + \"/auth/realms/{Realm(appHostName)}\";\n");
+        if (gatewayMode == GatewayGenerator.Bff && gatewayVariable is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"            {gatewayVariable}.WaitFor(serverKeycloak)\n")
+              .Append("                .WithEnvironment(\"Gateway__Oidc__Authority\", serverAuthority)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"Gateway__Oidc__ClientId\", \"{GatewayClient(appHostName)}\")\n")
+              .Append("                .WithEnvironment(\"Gateway__Oidc__ClientSecret\", server.Secret(\"gateway-client\"));\n");
+        }
+
+        foreach (var service in services.Where(s => s.Definition.Features.Auth))
+        {
+            var (target, prefix) = isModule?.Invoke(service) == true && gatewayVariable is not null
+                ? (gatewayVariable, $"Modules__{service.ResourceName}__")
+                : (variable(service), string.Empty);
+            sb.Append(CultureInfo.InvariantCulture, $"            {target}.WaitFor(serverKeycloak)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}Auth__Authority\", serverAuthority)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}Auth__Audience\", \"{service.ResourceName}\");\n");
+        }
+
         return sb.ToString();
     }
 

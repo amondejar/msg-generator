@@ -460,16 +460,22 @@ public static partial class BackofficeGenerator
     // ---------------------------------------------------------------- AppHost
 
     /// <summary>Its lines in StratumServices.g.cs: Vite in "aspire run" (npm install first), served by the gateway at /backoffice/.</summary>
-    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string gatewayVariable) =>
+    internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string gatewayVariable, bool deploy = false) =>
         "        // The backoffice (\"stratum backoffice\"): React + Vite, served by the gateway at /backoffice/ (same origin as the API\n" +
         "        // and the session). In \"aspire run\" its dev server (npm install first, hot reload); deployed, its build (npm run build)\n" +
-        "        // goes in the gateway's wwwroot/backoffice.\n" +
+        "        // goes in the gateway's wwwroot/backoffice (\"aspire deploy\" makes it).\n" +
         "        if (builder.ExecutionContext.IsRunMode)\n        {\n" +
         $"            var systemBackoffice = builder.AddViteApp(\"{ResourceName(appHostName, services)}\", \"../{ProjectName(appHostName)}\");\n" +
         $"            {gatewayVariable}.WithEnvironment(\"Gateway__Backoffice__Url\", systemBackoffice.GetEndpoint(\"http\"));\n" +
         "            // Opened at Vite's address (its link in the dashboard), the page goes to the gateway's: the API and the session are there.\n" +
         $"            systemBackoffice.WithEnvironment(\"VITE_GATEWAY_URL\", {gatewayVariable}.GetEndpoint(\"http\"));\n" +
-        "        }\n\n";
+        "        }\n" +
+        (deploy
+            ? "        else if (deploy is not null)\n        {\n" +
+              $"            StratumDeploy.BuildBackoffice(builder, \"../{ProjectName(appHostName)}\");   // its build in the gateway's image\n" +
+              "        }\n"
+            : string.Empty) +
+        "\n";
 
     private static void Write(string path, string relative, string content, List<string> created, List<string> updated, bool overwrite)
     {

@@ -108,7 +108,7 @@ internal static partial class Cli
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
-          stratum deploy [list] | add docker|azure | remove docker|azure  [--path <sistema>]
+          stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none>  [--path <sistema>]
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
@@ -1099,14 +1099,16 @@ internal static partial class Cli
 
     private static int Deploy(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum deploy [list] | add docker|azure | remove docker|azure  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none>  [--path <carpeta del sistema>]";
         var root = ".";
+        string? publicUrl = null;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--path": root = Value(args, ref i, args[i]); break;
+                case "--public-url": publicUrl = Value(args, ref i, args[i]); break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -1134,8 +1136,36 @@ internal static partial class Cli
                 return 0;
             }
 
-            PrintDeploy(output, current);
+            PrintDeploy(output, current, AspireGenerator.PublicUrl(root, name), $"{name}.AppHost");
             return 0;
+        }
+
+        // The server's public address ("stratum deploy url https://..."): Caddy with HTTPS in front of the gateway.
+        if (action == "url")
+        {
+            if (positional.Count != 2 && publicUrl is null)
+            {
+                throw new StratumException(usage);
+            }
+
+            var url = publicUrl ?? positional[1];
+            var changed = AspireGenerator.Generate(root, name, AspireGenerator.Discover(root), current, publicUrl: url);
+            output.WriteLine(changed.PublicUrl is null
+                ? $"✔ {changed.AppHostName}: sin dirección pública (Docker Compose sin Caddy delante)"
+                : $"✔ {changed.AppHostName}: en el servidor, en {changed.PublicUrl}");
+            PrintChanges(output, changed);
+            if (changed.PublicUrl is not null)
+            {
+                output.WriteLine();
+                PrintDeploy(output, current, changed.PublicUrl, changed.AppHostName);
+            }
+
+            return 0;
+        }
+
+        if (publicUrl is not null && (action != "add" || !positional.Skip(1).Contains(AspireGenerator.DeployDocker)))
+        {
+            throw new StratumException("--public-url es la dirección del servidor con Docker: stratum deploy add docker --public-url https://<nombre> (o stratum deploy url https://<nombre>).");
         }
 
         if (action is not ("add" or "remove") || positional.Count < 2)
@@ -1151,8 +1181,21 @@ internal static partial class Cli
 
         var updated = action == "add" ? current.Union(targets).ToList() : current.Except(targets).ToList();
         var services = AspireGenerator.Discover(root);
-        var result = AspireGenerator.Generate(root, name, services, updated);
-        output.WriteLine($"✔ {result.AppHostName}: {(updated.Count == 0 ? "sin destinos de despliegue" : "despliega en " + string.Join(" y ", updated.Select(DeployName)))}");
+        var result = AspireGenerator.Generate(root, name, services, updated, publicUrl: publicUrl);
+        output.WriteLine($"✔ {result.AppHostName}: {(updated.Count == 0 ? "sin destinos de despliegue" : "despliega en " + string.Join(" y ", updated.Select(DeployName)))}"
+                         + (result.PublicUrl is null ? string.Empty : $" (servidor: {result.PublicUrl})"));
+        PrintChanges(output, result);
+        if (updated.Count > 0)
+        {
+            output.WriteLine();
+            PrintDeploy(output, updated, result.PublicUrl, result.AppHostName);
+        }
+
+        return 0;
+    }
+
+    private static void PrintChanges(TextWriter output, AspireResult result)
+    {
         foreach (var file in result.Created)
         {
             output.WriteLine($"  + {file}");
@@ -1162,14 +1205,6 @@ internal static partial class Cli
         {
             output.WriteLine($"  ~ {file}");
         }
-
-        if (updated.Count > 0)
-        {
-            output.WriteLine();
-            PrintDeploy(output, updated);
-        }
-
-        return 0;
     }
 
     private static int Gateway(string[] args, TextWriter output)
@@ -2486,7 +2521,7 @@ internal static partial class Cli
 
     private static string DeployName(string target) => target == AspireGenerator.DeployDocker ? "Docker Compose" : "Azure Container Apps";
 
-    private static void PrintDeploy(TextWriter output, IReadOnlyList<string> targets)
+    private static void PrintDeploy(TextWriter output, IReadOnlyList<string> targets, string? publicUrl = null, string? appHost = null)
     {
         output.WriteLine("Para desplegar, con el CLI de Aspire (aspire), desde la carpeta del sistema:");
         foreach (var target in targets)
@@ -2496,6 +2531,19 @@ internal static partial class Cli
             if (targets.Count > 1)
             {
                 output.WriteLine($"    $env:STRATUM_DEPLOY = \"{target}\"        # PowerShell (bash: export STRATUM_DEPLOY={target})");
+            }
+
+            if (target == AspireGenerator.DeployDocker && publicUrl is not null)
+            {
+                // On the server: the clone of the repository there, with Docker, the .NET SDK, the Aspire CLI and Node.js.
+                output.WriteLine($"    En el servidor (Linux con Docker, .NET 10 SDK, CLI de Aspire y Node.js 22+; puertos 80 y 443 abiertos),");
+                output.WriteLine($"    con el nombre {new Uri(publicUrl).Host} apuntando a su IP:");
+                output.WriteLine("      git pull");
+                output.WriteLine("      aspire deploy                     # compila las imágenes y el backoffice, y docker compose up allí");
+                output.WriteLine($"    Después: {publicUrl} (Caddy pide el certificado HTTPS la primera vez).");
+                output.WriteLine($"    Contraseñas del servidor (admin de Keycloak en {publicUrl}/auth/admin, usuarios del realm): {appHost ?? "<Sistema>.AppHost"}/.deploy/secrets.json");
+                output.WriteLine("    El resto de puertos solo en el servidor: ssh -L 18888:localhost:18888 <servidor> para el dashboard.");
+                continue;
             }
 
             if (target == AspireGenerator.DeployDocker)

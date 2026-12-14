@@ -1,0 +1,78 @@
+// The server's helpers of a generated AppHost, run against a copy of its Realms folder:
+//   dotnet run -- <apphost copy> <realm file> <gateway client> <spa client> <scenarios client>
+// Prints what it checked; exit code 1 at the first thing that isn't right.
+#nullable enable
+using System.Text.Json.Nodes;
+using Aspire.Hosting.Docker.Resources;
+
+var (appHost, realmFile, gatewayClient, spaClient, scenariosClient) = (args[0], args[1], args[2], args[3], args[4]);
+var failures = new List<string>();
+void Check(bool ok, string what)
+{
+    Console.WriteLine($"{(ok ? "ok" : "FAIL")}: {what}");
+    if (!ok)
+    {
+        failures.Add(what);
+    }
+}
+
+var builder = new Builder(appHost, new Dictionary<string, string?>());
+var server = new StratumServer(builder, "https://1-2-3-4.sslip.io");
+Check(server.Url == "https://1-2-3-4.sslip.io" && server.Host == "1-2-3-4.sslip.io", "the public address and Caddy's host");
+
+var folder = server.Realm(realmFile, gatewayClient, spaClient, scenariosClient);
+var written = Path.Combine(appHost, folder, Path.GetFileName(realmFile));
+var realm = JsonNode.Parse(File.ReadAllText(written))!.AsObject();
+var clients = realm["clients"]!.AsArray().OfType<JsonObject>().ToDictionary(c => c["clientId"]!.GetValue<string>());
+Check(realm["sslRequired"]?.GetValue<string>() == "external", "the realm requires HTTPS");
+Check(clients[gatewayClient]["redirectUris"]!.ToJsonString() == "[\"https://1-2-3-4.sslip.io/*\"]"
+      && clients[spaClient]["redirectUris"]!.ToJsonString() == "[\"https://1-2-3-4.sslip.io/*\"]",
+    "the browser's clients only go back to the public address");
+Check(clients[gatewayClient]["secret"]?.GetValue<string>() == server.Secret("gateway-client"), "the gateway's secret is the server's");
+Check(clients[scenariosClient]["enabled"]?.GetValue<bool>() == false, "the scenarios' client (password grant) is off");
+var passwords = realm["users"]!.AsArray().OfType<JsonObject>()
+    .SelectMany(u => u["credentials"]!.AsArray().OfType<JsonObject>().Select(c => (User: u["username"]!.GetValue<string>(), Value: c["value"]!.GetValue<string>())))
+    .ToList();
+Check(passwords.Count > 0 && passwords.All(p => p.Value == server.Secret($"user-{p.User}") && p.Value.Length >= 32), "the users' passwords are the server's");
+
+var admin = server.Secret("keycloak-admin");
+var again = new StratumServer(builder, "https://1-2-3-4.sslip.io");
+Check(again.Secret("gateway-client") == server.Secret("gateway-client") && again.Secret("keycloak-admin") == admin,
+    "the passwords stay from one deploy to the next (.deploy/secrets.json)");
+Check(File.ReadAllText(Path.Combine(appHost, ".deploy", ".gitignore")).Contains('*'), ".deploy stays out of git");
+Check(OperatingSystem.IsWindows() || (File.GetUnixFileMode(Path.Combine(appHost, ".deploy", "secrets.json")) & (UnixFileMode.GroupRead | UnixFileMode.OtherRead)) == 0,
+    "only you can read secrets.json");
+
+var compose = new ComposeFile();
+compose.Services["caddy"] = new Service { Ports = ["80:80", "443:443"] };
+compose.Services["gateway"] = new Service { Ports = ["8080"] };
+compose.Services["compose-dashboard"] = new Service { Ports = ["18888:18888"], Restart = "always" };
+server.Lockdown(compose);
+Check(string.Join(",", compose.Services["caddy"].Ports) == "80:80,443:443" && compose.Services["gateway"].Ports.Count == 0
+      && string.Join(",", compose.Services["compose-dashboard"].Ports) == "127.0.0.1:18888:18888",
+    "only Caddy is public; the rest only on the server");
+Check(compose.Services["gateway"].Restart == "unless-stopped" && compose.Services["compose-dashboard"].Restart == "always", "the containers come back after a restart");
+
+var moved = new StratumServer(new Builder(appHost, new Dictionary<string, string?> { ["STRATUM_PUBLIC_URL"] = "https://shop.example.com" }), "https://1-2-3-4.sslip.io");
+Check(moved.Url == "https://shop.example.com", "STRATUM_PUBLIC_URL changes the address at deploy time");
+var rejected = false;
+try
+{
+    _ = new StratumServer(new Builder(appHost, new Dictionary<string, string?> { ["STRATUM_PUBLIC_URL"] = "http://shop.example.com/x" }), "https://1-2-3-4.sslip.io");
+}
+catch (InvalidOperationException)
+{
+    rejected = true;
+}
+
+Check(rejected, "an address without https or with a path is refused");
+return failures.Count == 0 ? 0 : 1;
+
+internal sealed class Builder(string directory, Dictionary<string, string?> settings) : IDistributedApplicationBuilder, Microsoft.Extensions.Configuration.IConfiguration
+{
+    public string AppHostDirectory => directory;
+
+    public Microsoft.Extensions.Configuration.IConfiguration Configuration => this;
+
+    public string? this[string key] => settings.GetValueOrDefault(key);
+}

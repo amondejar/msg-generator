@@ -158,6 +158,17 @@
                     {
                         <span class="hint" style="color: var(--warn)">⚠ @problem</span>
                     }
+                    @if (on && target == AspireGenerator.DeployDocker)
+                    {
+                        <label class="stack" style="gap: 4px">
+                            <span>@L("Dirección pública del servidor (opcional)", "Public address of the server (optional)")</span>
+                            <span class="row" style="gap: 8px">
+                                <input class="mono" style="flex: 1" placeholder="https://1-2-3-4.sslip.io" @bind="publicUrlDraft" aria-describedby="public-url-hint" />
+                                <button type="button" class="btn" @onclick="SavePublicUrl">@L("Guardar", "Save")</button>
+                            </span>
+                            <span class="hint" id="public-url-hint">@L("En un servidor tuyo con Docker: Caddy pone el HTTPS (Let's Encrypt) delante del gateway, Keycloak va en /auth y el resto de puertos quedan cerrados. Sin dominio, https://<tu-ip-con-guiones>.sslip.io. Vacío: sin servidor.", "On a server of yours with Docker: Caddy puts HTTPS (Let's Encrypt) in front of the gateway, Keycloak goes at /auth and the other ports stay closed. Without a domain, https://<your-ip-with-dashes>.sslip.io. Empty: no server.")</span>
+                        </label>
+                    }
                     @if (on)
                     {
                         <pre class="mono" style="margin: 0; white-space: pre-wrap">@DeployCommands(target, targets.Count > 1)</pre>
@@ -313,8 +324,8 @@
                 <b>@L("Proveedor de identidad local (Keycloak, solo en desarrollo)", "Local identity provider (Keycloak, development only)")</b>
             </label>
             <span class="hint">
-                @L(@<text>Con <b>Ejecutar sistema</b> arranca Keycloak en <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> con un realm del sistema: el usuario <span class="mono">demo / demo</span>, el cliente del gateway BFF (ya configurado) y uno público para un frontend que inicie sesión por su cuenta. Los servicios con <b>Autenticación</b> aceptan sus tokens. Desplegado no se usa: allí configuras tu proveedor real.</text>,
-                   @<text>With <b>Run system</b>, Keycloak starts on <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> with a realm of the system: the user <span class="mono">demo / demo</span>, the BFF gateway's client (already set up) and a public one for a frontend that signs in on its own. Services with <b>Authentication</b> accept its tokens. Deployed it isn't used: there you set your real provider.</text>)
+                @L(@<text>Con <b>Ejecutar sistema</b> arranca Keycloak en <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> con un realm del sistema: el usuario <span class="mono">demo / demo</span>, el cliente del gateway BFF (ya configurado) y uno público para un frontend que inicie sesión por su cuenta. Los servicios con <b>Autenticación</b> aceptan sus tokens. Desplegado en tu servidor (Despliegue → dirección pública) va con el sistema, en /auth y con sus propias contraseñas; en otro sitio configuras tu proveedor real.</text>,
+                   @<text>With <b>Run system</b>, Keycloak starts on <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> with a realm of the system: the user <span class="mono">demo / demo</span>, the BFF gateway's client (already set up) and a public one for a frontend that signs in on its own. Services with <b>Authentication</b> accept its tokens. Deployed on your server (Deployment → public address) it goes with the system, at /auth and with its own passwords; elsewhere you set your real provider.</text>)
                 @if (identityMode is not null)
                 {
                     @L(@<text> El realm es tuyo: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (añade usuarios o roles en <a href="system/files">Código del sistema</a>; Stratum solo mantiene las audiencias de los servicios).</text>,
@@ -354,8 +365,8 @@
                     {
                         @L(" Con Ejecutar sistema, Aspire instala sus paquetes (npm) y arranca Vite: ", " With Run system, Aspire installs its packages (npm) and starts Vite: ")<span class="mono">@backofficeUrl</span>@(".")
                     }
-                    @L(@<text> Para desplegarlo: <span class="mono">npm run build</span> en @State.BackofficeProject (lo deja en wwwroot/backoffice del gateway).</text>,
-                       @<text> To deploy it: <span class="mono">npm run build</span> in @State.BackofficeProject (it goes to the gateway's wwwroot/backoffice).</text>)
+                    @L(@<text> Desplegado, <span class="mono">aspire deploy</span> lo compila (<span class="mono">npm run build</span> en @State.BackofficeProject) y va en la imagen del gateway.</text>,
+                       @<text> Deployed, <span class="mono">aspire deploy</span> builds it (<span class="mono">npm run build</span> in @State.BackofficeProject) and it goes in the gateway's image.</text>)
                 </span>
             }
             else if (gatewayServices.Count == 0)
@@ -472,6 +483,7 @@
     {
         State.Initialize();
         systemName = AspireGenerator.DefaultSystemName(State.Workspace);   // the existing AppHost, if there is one
+        publicUrlDraft = State.PublicUrl;
         Runner.Changed += OnChanged;
         Migrations.Changed += OnChanged;
         await Task.CompletedTask;
@@ -698,7 +710,14 @@
             lines.Add($"$env:STRATUM_DEPLOY = \"{target}\"");
         }
 
-        if (target == AspireGenerator.DeployDocker)
+        if (target == AspireGenerator.DeployDocker && State.PublicUrl is { } url)
+        {
+            lines.Add(L("# En el servidor (Docker, .NET 10 SDK, CLI de Aspire, Node.js 22+), en la carpeta del sistema:", "# On the server (Docker, .NET 10 SDK, Aspire CLI, Node.js 22+), in the system's folder:"));
+            lines.Add("git pull");
+            lines.Add("aspire deploy                     # " + L("imágenes, backoffice y docker compose up", "images, backoffice and docker compose up"));
+            lines.Add($"# {url}  ·  " + L("contraseñas: ", "passwords: ") + $"{State.ExistingAppHost}/.deploy/secrets.json");
+        }
+        else if (target == AspireGenerator.DeployDocker)
         {
             lines.Add("aspire deploy                     # " + L("docker compose up en esta máquina", "docker compose up on this machine"));
             lines.Add("aspire publish -o deploy/docker   # " + L("solo los archivos, para otro servidor", "only the files, for another server"));
@@ -710,6 +729,22 @@
         }
 
         return string.Join("\n", lines);
+    }
+
+    private string? publicUrlDraft;
+
+    private void SavePublicUrl()
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetPublicUrl(systemName, string.IsNullOrWhiteSpace(publicUrlDraft) ? "none" : publicUrlDraft);
+            publicUrlDraft = State.PublicUrl;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
     }
 
     private void SetDeploy(string target, bool on)

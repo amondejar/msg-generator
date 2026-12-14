@@ -137,11 +137,21 @@ mkdir -p "$SYS"
   "${MSG[@]}" identity keycloak --path .
   "${MSG[@]}" gateway on bff --path .
   "${MSG[@]}" backoffice on --path .
+  # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth (checked with "aspire publish").
+  "${MSG[@]}" deploy add docker --public-url https://127-0-0-1.sslip.io --path .
 ) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
 pass "generated: Catalog (publishes Product, caches its reads), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost"
 
 dotnet build "$SYS/E2e.AppHost" -c Debug -v q -nologo >"$WORK/build.log" 2>&1 || { grep -E " error " "$WORK/build.log" | sort -u | head -20; fail "the AppHost builds (services and gateway)"; }
 pass "the AppHost builds (services and gateway)"
+
+# The system on its server (stratum deploy add docker --public-url): what "aspire publish" writes for it, without Docker.
+PUBLISH="$WORK/publish"
+(cd "$SYS/E2e.AppHost" && dotnet bin/Debug/net10.0/E2e.AppHost.dll --operation publish --step publish --output-path "$PUBLISH") >"$WORK/publish.log" 2>&1 \
+  || { tail -40 "$WORK/publish.log"; fail "aspire publish for the server (the AppHost in publish mode; the backoffice's npm build)"; }
+node "$ROOT/scripts/e2e-publish-check.mjs" "$PUBLISH" https://127-0-0-1.sslip.io "$SYS/E2e.AppHost" "$SYS/E2e.Gateway" e2e >"$WORK/publish-check.log" 2>&1 \
+  && pass "on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server's realm and passwords, the backoffice built into the gateway" \
+  || { cat "$WORK/publish-check.log"; fail "the system on its server"; }
 
 # Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
 # "http" profile (the gateway also has "https": no development certificate needed).

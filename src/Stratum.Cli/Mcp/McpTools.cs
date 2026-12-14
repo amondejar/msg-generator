@@ -367,11 +367,12 @@ internal sealed class McpTools(string root, string? packageSource)
             new JsonObject { ["name"] = Text("Nombre del sistema (AppHost <name>.AppHost). Por defecto el que ya tenga o el de la carpeta."), ["apply"] = Apply() },
             [], ReadOnly: false),
         new("set_deploy", "Destinos de despliegue del sistema",
-            "Activa o desactiva dónde puede desplegarse el sistema con \"aspire deploy\": docker (Docker Compose en un servidor con Docker) o azure (Azure Container Apps, con Azure Database for PostgreSQL o Azure SQL y Service Bus). Se pueden tener los dos; entonces la variable STRATUM_DEPLOY elige al desplegar. Docker no admite Azure Service Bus. Sin apply muestra los destinos actuales. " + PlanNote,
+            "Activa o desactiva dónde puede desplegarse el sistema con \"aspire deploy\": docker (Docker Compose en un servidor con Docker) o azure (Azure Container Apps, con Azure Database for PostgreSQL o Azure SQL y Service Bus). Se pueden tener los dos; entonces la variable STRATUM_DEPLOY elige al desplegar. Docker no admite Azure Service Bus. public_url (https://<nombre>, por ejemplo https://1-2-3-4.sslip.io) lo despliega en un servidor tuyo con Docker: Caddy con HTTPS (Let's Encrypt) delante del gateway, Keycloak en /auth y el resto de puertos cerrados; \"none\" la quita. Sin apply muestra los destinos actuales. " + PlanNote,
             new JsonObject
             {
                 ["add"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("docker", "azure") }, ["description"] = "Destinos que se activan." },
                 ["remove"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("docker", "azure") }, ["description"] = "Destinos que se quitan." },
+                ["public_url"] = Text("Dirección pública del servidor con Docker (https://<nombre>, sin ruta), o none para quitarla."),
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
         new("set_gateway", "Gateway del sistema (BFF)",
@@ -987,6 +988,12 @@ internal sealed class McpTools(string root, string? packageSource)
         static string[] Targets(JsonObject args, string key) => args[key] is JsonArray list ? [.. list.Select(t => t!.GetValue<string>())] : [];
         var add = Targets(args, "add");
         var remove = Targets(args, "remove");
+        var publicUrl = args["public_url"]?.GetValue<string>();
+        if (apply && publicUrl is not null && add.Length == 0 && remove.Length == 0)
+        {
+            return Run(["deploy", "url", publicUrl, "--path", root]);
+        }
+
         if (!apply || (add.Length == 0 && remove.Length == 0))
         {
             var output = new StringWriter();
@@ -998,7 +1005,8 @@ internal sealed class McpTools(string root, string? packageSource)
         var text = new StringBuilder();
         if (add.Length > 0)
         {
-            text.Append(Run(["deploy", "add", .. add, "--path", root]).Text).AppendLine();
+            string[] url = publicUrl is not null && add.Contains("docker") ? ["--public-url", publicUrl] : [];
+            text.Append(Run(["deploy", "add", .. add, .. url, "--path", root]).Text).AppendLine();
         }
 
         if (remove.Length > 0)

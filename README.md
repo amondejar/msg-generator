@@ -401,6 +401,57 @@ stratum deploy remove docker
 - En Azure, Kafka corre en un contenedor sin disco persistente: para producción en Azure, mejor Service Bus.
 - Los servicios aplican sus migraciones al arrancar, como en local. Se guarda en el AppHost (`<StratumDeploy>` del
   `.csproj`) y lo respeta cada `stratum aspire`. En el Studio: **Ejecutar → Despliegue**. Asistentes de IA: `set_deploy`.
+- Con backoffice, `aspire deploy` (y `aspire publish`) lo compila antes de hacer la imagen del gateway (`npm ci` y
+  `npm run build`): en la máquina que despliega hace falta Node.js 22+.
+
+#### En un servidor tuyo (`--public-url`)
+
+Para llevar el sistema entero a un VPS o una máquina virtual con Linux y Docker (Contabo, Hetzner, OVH, Oracle Cloud...),
+con una dirección pública y HTTPS:
+
+```bash
+stratum deploy add docker --public-url https://1-2-3-4.sslip.io   # o https://tienda.midominio.com
+stratum deploy url https://tienda.midominio.com                  # cambiarla
+stratum deploy url none                                          # quitarla (Docker Compose sin más)
+```
+
+| En el servidor | Cómo queda |
+| --- | --- |
+| Puerta pública | **Caddy**, solo en los puertos 80 y 443: pide y renueva el certificado HTTPS (Let's Encrypt) de la dirección, pasa http a https y manda todo al gateway. Su configuración es tuya: `<Sistema>.AppHost/Deploy/Caddyfile`. |
+| Identidad | Con `stratum identity keycloak`, Keycloak va con el sistema en `https://<dirección>/auth`, con tu realm (`Realms/<sistema>.json`) cambiado para el servidor: los clientes solo vuelven a la dirección pública, HTTPS obligatorio, el cliente de los escenarios apagado, y el secreto del gateway y las contraseñas de los usuarios **propios del servidor**. |
+| Contraseñas | Se crean en el primer despliegue en `<Sistema>.AppHost/.deploy/secrets.json` (fuera de git, solo legible por ti): `keycloak-admin` (consola en `/auth/admin`, usuario `admin`), `gateway-client` y `user-<nombre>` para cada usuario del realm (`user-demo`). Conserva esa carpeta: Keycloak importa el realm solo la primera vez. |
+| Backoffice | Compilado al desplegar y servido por el gateway en `/backoffice/`. |
+| El resto de puertos | Solo en el propio servidor (`127.0.0.1`): Docker abre los puertos que publica saltándose el cortafuegos (ufw). El dashboard de Aspire, con un túnel: `ssh -L 18888:localhost:18888 usuario@servidor` y `http://localhost:18888` (su token de acceso sale en el log de su contenedor: `docker logs` del `*-dashboard`). |
+| Reinicios | Cada contenedor vuelve solo si el servidor se reinicia. |
+
+- La dirección tiene que ser `https://` con un **nombre** (Let's Encrypt no da certificados a una IP) y sin puerto. Sin
+  dominio propio, [sslip.io](https://sslip.io) apunta `1-2-3-4.sslip.io` a la IP 1.2.3.4.
+- La variable `STRATUM_PUBLIC_URL` la cambia en un despliegue concreto sin tocar el AppHost.
+- Keycloak guarda sus datos en un archivo de su volumen (`KC_DB=dev-file`): suficiente para pruebas y pocos usuarios;
+  para producción, una base de datos (`KC_DB=postgres` y compañía en `AppHost.cs`).
+
+Preparar el servidor (Ubuntu 24.04, una vez):
+
+```bash
+apt update && apt -y upgrade
+adduser stratum && usermod -aG sudo stratum
+ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw enable
+curl -fsSL https://get.docker.com | sh && usermod -aG docker stratum
+# Como stratum: .NET 10 SDK, CLI de Aspire y Node.js 22
+curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0
+echo 'export DOTNET_ROOT=$HOME/.dotnet PATH=$PATH:$HOME/.dotnet:$HOME/.dotnet/tools' >> ~/.bashrc && source ~/.bashrc
+curl -sSL https://aspire.dev/install.sh | bash
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt -y install nodejs
+```
+
+Y desplegar (la primera vez y cada vez que cambie):
+
+```bash
+git clone <tu repositorio> && cd <tu repositorio>     # después: git pull
+aspire deploy                                        # imágenes, backoffice y docker compose up en el servidor
+```
+
+En el Studio: **Ejecutar → Despliegue → Dirección pública del servidor**. Asistentes de IA: `set_deploy` con `public_url`.
 
 ### Gateway para el frontend (`stratum gateway`)
 
@@ -1906,4 +1957,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 72. ✅ Equipos, fase 3 (0.75): responsables de cada servicio y del sistema en `.github/CODEOWNERS` (`stratum owners`, Studio, MCP) y el plan del cambio de cada pull request (`stratum diff`: qué cambia en los modelos, qué rompe la API o los eventos, la base de datos sin migración y quién revisa), comentado por el CI.
 73. ✅ Historial de cambios (0.76): `stratum entity audit` guarda quién, cuándo y cada campo antes y después de cada cambio (tabla audit_entries, en la misma transacción), `GET .../{id}/history` y la pestaña Historial del backoffice; Studio y MCP.
 74. ✅ El backoffice en la prueba de punta a punta (0.77): un navegador de verdad contra el sistema arrancado (Keycloak, BFF, crear, reglas, editar, historial, 412, ciclo de vida y borrar), con capturas si falla.
+75. ✅ Despliegue en un servidor propio (0.78): `stratum deploy add docker --public-url` lleva el sistema entero a un VPS con Docker: Caddy con HTTPS (Let's Encrypt) como única puerta, Keycloak en `/auth` con el realm y contraseñas del servidor, el backoffice compilado en la imagen del gateway y el resto de puertos cerrados; Studio y MCP.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

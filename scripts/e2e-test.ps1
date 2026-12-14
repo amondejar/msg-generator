@@ -181,11 +181,26 @@ try {
     Invoke-Dotnet $Stratum identity keycloak --path $sys
     Invoke-Dotnet $Stratum gateway on bff --path $sys
     Invoke-Dotnet $Stratum backoffice on --path $sys
+    # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth (checked with "aspire publish").
+    Invoke-Dotnet $Stratum deploy add docker --public-url https://127-0-0-1.sslip.io --path $sys
     Pass 'generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost'
 
     $appHostDir = Join-Path $sys 'E2e.AppHost'
     Invoke-Dotnet build $appHostDir -c Debug -v q -nologo
     Pass 'the AppHost builds (services and gateway)'
+
+    # The system on its server (stratum deploy add docker --public-url): what "aspire publish" writes for it, without Docker.
+    $publish = Join-Path $Work 'publish'
+    Push-Location $appHostDir
+    try {
+        Invoke-Dotnet (Join-Path $appHostDir 'bin\Debug\net10.0\E2e.AppHost.dll') --operation publish --step publish --output-path $publish
+    } finally {
+        Pop-Location
+    }
+    $publishCheck = & node (Join-Path $Root 'scripts\e2e-publish-check.mjs') $publish https://127-0-0-1.sslip.io $appHostDir (Join-Path $sys 'E2e.Gateway') e2e 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE -eq 0) {
+        Pass 'on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server''s realm and passwords, the backoffice built into the gateway'
+    } else { $publishCheck | ForEach-Object { Write-Host $_ }; Fail 'the system on its server' }
 
     # Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
     # "http" profile (the gateway also has "https": no development certificate needed).

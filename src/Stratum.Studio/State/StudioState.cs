@@ -727,6 +727,20 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The public address of the system's server (the AppHost's StratumPublicUrl), or null.</summary>
+    public string? PublicUrl =>
+        ExistingAppHost is { } appHost ? AspireGenerator.PublicUrl(Workspace, appHost[..^".AppHost".Length]) : null;
+
+    /// <summary>Sets ("https://...") or takes out ("none") the public address of the server where the system deploys with Docker.</summary>
+    public AspireResult SetPublicUrl(string systemName, string url)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], DeployTargets, publicUrl: url);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     /// <summary>The gateway's mode (the AppHost's StratumGateway): proxy, bff, or null without a gateway.</summary>
     public string? GatewayMode =>
         ExistingAppHost is { } appHost ? GatewayGenerator.Mode(Workspace, appHost[..^".AppHost".Length]) : null;

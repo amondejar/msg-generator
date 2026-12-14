@@ -1231,6 +1231,65 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $shopHost -like '*AddAzureContainerAppEnvironment("aca")*' -and $shopHost -like '*AddAzurePostgresFlexibleServer("postgres").WithPasswordAuthentication()*'
     $null = Get-DotnetOutput $StratumDll deploy add docker --path $sys   # expected to fail: Service Bus only deploys to Azure
     if ($deployOk -and $LASTEXITCODE -ne 0) { Pass 'deploy: Docker Compose and Azure Container Apps as optional targets of the AppHost (Service Bus only to Azure)' } else { Fail 'deploy targets' }
+    # On a server of yours (stratum deploy add docker --public-url): Caddy with HTTPS in front of the gateway, every other
+    # port only on the server, Keycloak at /auth and the backoffice's build in the gateway's image.
+    $srvIp = Get-DotnetOutput $StratumDll deploy url https://203.0.113.7 --path $dsys
+    $srvPort = Get-DotnetOutput $StratumDll deploy url https://shop.example.com:8443 --path $dsys
+    $srvAz = Get-DotnetOutput $StratumDll deploy url https://shop.example.com --path $sys
+    $srvOut = Get-DotnetOutput $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $dsys
+    $dhcPath = Join-Path $dsys 'Store.AppHost\StratumServices.g.cs'
+    $dhc = Get-Content $dhcPath -Raw
+    $caddyfile = Get-Content (Join-Path $dsys 'Store.AppHost\Deploy\Caddyfile') -Raw
+    $srvOk = $srvIp.Contains('https://203-0-113-7.sslip.io') -and $srvPort.Contains('lleva puerto') -and $srvAz.Contains('con Docker') `
+        -and $srvOut.Contains('servidor: https://1-2-3-4.sslip.io') -and $srvOut.Contains('Store.AppHost/.deploy/secrets.json') `
+        -and (Get-Content (Join-Path $dsys 'Store.AppHost\Store.AppHost.csproj') -Raw).Contains('<StratumPublicUrl>https://1-2-3-4.sslip.io</StratumPublicUrl>') `
+        -and $caddyfile.Contains('{$STRATUM_PUBLIC_HOST} {') -and $caddyfile.Contains('reverse_proxy {$GATEWAY_URL}') `
+        -and $dhc.Contains('server = new StratumServer(builder, "https://1-2-3-4.sslip.io");') `
+        -and $dhc.Contains('.WithDashboard(dashboard => dashboard.WithHostPort(18888))') -and $dhc.Contains('.ConfigureComposeFile(server.Lockdown);') `
+        -and $dhc.Contains('builder.AddContainer("caddy", "caddy", "2")') -and $dhc.Contains('.WithHttpsEndpoint(port: 443, targetPort: 443, name: "https")') `
+        -and $dhc.Contains('"KEYCLOAK_URL", systemGateway.GetEndpoint("http")') -and -not $dhc.Contains('serverKeycloak') `
+        -and $dhc.Contains('systemGateway.WithEnvironment("ASPNETCORE_FORWARDEDHEADERS_ENABLED", "true");')
+    Invoke-Dotnet $StratumDll aspire --path $dsys --name Store
+    $srvOk = $srvOk -and (Get-Content (Join-Path $dsys 'Store.AppHost\Store.AppHost.csproj') -Raw).Contains('<StratumPublicUrl>https://1-2-3-4.sslip.io</StratumPublicUrl>')
+    Invoke-Dotnet $StratumDll deploy url none --path $dsys
+    $srvOk = $srvOk -and -not (Get-Content (Join-Path $dsys 'Store.AppHost\Store.AppHost.csproj') -Raw).Contains('StratumPublicUrl') -and -not (Get-Content $dhcPath -Raw).Contains('StratumServer')
+    Invoke-Dotnet $StratumDll deploy url https://1-2-3-4.sslip.io --path $dsys
+    if ($srvOk -and (Get-Content $dhcPath -Raw).Contains('StratumServer')) {
+        Pass 'deploy on a server: Caddy (HTTPS) in front of the gateway, the other ports closed; the address is kept, changed or taken out'
+    } else { Write-Host $srvIp; Write-Host $srvPort; Write-Host $srvAz; Write-Host $srvOut; Fail 'deploy on a server' }
+    # With Keycloak and the backoffice (a copy: the system above keeps its proxy gateway for the online AppHost build).
+    $ksrv = Join-Path $Work 'system-server'
+    if (Test-Path $ksrv) { Remove-Item $ksrv -Recurse -Force }
+    Copy-Item $dsys -Destination $ksrv -Recurse
+    Invoke-Dotnet $StratumDll gateway on bff --path $ksrv
+    Invoke-Dotnet $StratumDll identity keycloak --path $ksrv
+    Invoke-Dotnet $StratumDll backoffice on --path $ksrv
+    $khcPath = Join-Path $ksrv 'Store.AppHost\StratumServices.g.cs'
+    $khc = Get-Content $khcPath -Raw
+    if ($khc.Contains('var serverKeycloak = builder.AddKeycloak("keycloak", adminPassword: builder.AddParameter("keycloak-admin-password", server.Secret("keycloak-admin"), secret: true))') `
+        -and $khc.Contains('.WithRealmImport(server.Realm("Realms/store.json", "store-gateway", "store-spa", "store-scenarios"))') `
+        -and $khc.Contains('.WithEnvironment("KC_HOSTNAME", server.Url + "/auth")') -and $khc.Contains('.WithEnvironment("KC_PROXY_HEADERS", "xforwarded")') `
+        -and $khc.Contains('.WithEnvironment("Gateway__Oidc__ClientSecret", server.Secret("gateway-client"));') `
+        -and $khc.Contains('"KEYCLOAK_URL", serverKeycloak.GetEndpoint("http")') `
+        -and $khc.Contains('StratumDeploy.BuildBackoffice(builder, "../Store.Backoffice");') -and $khc.Contains('public static void BuildBackoffice')) {
+        Pass 'deploy on a server: Keycloak at /auth with the server''s realm and passwords; the backoffice built when deploying'
+    } else { Fail 'deploy on a server with Keycloak' }
+    # The generated StratumServer and StratumDeploy, compiled and run (stand-ins for Aspire): realm, passwords, ports.
+    $sdc = Join-Path $Work 'server-deploy-check'
+    if (Test-Path $sdc) { Remove-Item $sdc -Recurse -Force }
+    Copy-Item (Join-Path $Root 'scripts\server-deploy-check') -Destination $sdc -Recurse
+    $marker = $khc.IndexOf('/// Where "aspire publish" and "aspire deploy"')
+    $helpers = $khc.Substring($khc.LastIndexOf('/// <summary>', $marker))
+    Set-Content -Path (Join-Path $sdc 'Generated.cs') -Value ("#nullable enable`r`n" + $helpers) -Encoding UTF8
+    $sdcApp = Join-Path $Work 'server-deploy-apphost'
+    if (Test-Path $sdcApp) { Remove-Item $sdcApp -Recurse -Force }
+    New-Item -ItemType Directory -Path $sdcApp -Force | Out-Null
+    Copy-Item (Join-Path $ksrv 'Store.AppHost\Realms') -Destination $sdcApp -Recurse
+    Invoke-Dotnet build $sdc -v q -nologo
+    $sdcOut = Get-DotnetOutput (Join-Path $sdc 'bin\Debug\net10.0\ServerDeployCheck.dll') $sdcApp Realms/store.json store-gateway store-spa store-scenarios
+    if ($LASTEXITCODE -eq 0) {
+        Pass 'deploy on a server: the generated helpers run (realm with the public address, passwords kept and private, only Caddy public)'
+    } else { Write-Host $sdcOut; Fail 'deploy on a server: the generated helpers' }
     Invoke-Dotnet $StratumDll events asyncapi --path $sys
     $spec = Get-Content (Join-Path $sys 'asyncapi.yaml') -Raw
     if ($spec -like '*asyncapi: "3.1.0"*' -and $spec -like '*address: orders.order-created*' -and $spec -like '*action: receive*') {

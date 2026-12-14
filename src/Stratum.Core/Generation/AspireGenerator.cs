@@ -25,6 +25,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
     /// <summary>The system has its backoffice ("stratum backoffice"), served by the gateway at /backoffice/.</summary>
     public bool Backoffice { get; init; }
 
+    /// <summary>The public address of the system's server ("stratum deploy add docker --public-url"), or null.</summary>
+    public string? PublicUrl { get; init; }
+
     /// <summary>Things to know (routes of the gateway left out...).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 
@@ -133,6 +136,41 @@ public static class AspireGenerator
         }
 
         return [.. DeployTargets.Where(t => match.Groups["t"].Value.Split(';', ',', ' ').Contains(t, StringComparer.OrdinalIgnoreCase))];
+    }
+
+    /// <summary>
+    /// The system's public address on its own server ("stratum deploy add docker --public-url"): the &lt;StratumPublicUrl&gt;
+    /// of its AppHost, or null. With it, "aspire deploy" with Docker puts Caddy (HTTPS) in front of the gateway, Keycloak at /auth
+    /// and the backoffice's build in the gateway.
+    /// </summary>
+    public static string? PublicUrl(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && System.Text.RegularExpressions.Regex.Match(File.ReadAllText(csproj), "<StratumPublicUrl>(?<u>[^<]*)</StratumPublicUrl>") is { Success: true } match
+               && match.Groups["u"].Value.Trim() is { Length: > 0 } url
+            ? url
+            : null;
+    }
+
+    /// <summary>https://host, without a port or a path: the server's public address (Let's Encrypt needs a name, not an IP).</summary>
+    public static string NormalizePublicUrl(string url)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || uri.AbsolutePath != "/" || uri.Query.Length > 0 || uri.Fragment.Length > 0
+            || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new StratumException($"La dirección pública '{url}' no vale: tiene que ser https://<nombre>, sin ruta (por ejemplo https://1-2-3-4.sslip.io con la IP de tu servidor, o https://tienda.midominio.com).");
+        }
+
+        if (uri.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
+        {
+            var dashed = uri.HostNameType == UriHostNameType.IPv4 ? uri.Host.Replace('.', '-') : "<tu-ip>";
+            throw new StratumException($"La dirección pública necesita un nombre, no una IP: el certificado HTTPS (Let's Encrypt) se pide para un nombre. Sin dominio propio, usa https://{dashed}.sslip.io (apunta solo a tu IP).");
+        }
+
+        return uri.IsDefaultPort
+            ? $"https://{uri.Host.ToLowerInvariant()}"
+            : throw new StratumException($"La dirección pública '{url}' lleva puerto: en el servidor, Caddy atiende en los puertos 80 y 443 (los que usa Let's Encrypt). Quita el puerto.");
     }
 
     /// <summary>Why a target doesn't fit the system (null when it does).</summary>
@@ -280,9 +318,10 @@ public static class AspireGenerator
     /// <param name="gateway">The gateway's mode (proxy or bff), "none" to take it out; null keeps the AppHost's.</param>
     /// <param name="identity">"keycloak" for a local identity provider in "aspire run", "none" to take it out; null keeps the AppHost's.</param>
     /// <param name="cache">The cache server (redis, valkey or garnet) of the services with "cache"; null keeps the AppHost's.</param>
+    /// <param name="publicUrl">The public address of the system's server (Docker), "none" to take it out; null keeps the AppHost's.</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null, string? publicUrl = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -366,6 +405,25 @@ public static class AspireGenerator
             }
         }
 
+        // On a server of yours ("stratum deploy add docker --public-url"): Docker, and the gateway as the only public door.
+        var publicUrlRequested = publicUrl is not null && publicUrl.Trim().ToLowerInvariant() is not ("" or "none" or "off");
+        publicUrl = publicUrl is null ? PublicUrl(root, appHostName)
+            : publicUrlRequested ? NormalizePublicUrl(publicUrl)
+            : null;
+        if (publicUrl is not null && !deploy.Contains(DeployDocker))
+        {
+            publicUrl = publicUrlRequested
+                ? throw new StratumException("La dirección pública es la del servidor donde despliegas con Docker: stratum deploy add docker --public-url " + publicUrl + ".")
+                : null;   // Docker left the targets: the address goes with it
+        }
+
+        if (publicUrl is not null && gateway is null)
+        {
+            publicUrl = publicUrlRequested
+                ? throw new StratumException("En el servidor, la única puerta pública es el gateway (Caddy pone el HTTPS delante de él): actívalo primero con stratum gateway on.")
+                : null;
+        }
+
         var appHost = $"{appHostName}.AppHost";
         var created = new List<string>();
         var updated = new List<string>();
@@ -394,7 +452,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice, publicUrl);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -443,6 +501,13 @@ public static class AspireGenerator
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned,
                 "[ \t]*<PackageReference Include=\"Aspire\\.Hosting\\.(Docker|Azure\\.AppContainers|Azure\\.PostgreSQL|Azure\\.Sql)\"[^>]*/>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumDeploy>[^<]*</StratumDeploy>[ \t]*\r?\n?", string.Empty);
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumPublicUrl>[^<]*</StratumPublicUrl>[ \t]*\r?\n?", string.Empty);
+            if (publicUrl is not null
+                && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } urlLine)
+            {
+                cleaned = cleaned.Insert(urlLine.Index + urlLine.Length, $"{urlLine.Groups[1].Value}<StratumPublicUrl>{publicUrl}</StratumPublicUrl>{urlLine.Groups[2].Value}");
+            }
+
             if (deploy.Count > 0
                 && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exe)
             {
@@ -523,14 +588,19 @@ public static class AspireGenerator
 
         var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
         CreateOnce(".gitattributes", GitAttributes);
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice));
+        if (publicUrl is not null)
+        {
+            CreateOnce($"{appHost}/{ServerDeploy.CaddyfilePath}", ServerDeploy.Caddyfile(appHostName));
+        }
+
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, PublicUrl = publicUrl, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
     private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false)
+        bool backoffice = false, string? publicUrl = null)
     {
         var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -586,6 +656,7 @@ public static class AspireGenerator
 
         var deployProperty = (deploy.Count == 0 ? string.Empty
             : $"    <!-- Where \"aspire deploy\" takes the system: stratum deploy add|remove docker|azure. -->\n    <StratumDeploy>{string.Join(';', deploy)}</StratumDeploy>\n")
+            + (publicUrl is null ? string.Empty : $"    <StratumPublicUrl>{publicUrl}</StratumPublicUrl>\n")
             + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n")
             + (layout is null ? string.Empty : "    <StratumMonolith>true</StratumMonolith>\n")
             + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
@@ -659,7 +730,7 @@ public static class AspireGenerator
     }
 
     private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false)
+        bool backoffice = false, string? publicUrl = null)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -672,10 +743,28 @@ public static class AspireGenerator
         {
             // "aspire publish" / "aspire deploy" take the system where STRATUM_DEPLOY says (aspire run ignores it).
             body.Append("        var deploy = builder.ExecutionContext.IsPublishMode ? StratumDeploy.Target(builder.Configuration) : null;\n");
+            if (publicUrl is not null)
+            {
+                body.Append("        StratumServer? server = null;   // on a server of yours, with its public address (StratumServer)\n");
+            }
+
             if (deploy.Contains(DeployDocker))
             {
-                body.Append("        if (deploy == StratumDeploy.Docker)\n        {\n")
-                    .Append("            builder.AddDockerComposeEnvironment(\"compose\");   // aspire deploy: docker compose up (aspire publish: only the files)\n        }\n\n");
+                body.Append("        if (deploy == StratumDeploy.Docker)\n        {\n");
+                if (publicUrl is null)
+                {
+                    body.Append("            builder.AddDockerComposeEnvironment(\"compose\");   // aspire deploy: docker compose up (aspire publish: only the files)\n");
+                }
+                else
+                {
+                    body.Append("            // aspire deploy on the server: docker compose up there (aspire publish: only the files)\n")
+                        .Append(System.Globalization.CultureInfo.InvariantCulture, $"            server = new StratumServer(builder, \"{publicUrl}\");\n")
+                        .Append("            builder.AddDockerComposeEnvironment(\"compose\")\n")
+                        .Append("                .WithDashboard(dashboard => dashboard.WithHostPort(18888))   // on the server only: ssh -L 18888:localhost:18888\n")
+                        .Append("                .ConfigureComposeFile(server.Lockdown);\n");
+                }
+
+                body.Append("        }\n\n");
             }
 
             if (azure)
@@ -892,7 +981,7 @@ public static class AspireGenerator
             body.Append(GatewayGenerator.AppHostLines(appHostName, services, "systemGateway", Variable, layout, SharedVariable));
             if (backoffice)
             {
-                body.Append(BackofficeGenerator.AppHostLines(appHostName, services, "systemGateway"));
+                body.Append(BackofficeGenerator.AppHostLines(appHostName, services, "systemGateway", deploy.Count > 0));
             }
 
             if (replicaReferences.Count > 0 && monolith)
@@ -907,6 +996,11 @@ public static class AspireGenerator
         if (identitySecret is not null)
         {
             body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule));
+        }
+
+        if (publicUrl is not null && gateway is not null)
+        {
+            body.Append(ServerDeploy.AppHostLines(appHostName, services, identitySecret is null ? null : IdentityGenerator.Keycloak, gateway, "systemGateway", Variable, IsModule));
         }
 
         return $$"""
@@ -933,11 +1027,11 @@ public static class AspireGenerator
             {
             {{properties}}
             }
-            {{(deploy.Count == 0 ? string.Empty : DeployHelper(deploy))}}
+            {{(deploy.Count == 0 ? string.Empty : DeployHelper(deploy, backoffice))}}{{(publicUrl is null || gateway is null ? string.Empty : ServerDeploy.Helper(publicUrl))}}
             """;
     }
 
-    private static string DeployHelper(IReadOnlyList<string> deploy) => $$"""
+    private static string DeployHelper(IReadOnlyList<string> deploy, bool backoffice = false) => $$"""
 
         /// <summary>
         /// Where "aspire publish" and "aspire deploy" take the system: the STRATUM_DEPLOY variable
@@ -964,9 +1058,58 @@ public static class AspireGenerator
                 return Targets.Contains(target)
                     ? target
                     : throw new InvalidOperationException($"STRATUM_DEPLOY = '{target}': este sistema despliega en {string.Join(" o ", Targets)} (stratum deploy add para otro).");
-            }
+            }{{(backoffice ? BuildBackofficeHelper : string.Empty)}}
         }
 
+        """;
+
+    /// <summary>StratumDeploy.BuildBackoffice: the backoffice's build in the gateway's wwwroot before its image is made.</summary>
+    private const string BuildBackofficeHelper = """
+
+            /// <summary>
+            /// Deployed, the gateway serves the backoffice's build (wwwroot/backoffice): it's made here, before the gateway's image,
+            /// with npm (Node.js 22+ on the machine that deploys). npm ci with its package-lock.json, npm install without it.
+            /// </summary>
+            public static void BuildBackoffice(IDistributedApplicationBuilder builder, string folder)
+            {
+                ArgumentNullException.ThrowIfNull(builder);
+                var path = Path.GetFullPath(folder, builder.AppHostDirectory);
+                Npm(path, File.Exists(Path.Combine(path, "package-lock.json")) ? "ci" : "install");
+                Npm(path, "run build");
+            }
+
+            private static void Npm(string folder, string arguments)
+            {
+                var windows = OperatingSystem.IsWindows();
+                var start = new global::System.Diagnostics.ProcessStartInfo(windows ? "cmd.exe" : "npm", windows ? $"/c npm {arguments}" : arguments)
+                {
+                    WorkingDirectory = folder,
+                    UseShellExecute = false,
+                };
+                global::System.Diagnostics.Process? npm;
+                try
+                {
+                    npm = global::System.Diagnostics.Process.Start(start);
+                }
+                catch (global::System.ComponentModel.Win32Exception)
+                {
+                    npm = null;
+                }
+
+                if (npm is null)
+                {
+                    throw new InvalidOperationException("Al desplegar se compila el backoffice con npm: instala Node.js 22 o posterior (https://nodejs.org) en esta máquina.");
+                }
+
+                using (npm)
+                {
+                    npm.WaitForExit();
+                    if (npm.ExitCode != 0)
+                    {
+                        throw new InvalidOperationException($"npm {arguments} ha fallado en {folder} (código {npm.ExitCode}): el backoffice no se ha compilado.");
+                    }
+                }
+            }
         """;
 
     private static string Solution(string root, string appHost, IReadOnlyList<AspireService> services, string? gatewayProject)

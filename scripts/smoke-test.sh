@@ -1146,8 +1146,9 @@ if command -v npm >/dev/null 2>&1 && (cd "$BO" && npm install --no-audit --no-fu
   [[ $RC_OK == 1 ]] && pass "backoffice: the forms send numbers as numbers, inside value objects, items and lists too ($RC_OUT)" \
     || { echo "$RC_OUT"; fail "backoffice request bodies"; }
   # The e2e's browser test (it runs against the real system there): at least it parses.
-  node --check "$ROOT/scripts/e2e-backoffice.mjs" && pass "backoffice: the e2e's browser test (scripts/e2e-backoffice.mjs) parses" \
-    || fail "scripts/e2e-backoffice.mjs doesn't parse"
+  node --check "$ROOT/scripts/e2e-backoffice.mjs" && node --check "$ROOT/scripts/e2e-publish-check.mjs" \
+    && pass "backoffice: the e2e's browser test and its check of the server's publish (scripts/e2e-*.mjs) parse" \
+    || fail "scripts/e2e-backoffice.mjs or scripts/e2e-publish-check.mjs doesn't parse"
 else
   echo "  – backoffice build skipped (npm, or the npm registry, not available)"
 fi
@@ -1272,6 +1273,48 @@ grep -q '<StratumDeploy>docker</StratumDeploy>' "$DSYS/Store.AppHost/Store.AppHo
   && "${MSG[@]}" deploy remove docker --path "$DSYS" >/dev/null && ! grep -q 'StratumDeploy\|Aspire.Hosting.Docker' "$DSYS/Store.AppHost/Store.AppHost.csproj" "$DSYS/Store.AppHost/StratumServices.g.cs" \
   && "${MSG[@]}" deploy add docker --path "$DSYS" >/dev/null \
   && pass "deploy: Docker Compose and Azure Container Apps as optional targets of the AppHost (Service Bus only to Azure)" || fail "deploy targets"
+# On a server of yours (stratum deploy add docker --public-url): Caddy with HTTPS in front of the gateway, every other
+# port only on the server, Keycloak at /auth and the backoffice's build in the gateway's image.
+SRV_IP="$("${MSG[@]}" deploy url https://203.0.113.7 --path "$DSYS" 2>&1 || true)"
+SRV_PORT="$("${MSG[@]}" deploy url https://shop.example.com:8443 --path "$DSYS" 2>&1 || true)"
+SRV_AZ="$("${MSG[@]}" deploy url https://shop.example.com --path "$SYS" 2>&1 || true)"
+SRV_OUT="$("${MSG[@]}" deploy add docker --public-url https://1-2-3-4.sslip.io --path "$DSYS" 2>&1)"
+DHC="$DSYS/Store.AppHost/StratumServices.g.cs"
+[[ "$SRV_IP" == *"https://203-0-113-7.sslip.io"* && "$SRV_PORT" == *"lleva puerto"* && "$SRV_AZ" == *"con Docker"* ]] \
+  && [[ "$SRV_OUT" == *"servidor: https://1-2-3-4.sslip.io"*"aspire deploy"*"Store.AppHost/.deploy/secrets.json"* ]] \
+  && grep -q '<StratumPublicUrl>https://1-2-3-4.sslip.io</StratumPublicUrl>' "$DSYS/Store.AppHost/Store.AppHost.csproj" \
+  && grep -q '{\$STRATUM_PUBLIC_HOST} {' "$DSYS/Store.AppHost/Deploy/Caddyfile" && grep -q 'reverse_proxy {\$GATEWAY_URL}' "$DSYS/Store.AppHost/Deploy/Caddyfile" \
+  && grep -q 'server = new StratumServer(builder, "https://1-2-3-4.sslip.io");' "$DHC" \
+  && grep -q '.WithDashboard(dashboard => dashboard.WithHostPort(18888))' "$DHC" && grep -q '.ConfigureComposeFile(server.Lockdown);' "$DHC" \
+  && grep -q 'builder.AddContainer("caddy", "caddy", "2")' "$DHC" && grep -q '.WithHttpsEndpoint(port: 443, targetPort: 443, name: "https")' "$DHC" \
+  && grep -q '"KEYCLOAK_URL", systemGateway.GetEndpoint("http")' "$DHC" && ! grep -q 'serverKeycloak' "$DHC" \
+  && grep -q 'systemGateway.WithEnvironment("ASPNETCORE_FORWARDEDHEADERS_ENABLED", "true");' "$DHC" \
+  && grep -q 'public void Lockdown(global::Aspire.Hosting.Docker.Resources.ComposeFile compose)' "$DHC" \
+  && "${MSG[@]}" aspire --path "$DSYS" --name Store >/dev/null && grep -q '<StratumPublicUrl>https://1-2-3-4.sslip.io</StratumPublicUrl>' "$DSYS/Store.AppHost/Store.AppHost.csproj" \
+  && "${MSG[@]}" deploy url none --path "$DSYS" >/dev/null && ! grep -q 'StratumPublicUrl' "$DSYS/Store.AppHost/Store.AppHost.csproj" && ! grep -q 'StratumServer' "$DHC" \
+  && "${MSG[@]}" deploy url https://1-2-3-4.sslip.io --path "$DSYS" >/dev/null && grep -q 'StratumServer' "$DHC" \
+  && pass "deploy on a server: Caddy (HTTPS) in front of the gateway, the other ports closed; the address is kept, changed or taken out" \
+  || { echo "$SRV_IP"; echo "$SRV_PORT"; echo "$SRV_AZ"; echo "$SRV_OUT"; fail "deploy on a server"; }
+# With Keycloak and the backoffice (a copy: the system above keeps its proxy gateway for the online AppHost build).
+KSRV="$WORK/system-server"; rm -rf "$KSRV"; cp -r "$DSYS" "$KSRV"
+"${MSG[@]}" gateway on bff --path "$KSRV" >/dev/null
+"${MSG[@]}" identity keycloak --path "$KSRV" >/dev/null
+"${MSG[@]}" backoffice on --path "$KSRV" >/dev/null
+KHC="$KSRV/Store.AppHost/StratumServices.g.cs"
+grep -q 'var serverKeycloak = builder.AddKeycloak("keycloak", adminPassword: builder.AddParameter("keycloak-admin-password", server.Secret("keycloak-admin"), secret: true))' "$KHC" \
+  && grep -q '.WithRealmImport(server.Realm("Realms/store.json", "store-gateway", "store-spa", "store-scenarios"))' "$KHC" \
+  && grep -q '.WithEnvironment("KC_HOSTNAME", server.Url + "/auth")' "$KHC" && grep -q '.WithEnvironment("KC_PROXY_HEADERS", "xforwarded")' "$KHC" \
+  && grep -q '.WithEnvironment("Gateway__Oidc__ClientSecret", server.Secret("gateway-client"));' "$KHC" \
+  && grep -q '"KEYCLOAK_URL", serverKeycloak.GetEndpoint("http")' "$KHC" \
+  && grep -q 'StratumDeploy.BuildBackoffice(builder, "../Store.Backoffice");' "$KHC" && grep -q 'public static void BuildBackoffice' "$KHC" \
+  && pass "deploy on a server: Keycloak at /auth with the server's realm and passwords; the backoffice built when deploying" || fail "deploy on a server with Keycloak"
+# The generated StratumServer and StratumDeploy, compiled and run (stand-ins for Aspire): realm, passwords, ports.
+SDC="$WORK/server-deploy-check"; rm -rf "$SDC"; cp -r "$ROOT/scripts/server-deploy-check" "$SDC"
+{ echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$KHC"; } > "$SDC/Generated.cs"
+SDC_APP="$WORK/server-deploy-apphost"; rm -rf "$SDC_APP"; mkdir -p "$SDC_APP"; cp -r "$KSRV/Store.AppHost/Realms" "$SDC_APP/"
+SDC_OUT="$(dotnet run --project "$SDC" -v q -- "$SDC_APP" Realms/store.json store-gateway store-spa store-scenarios 2>&1)" \
+  && pass "deploy on a server: the generated helpers run (realm with the public address, passwords kept and private, only Caddy public)" \
+  || { echo "$SDC_OUT"; fail "deploy on a server: the generated helpers"; }
 "${MSG[@]}" events asyncapi --path "$SYS" >/dev/null
 grep -q 'asyncapi: "3.1.0"' "$SYS/asyncapi.yaml" && grep -q "address: orders.order-created" "$SYS/asyncapi.yaml" \
   && grep -q "action: receive" "$SYS/asyncapi.yaml" \
