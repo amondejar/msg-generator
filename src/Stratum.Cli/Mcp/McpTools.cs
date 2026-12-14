@@ -452,7 +452,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["apply"] = Apply(),
             }, ["name", "content"], ReadOnly: false),
         new("set_identity", "Proveedor de identidad local",
-            "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado no hay Keycloak: se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
+            "Añade o quita Keycloak al AppHost, solo para aspire run: un realm del sistema (cliente del gateway BFF, cliente público para un frontend, audiencia de cada servicio y el usuario demo / demo) y la configuración ya puesta en el gateway BFF (Gateway:Oidc) y en los servicios con Autenticación (Auth:Authority). El archivo del realm es del usuario; Stratum solo mantiene sus audiencias. Desplegado en un servidor propio (set_deploy con public_url) Keycloak va con el sistema en /auth; en otro sitio se configura el proveedor real. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
             {
                 ["provider"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("keycloak", "none"), ["description"] = "keycloak, o none para quitarlo." },

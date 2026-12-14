@@ -2488,7 +2488,8 @@ internal static partial class Cli
               {(withAuth.Count > 0
                   ? $"Servicios con Autenticación ({string.Join(", ", withAuth)}): aceptan sus tokens (Auth:Authority y Audience los pone el AppHost)."
                   : "Ningún servicio tiene Autenticación: actívala (General → Autenticación) para que solo acepten peticiones con token.")}
-              Desplegado no hay Keycloak: configura Gateway:Oidc y Auth:Authority con tu proveedor real.
+              Desplegado: en tu servidor (stratum deploy add docker --public-url) Keycloak va con el sistema, en /auth y con sus
+              propias contraseñas; en otro sitio, configura Gateway:Oidc y Auth:Authority con tu proveedor real.
             """;
     }
 
