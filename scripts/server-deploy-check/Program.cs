@@ -47,7 +47,16 @@ var compose = new ComposeFile();
 compose.Services["caddy"] = new Service { Ports = ["80:80", "443:443"] };
 compose.Services["gateway"] = new Service { Ports = ["8080"] };
 compose.Services["compose-dashboard"] = new Service { Ports = ["18888:18888"], Restart = "always" };
+compose.Services["orders"] = new Service { Environment = { ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://compose-dashboard:18889", ["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc" } };
+compose.Services["grafana"] = new Service { Environment = { ["OTEL_EXPORTER_OTLP_ENDPOINT"] = "http://compose-dashboard:18890" } };
 server.Lockdown(compose);
+Check(compose.Services["orders"].Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://compose-dashboard:18889",
+    "without the monitoring, the telemetry goes to the dashboard");
+server.Collector = "http://grafana:4317";
+server.Lockdown(compose);
+Check(compose.Services["orders"].Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://grafana:4317"
+      && compose.Services["grafana"].Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://compose-dashboard:18890",
+    "with the monitoring, the services' telemetry goes to Grafana's collector, which passes it on to the dashboard");
 Check(string.Join(",", compose.Services["caddy"].Ports) == "80:80,443:443" && compose.Services["gateway"].Ports.Count == 0
       && string.Join(",", compose.Services["compose-dashboard"].Ports) == "127.0.0.1:18888:18888",
     "only Caddy is public; the rest only on the server");

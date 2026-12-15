@@ -108,7 +108,7 @@ internal static partial class Cli
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
-          stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none>  [--path <sistema>]
+          stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off  [--path <sistema>]
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
@@ -1099,7 +1099,7 @@ internal static partial class Cli
 
     private static int Deploy(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none>  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none> | monitoring on|off  [--path <carpeta del sistema>]";
         var root = ".";
         string? publicUrl = null;
         var positional = new List<string>();
@@ -1137,6 +1137,11 @@ internal static partial class Cli
             }
 
             PrintDeploy(output, current, AspireGenerator.PublicUrl(root, name), $"{name}.AppHost");
+            if (AspireGenerator.Monitoring(root, name))
+            {
+                output.WriteLine($"    Monitorización: Grafana en {AspireGenerator.PublicUrl(root, name)}/grafana (stratum deploy monitoring off para quitarla).");
+            }
+
             return 0;
         }
 
@@ -1158,6 +1163,34 @@ internal static partial class Cli
             {
                 output.WriteLine();
                 PrintDeploy(output, current, changed.PublicUrl, changed.AppHostName);
+            }
+
+            return 0;
+        }
+
+        // Grafana on the server ("stratum deploy monitoring on"): metrics, logs and traces of every service, kept.
+        if (action == "monitoring")
+        {
+            var on = positional.Count == 2 ? positional[1] switch
+            {
+                "on" => true,
+                "off" => false,
+                _ => throw new StratumException(usage),
+            } : throw new StratumException(usage);
+            var changed = AspireGenerator.Generate(root, name, AspireGenerator.Discover(root), current, monitoring: on);
+            output.WriteLine(changed.Monitoring
+                ? $"✔ {changed.AppHostName}: con monitorización, Grafana en {changed.PublicUrl}/grafana (usuario admin, contraseña grafana-admin de {changed.AppHostName}/.deploy/secrets.json en el servidor)"
+                : $"✔ {changed.AppHostName}: sin monitorización (la telemetría va solo al dashboard de Aspire)");
+            PrintChanges(output, changed);
+            foreach (var note in changed.Notes)
+            {
+                output.WriteLine($"  ! {note}");
+            }
+
+            if (changed.Monitoring)
+            {
+                output.WriteLine();
+                output.WriteLine("Llega al servidor con el siguiente despliegue: git push aquí; allí git pull y aspire deploy.");
             }
 
             return 0;

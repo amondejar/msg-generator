@@ -181,8 +181,9 @@ try {
     Invoke-Dotnet $Stratum identity keycloak --path $sys
     Invoke-Dotnet $Stratum gateway on bff --path $sys
     Invoke-Dotnet $Stratum backoffice on --path $sys
-    # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth (checked with "aspire publish").
+    # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth, Grafana (checked with "aspire publish").
     Invoke-Dotnet $Stratum deploy add docker --public-url https://127-0-0-1.sslip.io --path $sys
+    Invoke-Dotnet $Stratum deploy monitoring on --path $sys
     Pass 'generated: Catalog (publishes Product), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost'
 
     $appHostDir = Join-Path $sys 'E2e.AppHost'
@@ -197,9 +198,9 @@ try {
     } finally {
         Pop-Location
     }
-    $publishCheck = & node (Join-Path $Root 'scripts\e2e-publish-check.mjs') $publish https://127-0-0-1.sslip.io $appHostDir (Join-Path $sys 'E2e.Gateway') e2e 2>&1 | ForEach-Object { "$_" }
+    $publishCheck = & node (Join-Path $Root 'scripts\e2e-publish-check.mjs') $publish https://127-0-0-1.sslip.io $appHostDir (Join-Path $sys 'E2e.Gateway') e2e monitoring 2>&1 | ForEach-Object { "$_" }
     if ($LASTEXITCODE -eq 0) {
-        Pass 'on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server''s realm and passwords, the backoffice built into the gateway'
+        Pass 'on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server''s realm and passwords, the backoffice built into the gateway, Grafana with every service''s telemetry'
     } else { $publishCheck | ForEach-Object { Write-Host $_ }; Fail 'the system on its server' }
 
     # Deployed, the gateway serves the backoffice's build (wwwroot/backoffice, made just now by "aspire publish"): its pages

@@ -1274,6 +1274,35 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         -and $khc.Contains('StratumDeploy.BuildBackoffice(builder, "../Store.Backoffice");') -and $khc.Contains('public static void BuildBackoffice')) {
         Pass 'deploy on a server: Keycloak at /auth with the server''s realm and passwords; the backoffice built when deploying'
     } else { Fail 'deploy on a server with Keycloak' }
+    # Monitoring on the server (stratum deploy monitoring on): Grafana behind Caddy at /grafana, the telemetry to its collector.
+    $monNoUrl = Get-DotnetOutput $StratumDll deploy monitoring on --path $sys
+    $monOn = Get-DotnetOutput $StratumDll deploy monitoring on --path $dsys
+    $monList = Get-DotnetOutput $StratumDll deploy --path $dsys
+    $dhc = Get-Content $dhcPath -Raw
+    $dashboard = Get-Content (Join-Path $dsys 'Store.AppHost\Deploy\grafana\dashboards\services.g.json') -Raw | ConvertFrom-Json
+    $monOk = $monNoUrl.Contains('primero stratum deploy add docker --public-url') -and $monOn.Contains('Grafana en https://1-2-3-4.sslip.io/grafana') `
+        -and $monList.Contains('Grafana') `
+        -and (Get-Content (Join-Path $dsys 'Store.AppHost\Store.AppHost.csproj') -Raw).Contains('<StratumMonitoring>true</StratumMonitoring>') `
+        -and $dhc.Contains('builder.AddContainer("grafana", "grafana/otel-lgtm", "0.43.0")') -and $dhc.Contains('server.Collector = "http://grafana:4317";') `
+        -and $dhc.Contains('.WithEnvironment("GF_AUTH_ANONYMOUS_ENABLED", "false")') -and $dhc.Contains('"GRAFANA_URL", grafana.GetEndpoint("http")') `
+        -and (Get-Content (Join-Path $dsys 'Store.AppHost\Deploy\Caddyfile') -Raw).Contains('reverse_proxy {$GRAFANA_URL}') `
+        -and $dashboard.uid -eq 'stratum-services' -and @($dashboard.panels).Count -eq 6
+    Invoke-Dotnet $StratumDll deploy monitoring off --path $dsys
+    $dhc = Get-Content $dhcPath -Raw
+    $monOk = $monOk -and -not (Get-Content (Join-Path $dsys 'Store.AppHost\Store.AppHost.csproj') -Raw).Contains('StratumMonitoring') `
+        -and -not $dhc.Contains('AddContainer("grafana"') -and $dhc.Contains('"GRAFANA_URL", systemGateway.GetEndpoint("http")')
+    Invoke-Dotnet $StratumDll deploy monitoring on --path $dsys
+    if ($monOk -and (Get-Content $dhcPath -Raw).Contains('AddContainer("grafana"')) {
+        Pass 'deploy on a server: Grafana at /grafana (dashboards of the system, its password, no anonymous access), the services'' telemetry to it'
+    } else { Write-Host $monNoUrl; Write-Host $monOn; Write-Host $monList; Fail 'deploy on a server: monitoring' }
+    # A Caddyfile of yours without Grafana's route: left as it is, with a note of what to add.
+    $kCaddy = Join-Path $ksrv 'Store.AppHost\Deploy\Caddyfile'
+    Set-Content -Path $kCaddy -Encoding Ascii -Value @('{$STRATUM_PUBLIC_HOST} {', "`treverse_proxy {`$GATEWAY_URL}", '}')
+    $monNote = Get-DotnetOutput $StratumDll deploy monitoring on --path $ksrv
+    if ($monNote.Contains('no tiene la ruta de Grafana') -and -not (Get-Content $kCaddy -Raw).Contains('GRAFANA_URL')) {
+        Pass 'deploy on a server: a Caddyfile of yours stays yours (a note says how to add Grafana''s route)'
+    } else { Write-Host $monNote; Fail 'deploy on a server: Caddyfile of yours' }
+    $khc = Get-Content $khcPath -Raw
     # The generated StratumServer and StratumDeploy, compiled and run (stand-ins for Aspire): realm, passwords, ports.
     $sdc = Join-Path $Work 'server-deploy-check'
     if (Test-Path $sdc) { Remove-Item $sdc -Recurse -Force }

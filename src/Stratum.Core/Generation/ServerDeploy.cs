@@ -23,7 +23,8 @@ public static class ServerDeploy
     /// <summary>From the AppHost folder: the server's passwords and realm, written at "aspire deploy" (its own .gitignore).</summary>
     public const string StateFolder = ".deploy";
 
-    public static string Caddyfile(string appHostName) => $$"""
+    /// <summary>The Caddyfile Stratum 0.78 created: replaced by the current one if it is still as it was.</summary>
+    internal static string Caddyfile078(string appHostName) => $$"""
         # The public door of {{appHostName}} on its server ("stratum deploy add docker --public-url"): Caddy gets and renews the
         # HTTPS certificate (Let's Encrypt) of the public address, sends http to https and passes everything to the gateway;
         # Keycloak ("stratum identity keycloak") answers at /auth. The AppHost gives it STRATUM_PUBLIC_HOST, GATEWAY_URL and
@@ -43,9 +44,161 @@ public static class ServerDeploy
 
         """.Replace("\r\n", "\n", StringComparison.Ordinal);
 
+    public static string Caddyfile(string appHostName) => $$"""
+        # The public door of {{appHostName}} on its server ("stratum deploy add docker --public-url"): Caddy gets and renews the
+        # HTTPS certificate (Let's Encrypt) of the public address, sends http to https and passes everything to the gateway;
+        # Keycloak ("stratum identity keycloak") answers at /auth and Grafana ("stratum deploy monitoring on") at /grafana.
+        # The AppHost gives it STRATUM_PUBLIC_HOST, GATEWAY_URL, KEYCLOAK_URL and GRAFANA_URL (the gateway's when they are off).
+        # This file is yours: Stratum created it once. Its syntax: https://caddyserver.com/docs/caddyfile
+        {$STRATUM_PUBLIC_HOST} {
+        	encode zstd gzip
+
+        	@keycloak path /auth /auth/*
+        	handle @keycloak {
+        		reverse_proxy {$KEYCLOAK_URL}
+        	}
+
+        	@grafana path /grafana /grafana/*
+        	handle @grafana {
+        		reverse_proxy {$GRAFANA_URL}
+        	}
+
+        	handle {
+        		reverse_proxy {$GATEWAY_URL}
+        	}
+        }
+
+        """.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    /// <summary>Whether a Caddyfile is one Stratum wrote and nobody changed since (it can be replaced by the current one).</summary>
+    public static bool IsUntouchedCaddyfile(string content, string appHostName)
+    {
+        ArgumentNullException.ThrowIfNull(content);
+        var normalized = content.Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd();
+        return normalized == Caddyfile078(appHostName).TrimEnd() || normalized == Caddyfile(appHostName).TrimEnd();
+    }
+
+    /// <summary>From the AppHost folder: Grafana's dashboards of the system (Stratum's, regenerated).</summary>
+    public const string GrafanaFolder = "Deploy/grafana";
+
+    /// <summary>The image of the monitoring: Grafana with Prometheus, Loki, Tempo and an OpenTelemetry collector.</summary>
+    public const string GrafanaImage = "grafana/otel-lgtm";
+
+    public const string GrafanaTag = "0.43.0";
+
+    /// <summary>Grafana's provider of the system's dashboards (Deploy/grafana/dashboards, mounted read-only).</summary>
+    internal const string GrafanaProvider = """
+        # Grafana's dashboards of the system, made by Stratum ("stratum deploy monitoring on"): regenerated, don't edit them.
+        # Yours: make them in Grafana (they stay in its volume), or put their JSON in another folder of your own.
+        apiVersion: 1
+
+        providers:
+          - name: "Stratum"
+            folder: "Stratum"
+            type: file
+            allowUiUpdates: true
+            options:
+              path: /otel-lgtm/grafana/conf/provisioning/dashboards/stratum
+              foldersFromFilesStructure: false
+
+        """;
+
+
+
+    /// <summary>
+    /// The system's dashboard in Grafana (its home): every service side by side, from what they send by OpenTelemetry:
+    /// requests, 5xx errors, p95 latency, memory and the integration events sent and processed by outcome.
+    /// </summary>
+    internal static string GrafanaDashboard(string appHostName) => $$$"""
+        {
+          "uid": "stratum-services",
+          "title": "{{{appHostName}}} · servicios",
+          "tags": ["stratum"],
+          "timezone": "browser",
+          "schemaVersion": 39,
+          "refresh": "30s",
+          "time": { "from": "now-1h", "to": "now" },
+          "panels": [
+            {
+              "id": 1,
+              "type": "timeseries",
+              "title": "Peticiones por segundo",
+              "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "reqps" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (job) (rate(http_server_request_duration_seconds_count{http_route!~\"/health.*\"}[$__rate_interval]))", "legendFormat": "{{job}}" }
+              ]
+            },
+            {
+              "id": 2,
+              "type": "timeseries",
+              "title": "Errores 5xx (%)",
+              "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "percent" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "100 * sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~\"5..\"}[$__rate_interval])) / sum by (job) (rate(http_server_request_duration_seconds_count[$__rate_interval]))", "legendFormat": "{{job}}" }
+              ]
+            },
+            {
+              "id": 3,
+              "type": "timeseries",
+              "title": "Latencia p95",
+              "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "histogram_quantile(0.95, sum by (job, le) (rate(http_server_request_duration_seconds_bucket{http_route!~\"/health.*\"}[$__rate_interval])))", "legendFormat": "{{job}}" }
+              ]
+            },
+            {
+              "id": 4,
+              "type": "timeseries",
+              "title": "Memoria",
+              "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "bytes" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (job) (dotnet_process_memory_working_set_bytes)", "legendFormat": "{{job}}" }
+              ]
+            },
+            {
+              "id": 5,
+              "type": "timeseries",
+              "title": "Eventos enviados (por resultado)",
+              "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (job, outcome) (rate(stratum_messaging_sent_total[$__rate_interval]))", "legendFormat": "{{job}} {{outcome}}" }
+              ]
+            },
+            {
+              "id": 6,
+              "type": "timeseries",
+              "title": "Eventos procesados (por resultado)",
+              "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+              "datasource": { "type": "prometheus", "uid": "prometheus" },
+              "fieldConfig": { "defaults": { "unit": "ops" }, "overrides": [] },
+              "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["lastNotNull", "max"] }, "tooltip": { "mode": "multi" } },
+              "targets": [
+                { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (job, outcome) (rate(stratum_messaging_processed_total[$__rate_interval]))", "legendFormat": "{{job}} {{outcome}}" }
+              ]
+            }
+          ]
+        }
+
+        """;
+
     /// <summary>Its lines in AddStratumServices, after the gateway's: Keycloak (with identity), Caddy and the gateway behind it.</summary>
     internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string? identity, string? gatewayMode, string gatewayVariable,
-        Func<AspireService, string> variable, Func<AspireService, bool>? isModule)
+        Func<AspireService, string> variable, Func<AspireService, bool>? isModule, bool monitoring = false)
     {
         var sb = new StringBuilder();
         sb.Append("        // On the server (\"stratum deploy add docker --public-url\"): see StratumServer.\n")
@@ -53,6 +206,29 @@ public static class ServerDeploy
         if (identity == IdentityGenerator.Keycloak)
         {
             sb.Append(IdentityGenerator.ServerLines(appHostName, services, gatewayMode, gatewayVariable, variable, isModule));
+        }
+
+        if (monitoring)
+        {
+            sb.Append("            // The monitoring (\"stratum deploy monitoring on\"): Grafana at <public address>/grafana (user admin, password\n")
+              .Append("            // grafana-admin in .deploy/secrets.json) with Prometheus, Loki and Tempo: every service's metrics, logs and traces,\n")
+              .Append("            // kept 15 days in its volume. Its collector passes them on to the Aspire dashboard too (server.Collector).\n")
+              .Append(CultureInfo.InvariantCulture, $"            var grafana = builder.AddContainer(\"grafana\", \"{GrafanaImage}\", \"{GrafanaTag}\")\n")
+              .Append("                .WithVolume(\"grafana-data\", \"/data\")\n")
+              .Append("                .WithHttpEndpoint(targetPort: 3000, name: \"http\")\n")
+              .Append("                .WithEndpoint(targetPort: 4317, name: \"otlp\", scheme: \"http\")\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithBindMount(\"{GrafanaFolder}/stratum.g.yaml\", \"/otel-lgtm/grafana/conf/provisioning/dashboards/stratum.yaml\", isReadOnly: true)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithBindMount(\"{GrafanaFolder}/dashboards\", \"/otel-lgtm/grafana/conf/provisioning/dashboards/stratum\", isReadOnly: true)\n")
+              .Append("                .WithEnvironment(\"GF_SERVER_ROOT_URL\", server.Url + \"/grafana/\")\n")
+              .Append("                .WithEnvironment(\"GF_SERVER_SERVE_FROM_SUB_PATH\", \"true\")\n")
+              .Append("                .WithEnvironment(\"GF_AUTH_ANONYMOUS_ENABLED\", \"false\")   // the image opens it to anyone as admin otherwise\n")
+              .Append("                .WithEnvironment(\"GF_SECURITY_ADMIN_PASSWORD\", server.Secret(\"grafana-admin\"))\n")
+              .Append("                .WithEnvironment(\"GF_SECURITY_COOKIE_SECURE\", \"true\")\n")
+              .Append("                .WithEnvironment(\"GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH\", \"/otel-lgtm/grafana/conf/provisioning/dashboards/stratum/services.g.json\")\n")
+              .Append("                .WithEnvironment(\"PROMETHEUS_EXTRA_ARGS\", \"--storage.tsdb.retention.time=15d\")\n")
+              .Append("                .WithEnvironment(\"LOKI_EXTRA_ARGS\", \"-store.retention=15d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem\")\n")
+              .Append("                .WithEnvironment(\"OTEL_EXPORTER_OTLP_ENDPOINT\", \"http://compose-dashboard:18890\");   // and on to the dashboard (OTLP/HTTP)\n")
+              .Append("            server.Collector = \"http://grafana:4317\";\n");
         }
 
         sb.Append("            // The only public door: Caddy, with the HTTPS of the public address (Deploy/Caddyfile, yours).\n")
@@ -67,6 +243,9 @@ public static class ServerDeploy
           .Append(identity == IdentityGenerator.Keycloak
               ? "                .WithEnvironment(\"KEYCLOAK_URL\", serverKeycloak.GetEndpoint(\"http\"))\n"
               : $"                .WithEnvironment(\"KEYCLOAK_URL\", {gatewayVariable}.GetEndpoint(\"http\"))   // no Keycloak: /auth goes to the gateway too\n")
+          .Append(monitoring
+              ? "                .WithEnvironment(\"GRAFANA_URL\", grafana.GetEndpoint(\"http\"))\n"
+              : $"                .WithEnvironment(\"GRAFANA_URL\", {gatewayVariable}.GetEndpoint(\"http\"))   // no monitoring: /grafana goes to the gateway\n")
           .Append(CultureInfo.InvariantCulture, $"                .WaitFor({gatewayVariable});\n")
           .Append("            // Behind Caddy: the gateway takes the scheme (https) and the client's address from its X-Forwarded-* headers.\n")
           .Append(CultureInfo.InvariantCulture, $"            {gatewayVariable}.WithEnvironment(\"ASPNETCORE_FORWARDEDHEADERS_ENABLED\", \"true\");\n")
@@ -196,10 +375,22 @@ public static class ServerDeploy
                     service.Restart ??= "unless-stopped";
                     if (name != "caddy")
                     {
-                        service.Ports = [.. service.Ports.Where(p => p.Contains(':', StringComparison.Ordinal)).Select(p => "127.0.0.1:" + p)];
+                        service.Ports = [.. service.Ports.Where(p => p.Contains(':', StringComparison.Ordinal))
+                            .Select(p => p.StartsWith("127.0.0.1:", StringComparison.Ordinal) ? p : "127.0.0.1:" + p)];
+                    }
+
+                    // Aspire points every service's telemetry at its dashboard when it writes the file: with the monitoring,
+                    // at Grafana's collector instead (not Grafana's own: it passes everything on to the dashboard).
+                    if (Collector is not null && name != "grafana" && service.Environment.ContainsKey("OTEL_EXPORTER_OTLP_ENDPOINT"))
+                    {
+                        service.Environment["OTEL_EXPORTER_OTLP_ENDPOINT"] = Collector;
+                        service.Environment["OTEL_EXPORTER_OTLP_PROTOCOL"] = "grpc";
                     }
                 }
             }
+
+            /// <summary>Where the services send their telemetry (OTLP/gRPC) with the monitoring on, or null: the dashboard.</summary>
+            public string? Collector { get; set; }
         }
 
         """;

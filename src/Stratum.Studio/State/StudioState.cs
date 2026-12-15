@@ -731,6 +731,20 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     public string? PublicUrl =>
         ExistingAppHost is { } appHost ? AspireGenerator.PublicUrl(Workspace, appHost[..^".AppHost".Length]) : null;
 
+    /// <summary>Whether Grafana goes with the system on its server (the AppHost's StratumMonitoring).</summary>
+    public bool Monitoring =>
+        ExistingAppHost is { } appHost && AspireGenerator.Monitoring(Workspace, appHost[..^".AppHost".Length]);
+
+    /// <summary>Puts or takes out Grafana on the system's server.</summary>
+    public AspireResult SetMonitoring(string systemName, bool on)
+    {
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : ServiceName.Normalize(systemName);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], DeployTargets, monitoring: on);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     /// <summary>Sets ("https://...") or takes out ("none") the public address of the server where the system deploys with Docker.</summary>
     public AspireResult SetPublicUrl(string systemName, string url)
     {

@@ -137,8 +137,9 @@ mkdir -p "$SYS"
   "${MSG[@]}" identity keycloak --path .
   "${MSG[@]}" gateway on bff --path .
   "${MSG[@]}" backoffice on --path .
-  # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth (checked with "aspire publish").
+  # And on its own server ("aspire deploy" there): Caddy with HTTPS, Keycloak at /auth, Grafana (checked with "aspire publish").
   "${MSG[@]}" deploy add docker --public-url https://127-0-0-1.sslip.io --path .
+  "${MSG[@]}" deploy monitoring on --path .
 ) >"$WORK/generate.log" 2>&1 || { cat "$WORK/generate.log"; fail "generate the system"; }
 pass "generated: Catalog (publishes Product, caches its reads), Orders (replica of Product), Mailer (worker), gateway, Keycloak, backoffice and AppHost"
 
@@ -149,8 +150,8 @@ pass "the AppHost builds (services and gateway)"
 PUBLISH="$WORK/publish"
 (cd "$SYS/E2e.AppHost" && dotnet bin/Debug/net10.0/E2e.AppHost.dll --operation publish --step publish --output-path "$PUBLISH") >"$WORK/publish.log" 2>&1 \
   || { tail -40 "$WORK/publish.log"; fail "aspire publish for the server (the AppHost in publish mode; the backoffice's npm build)"; }
-node "$ROOT/scripts/e2e-publish-check.mjs" "$PUBLISH" https://127-0-0-1.sslip.io "$SYS/E2e.AppHost" "$SYS/E2e.Gateway" e2e >"$WORK/publish-check.log" 2>&1 \
-  && pass "on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server's realm and passwords, the backoffice built into the gateway" \
+node "$ROOT/scripts/e2e-publish-check.mjs" "$PUBLISH" https://127-0-0-1.sslip.io "$SYS/E2e.AppHost" "$SYS/E2e.Gateway" e2e monitoring >"$WORK/publish-check.log" 2>&1 \
+  && pass "on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server's realm and passwords, the backoffice built into the gateway, Grafana with every service's telemetry" \
   || { cat "$WORK/publish-check.log"; fail "the system on its server"; }
 
 # Deployed, the gateway serves the backoffice's build (wwwroot/backoffice, made just now by "aspire publish"): its pages

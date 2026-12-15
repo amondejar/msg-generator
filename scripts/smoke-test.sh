@@ -1308,6 +1308,29 @@ grep -q 'var serverKeycloak = builder.AddKeycloak("keycloak", adminPassword: bui
   && grep -q '"KEYCLOAK_URL", serverKeycloak.GetEndpoint("http")' "$KHC" \
   && grep -q 'StratumDeploy.BuildBackoffice(builder, "../Store.Backoffice");' "$KHC" && grep -q 'public static void BuildBackoffice' "$KHC" \
   && pass "deploy on a server: Keycloak at /auth with the server's realm and passwords; the backoffice built when deploying" || fail "deploy on a server with Keycloak"
+# Monitoring on the server (stratum deploy monitoring on): Grafana behind Caddy at /grafana, the telemetry to its collector.
+MON_NOURL="$("${MSG[@]}" deploy monitoring on --path "$SYS" 2>&1 || true)"
+MON_ON="$("${MSG[@]}" deploy monitoring on --path "$DSYS" 2>&1)"
+MON_LIST="$("${MSG[@]}" deploy --path "$DSYS" 2>&1)"
+[[ "$MON_NOURL" == *"primero stratum deploy add docker --public-url"* && "$MON_ON" == *"Grafana en https://1-2-3-4.sslip.io/grafana"* && "$MON_LIST" == *"Monitorización: Grafana"* ]] \
+  && grep -q '<StratumMonitoring>true</StratumMonitoring>' "$DSYS/Store.AppHost/Store.AppHost.csproj" \
+  && grep -q 'builder.AddContainer("grafana", "grafana/otel-lgtm", "0.43.0")' "$DHC" && grep -q 'server.Collector = "http://grafana:4317";' "$DHC" \
+  && grep -q '.WithEnvironment("GF_AUTH_ANONYMOUS_ENABLED", "false")' "$DHC" && grep -q '"GRAFANA_URL", grafana.GetEndpoint("http")' "$DHC" \
+  && grep -q 'reverse_proxy {\$GRAFANA_URL}' "$DSYS/Store.AppHost/Deploy/Caddyfile" \
+  && grep -q '"uid": "stratum-services"' "$DSYS/Store.AppHost/Deploy/grafana/dashboards/services.g.json" \
+  && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if len(d['panels']) == 6 else 1)" "$DSYS/Store.AppHost/Deploy/grafana/dashboards/services.g.json" \
+  && grep -q 'path: /otel-lgtm/grafana/conf/provisioning/dashboards/stratum' "$DSYS/Store.AppHost/Deploy/grafana/stratum.g.yaml" \
+  && "${MSG[@]}" deploy monitoring off --path "$DSYS" >/dev/null && ! grep -q 'StratumMonitoring' "$DSYS/Store.AppHost/Store.AppHost.csproj" \
+  && ! grep -q 'AddContainer("grafana"' "$DHC" && grep -q '"GRAFANA_URL", systemGateway.GetEndpoint("http")' "$DHC" \
+  && "${MSG[@]}" deploy monitoring on --path "$DSYS" >/dev/null && grep -q 'AddContainer("grafana"' "$DHC" \
+  && pass "deploy on a server: Grafana at /grafana (dashboards of the system, its password, no anonymous access), the services' telemetry to it" \
+  || { echo "$MON_NOURL"; echo "$MON_ON"; echo "$MON_LIST"; fail "deploy on a server: monitoring"; }
+# A Caddyfile of yours without Grafana's route: left as it is, with a note of what to add.
+printf '{$STRATUM_PUBLIC_HOST} {\n\treverse_proxy {$GATEWAY_URL}\n}\n' > "$KSRV/Store.AppHost/Deploy/Caddyfile"
+MON_NOTE="$("${MSG[@]}" deploy monitoring on --path "$KSRV" 2>&1)"
+[[ "$MON_NOTE" == *"no tiene la ruta de Grafana"* ]] && ! grep -q 'GRAFANA_URL' "$KSRV/Store.AppHost/Deploy/Caddyfile" \
+  && pass "deploy on a server: a Caddyfile of yours stays yours (a note says how to add Grafana's route)" \
+  || { echo "$MON_NOTE"; fail "deploy on a server: Caddyfile of yours"; }
 # The generated StratumServer and StratumDeploy, compiled and run (stand-ins for Aspire): realm, passwords, ports.
 SDC="$WORK/server-deploy-check"; rm -rf "$SDC"; cp -r "$ROOT/scripts/server-deploy-check" "$SDC"
 { echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$KHC"; } > "$SDC/Generated.cs"

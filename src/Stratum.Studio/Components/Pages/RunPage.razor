@@ -168,6 +168,14 @@
                             </span>
                             <span class="hint" id="public-url-hint">@L("En un servidor tuyo con Docker: Caddy pone el HTTPS (Let's Encrypt) delante del gateway, Keycloak va en /auth y el resto de puertos quedan cerrados. Sin dominio, https://<tu-ip-con-guiones>.sslip.io. Vacío: sin servidor.", "On a server of yours with Docker: Caddy puts HTTPS (Let's Encrypt) in front of the gateway, Keycloak goes at /auth and the other ports stay closed. Without a domain, https://<your-ip-with-dashes>.sslip.io. Empty: no server.")</span>
                         </label>
+                        @if (State.PublicUrl is not null)
+                        {
+                            <label class="row" style="gap: 8px">
+                                <input type="checkbox" checked="@State.Monitoring" @onchange="e => SetMonitoring(e.Value is true)" aria-describedby="monitoring-hint" />
+                                <span>@L("Monitorización con Grafana", "Monitoring with Grafana")</span>
+                            </label>
+                            <span class="hint" id="monitoring-hint">@L($"Grafana en {State.PublicUrl}/grafana: métricas, logs y trazas de todos los servicios, guardados 15 días (usuario admin; contraseña grafana-admin en .deploy/secrets.json del servidor).", $"Grafana at {State.PublicUrl}/grafana: metrics, logs and traces of every service, kept 15 days (user admin; password grafana-admin in the server's .deploy/secrets.json).")</span>
+                        }
                     }
                     @if (on)
                     {
@@ -732,6 +740,19 @@
     }
 
     private string? publicUrlDraft;
+
+    private void SetMonitoring(bool on)
+    {
+        try
+        {
+            error = null;
+            aspire = State.SetMonitoring(systemName, on);
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
 
     private void SavePublicUrl()
     {

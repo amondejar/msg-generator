@@ -28,5 +28,7 @@ namespace Aspire.Hosting.Docker.Resources
         public List<string> Ports { get; set; } = [];
 
         public string? Restart { get; set; }
+
+        public Dictionary<string, string> Environment { get; set; } = [];
     }
 }

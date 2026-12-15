@@ -453,6 +453,30 @@ aspire deploy                                        # imágenes, backoffice y d
 
 En el Studio: **Ejecutar → Despliegue → Dirección pública del servidor**. Asistentes de IA: `set_deploy` con `public_url`.
 
+#### Monitorización en el servidor (`stratum deploy monitoring on`)
+
+```bash
+stratum deploy monitoring on     # off para quitarla
+```
+
+Con el siguiente `aspire deploy`, el servidor lleva **Grafana** en `https://<dirección>/grafana` (imagen
+[`grafana/otel-lgtm`](https://github.com/grafana/docker-otel-lgtm): Grafana con Prometheus, Loki y Tempo):
+
+- **Qué recibe:** las métricas, los logs y las trazas de todos los servicios y del gateway (OpenTelemetry), guardados
+  **15 días** en su volumen. Su colector se los pasa también al dashboard de Aspire, que sigue funcionando igual.
+- **Qué trae hecho:** la página de inicio es el panel del sistema (`<Sistema> · servicios`): peticiones por segundo,
+  errores 5xx, latencia p95 y memoria de cada servicio, y los eventos de integración enviados y procesados por resultado.
+  En **Explore** buscas logs (Loki) y trazas (Tempo), y de un log saltas a su traza. *RED Metrics* detalla un servicio.
+- **Acceso:** usuario `admin`, contraseña `grafana-admin` de `.deploy/secrets.json` en el servidor. Sin acceso anónimo.
+- **Alertas:** en Grafana, *Alerting → Contact points* (correo, Telegram, Slack…) y *Alert rules* sobre las consultas del
+  panel, por ejemplo errores 5xx por encima del 5 % durante 5 minutos.
+- El panel del sistema lo regenera Stratum (`Deploy/grafana`); los tuyos, hazlos en Grafana (se guardan en su volumen).
+- Ocupa alrededor de 1–1,5 GB de memoria.
+- Un Caddyfile de 0.78 que no hayas tocado se pone al día solo con la ruta `/grafana`. Si lo has cambiado, Stratum te
+  dice las dos líneas que añadir.
+
+En el Studio: **Ejecutar → Despliegue → Monitorización con Grafana**. Asistentes de IA: `set_deploy` con `monitoring`.
+
 ### Gateway para el frontend (`stratum gateway`)
 
 Opcional. Un único punto de entrada (YARP) delante de todos los servicios: el frontend solo habla con él, y desplegado
@@ -1958,4 +1982,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 73. ✅ Historial de cambios (0.76): `stratum entity audit` guarda quién, cuándo y cada campo antes y después de cada cambio (tabla audit_entries, en la misma transacción), `GET .../{id}/history` y la pestaña Historial del backoffice; Studio y MCP.
 74. ✅ El backoffice en la prueba de punta a punta (0.77): un navegador de verdad contra el sistema arrancado (Keycloak, BFF, crear, reglas, editar, historial, 412, ciclo de vida y borrar), con capturas si falla.
 75. ✅ Despliegue en un servidor propio (0.78): `stratum deploy add docker --public-url` lleva el sistema entero a un VPS con Docker: Caddy con HTTPS (Let's Encrypt) como única puerta, Keycloak en `/auth` con el realm y contraseñas del servidor, el backoffice compilado en la imagen del gateway y el resto de puertos cerrados; Studio y MCP.
+76. ✅ Monitorización en el servidor (0.79): `stratum deploy monitoring on` añade Grafana en `/grafana` con Prometheus, Loki y Tempo: métricas, logs y trazas de todos los servicios guardados 15 días, un panel del sistema y la telemetría también en el dashboard de Aspire.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

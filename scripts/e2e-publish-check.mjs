@@ -3,13 +3,13 @@
 // /auth of the public address with the server's realm, the gateway behind Caddy with its tokens from there, and the
 // backoffice's build in the gateway.
 //
-//   node scripts/e2e-publish-check.mjs <output folder> <public url> <AppHost folder> <gateway folder> <realm>
+//   node scripts/e2e-publish-check.mjs <output folder> <public url> <AppHost folder> <gateway folder> <realm> [monitoring]
 //
 // Prints each check; exit code 1 if one fails.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const [output, publicUrl, appHost, gateway, realmName] = process.argv.slice(2);
+const [output, publicUrl, appHost, gateway, realmName, monitoring] = process.argv.slice(2);
 let failed = 0;
 const check = (ok, what) => {
   console.log(`${ok ? "ok" : "FAIL"}: ${what}`);
@@ -83,4 +83,18 @@ check(JSON.stringify(gatewayClient?.redirectUris) === JSON.stringify([`${publicU
 check(realm.users.every((u) => (u.credentials ?? []).every((c) => c.value === secrets[`user-${u.username}`])), "the realm's users have the server's passwords");
 
 check(existsSync(join(gateway, "wwwroot", "backoffice", "index.html")), "the backoffice's build is in the gateway (wwwroot/backoffice)");
+
+// The monitoring ("stratum deploy monitoring on"): Grafana behind Caddy at /grafana, every service's telemetry to its collector.
+if (monitoring === "monitoring") {
+  const grafana = services.grafana;
+  check(grafana && grafana.environment.GF_AUTH_ANONYMOUS_ENABLED === "false" && grafana.environment.GF_SERVER_ROOT_URL === `${publicUrl}/grafana/`
+    && grafana.environment.GF_SECURITY_ADMIN_PASSWORD === secrets["grafana-admin"], "Grafana at /grafana of the public address, with the server's password and no anonymous access");
+  check(grafana && grafana.volumes.includes("/data") && grafana.volumes.includes("/otel-lgtm/grafana/conf/provisioning/dashboards/stratum"),
+    "Grafana keeps its data (volume) and has the system's dashboards");
+  const senders = names.filter((n) => n !== "grafana" && services[n].environment.OTEL_EXPORTER_OTLP_ENDPOINT);
+  check(senders.length > 0 && senders.every((n) => services[n].environment.OTEL_EXPORTER_OTLP_ENDPOINT === "http://grafana:4317"),
+    `every service sends its telemetry to Grafana's collector (${senders.join(", ")})`);
+  check(grafana?.environment.OTEL_EXPORTER_OTLP_ENDPOINT === "http://compose-dashboard:18890", "Grafana's collector passes it on to the Aspire dashboard");
+  check(/^http:\/\/grafana:/.test(caddy?.environment.GRAFANA_URL ?? ""), "Caddy sends /grafana to Grafana");
+}
 process.exit(failed ? 1 : 0);

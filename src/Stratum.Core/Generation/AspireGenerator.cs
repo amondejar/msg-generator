@@ -28,6 +28,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
     /// <summary>The public address of the system's server ("stratum deploy add docker --public-url"), or null.</summary>
     public string? PublicUrl { get; init; }
 
+    /// <summary>Whether Grafana goes with the system on its server ("stratum deploy monitoring on").</summary>
+    public bool Monitoring { get; init; }
+
     /// <summary>Things to know (routes of the gateway left out...).</summary>
     public IReadOnlyList<string> Notes { get; init; } = [];
 
@@ -150,6 +153,13 @@ public static class AspireGenerator
                && match.Groups["u"].Value.Trim() is { Length: > 0 } url
             ? url
             : null;
+    }
+
+    /// <summary>Whether Grafana goes with the system on its server ("stratum deploy monitoring on"): &lt;StratumMonitoring&gt;.</summary>
+    public static bool Monitoring(string root, string appHostName)
+    {
+        var csproj = Path.Combine(root, $"{appHostName}.AppHost", $"{appHostName}.AppHost.csproj");
+        return File.Exists(csproj) && File.ReadAllText(csproj).Contains("<StratumMonitoring>true</StratumMonitoring>", StringComparison.Ordinal);
     }
 
     /// <summary>https://host, without a port or a path: the server's public address (Let's Encrypt needs a name, not an IP).</summary>
@@ -319,9 +329,10 @@ public static class AspireGenerator
     /// <param name="identity">"keycloak" for a local identity provider in "aspire run", "none" to take it out; null keeps the AppHost's.</param>
     /// <param name="cache">The cache server (redis, valkey or garnet) of the services with "cache"; null keeps the AppHost's.</param>
     /// <param name="publicUrl">The public address of the system's server (Docker), "none" to take it out; null keeps the AppHost's.</param>
+    /// <param name="monitoring">Grafana on the system's server (it needs the public address); null keeps the AppHost's.</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null, string? publicUrl = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null, string? publicUrl = null, bool? monitoring = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -424,6 +435,15 @@ public static class AspireGenerator
                 : null;
         }
 
+        // Grafana on the server ("stratum deploy monitoring on"): behind Caddy, so only with the public address.
+        var withMonitoring = monitoring ?? Monitoring(root, appHostName);
+        if (withMonitoring && publicUrl is null)
+        {
+            withMonitoring = monitoring == true
+                ? throw new StratumException("La monitorización (Grafana) va en tu servidor, detrás de Caddy: primero stratum deploy add docker --public-url https://<nombre>.")
+                : false;   // the server left: the monitoring goes with it
+        }
+
         var appHost = $"{appHostName}.AppHost";
         var created = new List<string>();
         var updated = new List<string>();
@@ -452,7 +472,7 @@ public static class AspireGenerator
         }
 
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice, publicUrl);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice, publicUrl, withMonitoring);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -502,6 +522,12 @@ public static class AspireGenerator
                 "[ \t]*<PackageReference Include=\"Aspire\\.Hosting\\.(Docker|Azure\\.AppContainers|Azure\\.PostgreSQL|Azure\\.Sql)\"[^>]*/>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumDeploy>[^<]*</StratumDeploy>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumPublicUrl>[^<]*</StratumPublicUrl>[ \t]*\r?\n?", string.Empty);
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumMonitoring>[^<]*</StratumMonitoring>[ \t]*\r?\n?", string.Empty);
+            if (withMonitoring
+                && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } monitoringLine)
+            {
+                cleaned = cleaned.Insert(monitoringLine.Index + monitoringLine.Length, $"{monitoringLine.Groups[1].Value}<StratumMonitoring>true</StratumMonitoring>{monitoringLine.Groups[2].Value}");
+            }
             if (publicUrl is not null
                 && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } urlLine)
             {
@@ -590,17 +616,38 @@ public static class AspireGenerator
         CreateOnce(".gitattributes", GitAttributes);
         if (publicUrl is not null)
         {
-            CreateOnce($"{appHost}/{ServerDeploy.CaddyfilePath}", ServerDeploy.Caddyfile(appHostName));
+            // The Caddyfile is yours, created once; one Stratum wrote and nobody changed is brought up to date (Grafana's route).
+            var caddyfile = $"{appHost}/{ServerDeploy.CaddyfilePath}";
+            var caddyfilePath = Path.Combine(root, caddyfile);
+            if (File.Exists(caddyfilePath) && ServerDeploy.IsUntouchedCaddyfile(File.ReadAllText(caddyfilePath), appHostName))
+            {
+                Overwrite(caddyfile, ServerDeploy.Caddyfile(appHostName));
+            }
+            else
+            {
+                CreateOnce(caddyfile, ServerDeploy.Caddyfile(appHostName));
+            }
+
+            if (withMonitoring && !File.ReadAllText(caddyfilePath).Contains("GRAFANA_URL", StringComparison.Ordinal))
+            {
+                notes = [.. notes, $"{caddyfile} es tuyo y no tiene la ruta de Grafana: añade dentro del sitio \"@grafana path /grafana /grafana/*\" y \"handle @grafana {{ reverse_proxy {{$GRAFANA_URL}} }}\" (antes del handle del gateway)."];
+            }
         }
 
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl));
+        if (withMonitoring)
+        {
+            Overwrite($"{appHost}/{ServerDeploy.GrafanaFolder}/stratum.g.yaml", ServerDeploy.GrafanaProvider);
+            Overwrite($"{appHost}/{ServerDeploy.GrafanaFolder}/dashboards/services.g.json", ServerDeploy.GrafanaDashboard(appHostName));
+        }
+
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl, withMonitoring));
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, PublicUrl = publicUrl, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, PublicUrl = publicUrl, Monitoring = withMonitoring, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
     private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false, string? publicUrl = null)
+        bool backoffice = false, string? publicUrl = null, bool monitoring = false)
     {
         var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -657,6 +704,7 @@ public static class AspireGenerator
         var deployProperty = (deploy.Count == 0 ? string.Empty
             : $"    <!-- Where \"aspire deploy\" takes the system: stratum deploy add|remove docker|azure. -->\n    <StratumDeploy>{string.Join(';', deploy)}</StratumDeploy>\n")
             + (publicUrl is null ? string.Empty : $"    <StratumPublicUrl>{publicUrl}</StratumPublicUrl>\n")
+            + (monitoring ? "    <StratumMonitoring>true</StratumMonitoring>\n" : string.Empty)
             + (gateway is null ? string.Empty : $"    <StratumGateway>{gateway}</StratumGateway>\n")
             + (layout is null ? string.Empty : "    <StratumMonolith>true</StratumMonolith>\n")
             + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
@@ -730,7 +778,7 @@ public static class AspireGenerator
     }
 
     private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false, string? publicUrl = null)
+        bool backoffice = false, string? publicUrl = null, bool monitoring = false)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -1000,7 +1048,7 @@ public static class AspireGenerator
 
         if (publicUrl is not null && gateway is not null)
         {
-            body.Append(ServerDeploy.AppHostLines(appHostName, services, identitySecret is null ? null : IdentityGenerator.Keycloak, gateway, "systemGateway", Variable, IsModule));
+            body.Append(ServerDeploy.AppHostLines(appHostName, services, identitySecret is null ? null : IdentityGenerator.Keycloak, gateway, "systemGateway", Variable, IsModule, monitoring));
         }
 
         return $$"""
