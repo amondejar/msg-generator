@@ -202,6 +202,43 @@ try {
         Pass 'on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server''s realm and passwords, the backoffice built into the gateway'
     } else { $publishCheck | ForEach-Object { Write-Host $_ }; Fail 'the system on its server' }
 
+    # Deployed, the gateway serves the backoffice's build (wwwroot/backoffice, made just now by "aspire publish"): its pages
+    # load index.html, its files are themselves (JavaScript, not index.html again). The gateway alone, as in Production.
+    $gwPort = 5395
+    $gwDir = Join-Path $sys 'E2e.Gateway'
+    $saved = @{ Urls = $env:ASPNETCORE_URLS; Environment = $env:ASPNETCORE_ENVIRONMENT }
+    $env:ASPNETCORE_URLS = "http://127.0.0.1:$gwPort"
+    $env:ASPNETCORE_ENVIRONMENT = 'Production'
+    $gwLog = Join-Path $Work 'gateway-alone.log'
+    $gw = Start-Process -FilePath 'dotnet' -ArgumentList @((Join-Path $gwDir 'bin\Debug\net10.0\E2e.Gateway.dll')) -WorkingDirectory $gwDir `
+        -RedirectStandardOutput $gwLog -RedirectStandardError (Join-Path $Work 'gateway-alone.err.log') -PassThru -NoNewWindow
+    $env:ASPNETCORE_URLS = $saved.Urls
+    $env:ASPNETCORE_ENVIRONMENT = $saved.Environment
+    $gwIndex = ''
+    $gwJs = ''
+    $gwJsType = ''
+    $gwRoute = ''
+    try {
+        for ($i = 0; $i -lt 60; $i++) {
+            try { $gwIndex = (Invoke-WebRequest "http://127.0.0.1:$gwPort/backoffice/" -UseBasicParsing -TimeoutSec 5).Content; break } catch { Start-Sleep -Seconds 1 }
+        }
+        if ($gwIndex -match '/backoffice/assets/[^"]+\.js') { $gwJs = $Matches[0] }
+        if ($gwJs) {
+            try { $gwJsType = (Invoke-WebRequest "http://127.0.0.1:$gwPort$gwJs" -UseBasicParsing -TimeoutSec 5).Headers['Content-Type'] } catch { $gwJsType = "$_" }
+        }
+        try { $gwRoute = (Invoke-WebRequest "http://127.0.0.1:$gwPort/backoffice/orders/42" -UseBasicParsing -TimeoutSec 5).Content } catch { $gwRoute = '' }
+    } finally {
+        if (-not $gw.HasExited) { Stop-Process -Id $gw.Id -Force -ErrorAction SilentlyContinue }
+    }
+    if ($gwJs -and "$gwJsType" -like '*javascript*' -and "$gwRoute".Contains($gwJs)) {
+        Pass "deployed, the gateway serves the backoffice's build: its files as themselves ($gwJsType), its routes with its index.html"
+    } else {
+        Write-Host "index: $gwIndex"
+        Write-Host "$gwJs -> $gwJsType"
+        if (Test-Path $gwLog) { Get-Content $gwLog -Tail 20 | ForEach-Object { Write-Host $_ } }
+        Fail 'the gateway serves the backoffice''s build'
+    }
+
     # Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
     # "http" profile (the gateway also has "https": no development certificate needed).
     $hostProfile = (Get-Content (Join-Path $appHostDir 'Properties\launchSettings.json') -Raw | ConvertFrom-Json).profiles.http

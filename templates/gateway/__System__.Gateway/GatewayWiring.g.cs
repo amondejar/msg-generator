@@ -159,7 +159,9 @@ internal static class GatewayWiring
         // @stratum:if backoffice
         if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]))
         {
-            app.MapFallbackToFile(BackofficePrefix + "/{**rest}", "backoffice/index.html");   // its build (npm run build): its routes load its index.html
+            // Its build (npm run build): its routes (/backoffice/orders/42) load its index.html; its files (/backoffice/assets/x.js,
+            // nonfile) don't: routing runs first, and a request with an endpoint is one the static files leave alone.
+            app.MapFallbackToFile(BackofficePrefix + "/{**rest:nonfile}", "backoffice/index.html");
         }
 
         // @stratum:end

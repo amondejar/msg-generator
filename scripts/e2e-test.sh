@@ -153,6 +153,22 @@ node "$ROOT/scripts/e2e-publish-check.mjs" "$PUBLISH" https://127-0-0-1.sslip.io
   && pass "on its server (aspire publish): only Caddy public (HTTPS), Keycloak at /auth with the server's realm and passwords, the backoffice built into the gateway" \
   || { cat "$WORK/publish-check.log"; fail "the system on its server"; }
 
+# Deployed, the gateway serves the backoffice's build (wwwroot/backoffice, made just now by "aspire publish"): its pages
+# load index.html, its files are themselves (JavaScript, not index.html again). The gateway alone, as in Production.
+GW_PORT=5395
+(cd "$SYS/E2e.Gateway" && ASPNETCORE_URLS="http://127.0.0.1:$GW_PORT" ASPNETCORE_ENVIRONMENT=Production \
+  exec dotnet bin/Debug/net10.0/E2e.Gateway.dll) >"$WORK/gateway-alone.log" 2>&1 &
+GW_PID=$!
+for _ in $(seq 1 60); do curl -fs -o /dev/null "http://127.0.0.1:$GW_PORT/backoffice/" && break; sleep 1; done
+GW_INDEX="$(curl -s "http://127.0.0.1:$GW_PORT/backoffice/" || true)"
+GW_JS="$(grep -oE '/backoffice/assets/[^"]+\.js' <<<"$GW_INDEX" | head -1 || true)"
+GW_JS_TYPE="$(curl -s -o /dev/null -w '%{content_type}' "http://127.0.0.1:$GW_PORT$GW_JS" || true)"
+GW_ROUTE="$(curl -s "http://127.0.0.1:$GW_PORT/backoffice/orders/42" || true)"
+kill "$GW_PID" 2>/dev/null || true; wait "$GW_PID" 2>/dev/null || true
+[[ -n "$GW_JS" && "$GW_JS_TYPE" == *javascript* && "$GW_ROUTE" == *"$GW_JS"* ]] \
+  && pass "deployed, the gateway serves the backoffice's build: its files as themselves ($GW_JS_TYPE), its routes with its index.html" \
+  || { echo "index: ${GW_INDEX:0:300}"; echo "$GW_JS -> $GW_JS_TYPE"; tail -20 "$WORK/gateway-alone.log"; fail "the gateway serves the backoffice's build"; }
+
 # Run the AppHost as its launch profile says (dashboard without login), from its folder; the projects with their
 # "http" profile (the gateway also has "https": no development certificate needed).
 read -r APP_URLS APP_ENV < <(python3 - "$SYS/E2e.AppHost/Properties/launchSettings.json" <<'PY'
