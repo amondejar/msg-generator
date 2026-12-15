@@ -53,6 +53,11 @@ public sealed class PropertyDraft
 
     public string? References => Type.StartsWith(ReferencePrefix, StringComparison.Ordinal) ? Type[ReferencePrefix.Length..] : null;
 
+    /// <summary>Prefix of <see cref="Type"/> for the id of a replica (another service's entity): "^Product".</summary>
+    public const string ReplicaPrefix = "^";
+
+    public string? ReplicaOf => Type.StartsWith(ReplicaPrefix, StringComparison.Ordinal) ? Type[ReplicaPrefix.Length..] : null;
+
     public string? Enum => Type.StartsWith(EnumPrefix, StringComparison.Ordinal) ? Type[EnumPrefix.Length..] : null;
 
     /// <summary>Prefix of <see cref="Type"/> for a list of an item type: "*OrderItem" is "Items:OrderItem[]".</summary>
@@ -68,6 +73,11 @@ public sealed class PropertyDraft
         var name = Name.Trim();
         var list = IsList ? true : (bool?)null;
         var nullable = Nullable && !IsList;
+        if (ReplicaOf is { } replica)
+        {
+            return new PropertyDefinition { Name = name, Type = "guid", Nullable = nullable, ReplicaOf = replica, List = list };
+        }
+
         return References is { } target
             ? IsList
                 ? new PropertyDefinition
@@ -92,6 +102,7 @@ public sealed class PropertyDraft
     {
         Name = p.Name,
         Type = p.References is not null ? ReferencePrefix + p.References
+            : p.ReplicaOf is not null ? ReplicaPrefix + p.ReplicaOf
             : p.Of is not null ? ItemPrefix + p.Of
             : p.Enum is not null ? EnumPrefix + p.Enum : p.Type,
         Nullable = p.Nullable,

@@ -232,6 +232,12 @@ public static partial class PropertyTypes
             return "null";
         }
 
+        // The API checks it is in the replica: the tests' factory puts one row in each replica (TestReplicas).
+        if (contract && property.ReplicaOf is { } replica && !property.IsList)
+        {
+            return $"TestReplicas.{replica}";
+        }
+
         if (property.Type == ObjectType)
         {
             var item = types?.FirstOrDefault(t => t.Name == property.Of);
@@ -383,7 +389,7 @@ public static partial class PropertyTypes
     public static string Spec(PropertyDefinition property)
     {
         ArgumentNullException.ThrowIfNull(property);
-        return $"{property.Name}:{property.References ?? property.Enum ?? property.Of ?? property.Type}{(property.IsList ? "[]" : string.Empty)}{(property.Nullable ? "?" : string.Empty)}";
+        return $"{property.Name}:{property.References ?? property.ReplicaOf ?? property.Enum ?? property.Of ?? property.Type}{(property.IsList ? "[]" : string.Empty)}{(property.Nullable ? "?" : string.Empty)}";
     }
 
     public static string Spec(IEnumerable<PropertyDefinition> properties) => string.Join(", ", properties.Select(Spec));

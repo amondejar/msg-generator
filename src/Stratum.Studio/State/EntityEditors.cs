@@ -295,7 +295,10 @@ public static partial class EntityEditors
     }
 
     /// <summary>What Stratum generates for a property (shown next to it).</summary>
-    public static string Generates(PropertyDraft p) => p.Item is { } item
+    public static string Generates(PropertyDraft p) => p.ReplicaOf is { } replica
+        ? L($"Id de {replica} (réplica de otro servicio) · se comprueba al guardar que está en la réplica · sin clave ajena", $"Id of {replica} (another service's replica) · checked to be in the replica when saved · no foreign key")
+            + (p.Nullable ? L(" · opcional", " · optional") : string.Empty)
+        : p.Item is { } item
         ? p.IsList
             ? L($"Tabla propia de {item} · se reemplaza entera", $"Own table of {item} · replaced as a whole")
             : L($"Columnas de {item} en esta tabla", $"Columns of {item} in this table") + (p.Nullable ? L(" · opcional", " · optional") : string.Empty)
@@ -346,7 +349,8 @@ public static partial class EntityEditors
 
     /// <summary>"#OrderStatus" → "OrderStatus"; "string" → "string".</summary>
     public static string TypeName(string type) =>
-        type.Length > 0 && (type[0] == PropertyDraft.EnumPrefix[0] || type[0] == PropertyDraft.ItemPrefix[0] || type[0] == PropertyDraft.ReferencePrefix[0]) ? type[1..] : type;
+        type.Length > 0 && (type[0] == PropertyDraft.EnumPrefix[0] || type[0] == PropertyDraft.ItemPrefix[0] || type[0] == PropertyDraft.ReferencePrefix[0]
+                            || type[0] == PropertyDraft.ReplicaPrefix[0]) ? type[1..] : type;
 
     /// <summary>A business operation of an aggregate (clean-ddd).</summary>
     public sealed class OperationEditor

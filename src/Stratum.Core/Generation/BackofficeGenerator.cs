@@ -219,6 +219,12 @@ public static partial class BackofficeGenerator
     private static JsonObject Field(PropertyDefinition property, AspireService service, IReadOnlyList<AspireService> services, BackofficeSettings? settings, bool hidden = false)
     {
         var p = PropertyTypes.Flat(property, service.Definition.Types);
+        // A reference to a replica (OrderLine.ProductId:Product): picked like any other, from the service that owns it.
+        if (p.ReplicaOf is { } replicaOf)
+        {
+            p = p with { References = replicaOf, ReplicaOf = null };
+        }
+
         var field = new JsonObject
         {
             ["name"] = JsonName(p.Name),
@@ -254,6 +260,10 @@ public static partial class BackofficeGenerator
             if (Target(target, service, services) is { } key)
             {
                 field["ref"] = key;
+                if (property.ReplicaOf is not null)
+                {
+                    field["replica"] = true;   // another service's: the list can't be filtered by it
+                }
             }
             else
             {
@@ -345,7 +355,7 @@ public static partial class BackofficeGenerator
         // What says most of a row first: its references, its enumerations, then its required values.
         var simple = entity.Properties
             .Where(p => !p.IsList && p.Type != PropertyTypes.ObjectType && !hidden.Contains(p.Name) && p.Name != display)
-            .OrderBy(p => p.References is not null ? 0 : p.Type == PropertyTypes.EnumType ? 1 : !p.Nullable ? 2 : 3)
+            .OrderBy(p => p.References is not null || p.ReplicaOf is not null ? 0 : p.Type == PropertyTypes.EnumType ? 1 : !p.Nullable ? 2 : 3)
             .Select(p => p.Name);
         return [.. (display is null ? [] : new[] { display }).Concat(simple).Take(5)];
     }

@@ -182,6 +182,14 @@ public sealed record PropertyDefinition
     public string? References { get; init; }
 
     /// <summary>
+    /// A replica of the service (another service's entity, "stratum replica add") this property points to:
+    /// "CustomerId:Customer" in --props when Customer is a replica, also inside an item type (OrderLine.ProductId:Product).
+    /// Type is "guid"; no foreign key (the replica is eventually consistent): the API checks the id is in the replica
+    /// (400/422 if not) and the backoffice picks it from the owner service. Null for anything else.
+    /// </summary>
+    public string? ReplicaOf { get; init; }
+
+    /// <summary>
     /// Only for a reference: at most one row may point to the same target (a 1–1 relation, e.g. Profile.CustomerId:
     /// a customer has one profile). A unique index in the database. Null = false (1–N).
     /// </summary>

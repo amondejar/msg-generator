@@ -205,7 +205,7 @@ public static class ServiceGenerator
             entityTokens[key] = value;
         }
 
-        var hasReferences = entity.References.Any() || entity.Links.Any();
+        var hasReferences = entity.References.Any() || entity.Links.Any() || EntityCodeGen.ReplicaChecks(definition, entity).Count > 0;
         var referenced = ModelRules.Dependents(definition, entity.Name, includeSelf: true, blockingOnly: true).Count > 0;
         var unlinks = EntityCodeGen.Unlinks(definition, entity.Name).Count > 0;
         var operations = definition.Architecture == Architectures.CleanDdd ? entity.Operations ?? [] : [];

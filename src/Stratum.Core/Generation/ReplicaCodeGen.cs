@@ -72,6 +72,25 @@ public static class ReplicaCodeGen
             $"    public DbSet<global::{ClassNamespace(definition, r)}.{r.Name}> {r.Plural} => Set<global::{ClassNamespace(definition, r)}.{r.Name}>();");
     }
 
+    /// <summary>Tests: the id of the row the factory puts in each replica (TestReplicas.Customer), stable from one generation to the next.</summary>
+    public static string TestIds(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return string.Join("\n", (definition.Replicas ?? []).Select(r =>
+        {
+            var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes($"{r.Service}.{r.Entity}"));
+            return $"    public static readonly Guid {r.Entity} = new(\"{new Guid(hash.AsSpan(0, 16))}\");";
+        }));
+    }
+
+    /// <summary>Tests: that row, in each replica (its other data with their defaults).</summary>
+    public static string TestRows(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return string.Join("\n", (definition.Persistence is null ? [] : definition.Replicas ?? []).Select(r =>
+            $"        db.{r.Plural}.Add(new global::{ClassNamespace(definition, r)}.{r.Name} {{ Id = TestReplicas.{r.Entity}, LastEventAt = DateTimeOffset.UnixEpoch }});"));
+    }
+
     /// <summary>clean-ddd: the reader of every replica for the use cases (ICustomerReplicas → CustomerReplicaStore).</summary>
     public static IEnumerable<string> Registrations(ServiceDefinition definition)
     {

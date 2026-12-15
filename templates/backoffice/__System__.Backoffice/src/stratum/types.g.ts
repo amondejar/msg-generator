@@ -79,6 +79,8 @@ export interface FieldModel {
   type?: string;
   /** kind "ref": the entity it points to, "orders.Customer". */
   ref?: string;
+  /** kind "ref": it points to a replica (another service's entity, picked there): the list can't be filtered by it. */
+  replica?: boolean;
   rules?: FieldRules;
 }
 

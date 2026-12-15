@@ -405,6 +405,7 @@ public static partial class SpecGenerator
 
     private static string TypeLabel(PropertyDefinition p) =>
         p.References is { } target ? (p.IsList ? $"guid[] → {target} (N–M)" : $"guid → {target}")
+        : p.ReplicaOf is { } replica ? $"guid → {replica} (réplica)"
         : p.Type == PropertyTypes.ObjectType ? $"{p.Of}{(p.IsList ? "[]" : string.Empty)}"
         : p.Enum is { } en ? $"{en}{(p.IsList ? "[]" : string.Empty)}"
         : $"{p.Type}{(p.IsList ? "[]" : string.Empty)}";
@@ -432,6 +433,13 @@ public static partial class SpecGenerator
         if (p.IsList)
         {
             return p.Enum is { } listEnum ? $"lista de valores de `{listEnum}`" : "lista (vacía por defecto)";
+        }
+
+        if (p.ReplicaOf is { } replicaOf)
+        {
+            var owner = (d.Replicas ?? []).FirstOrDefault(r => r.Entity == replicaOf)?.Service ?? "otro servicio";
+            return $"id de un {replicaOf} de {owner}: tiene que estar en la réplica (si no, 400 / 422); sin clave ajena" +
+                   (p.Nullable ? string.Empty : " · obligatorio");
         }
 
         if (p.References is { } target)

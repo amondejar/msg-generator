@@ -41,6 +41,15 @@
                         }
                     </optgroup>
                 }
+                @if (ReplicaTargets.Count > 0)
+                {
+                    <optgroup label="@L("Réplica de otro servicio", "Replica of another service")">
+                        @foreach (var replica in ReplicaTargets)
+                        {
+                            <option value="@(PropertyDraft.ReplicaPrefix + replica.Entity)">⇢ @replica.Entity (@replica.Service)</option>
+                        }
+                    </optgroup>
+                }
             </select>
         </label>
         <label class="field">
@@ -85,6 +94,11 @@
         {
         <span class="hint">@L($"Se guarda el id del {target}; Stratum comprueba que existe y lo aplica la base de datos (clave ajena{(Editor.OneToOne ? " con índice único" : string.Empty)}). Para ver los de un {target}: GET ?{Camel(Editor.Name.Trim().Length == 0 ? target + "Id" : Editor.Name.Trim())}=…", $"The {target}'s id is stored; Stratum checks it exists and the database enforces it (foreign key{(Editor.OneToOne ? " with a unique index" : string.Empty)}). To get the ones of a {target}: GET ?{Camel(Editor.Name.Trim().Length == 0 ? target + "Id" : Editor.Name.Trim())}=…")</span>
         }
+    }
+    else if (Editor.Type.StartsWith(PropertyDraft.ReplicaPrefix, StringComparison.Ordinal))
+    {
+        var replica = EntityEditors.TypeName(Editor.Type);
+        <span class="hint">@L($"Se guarda el id del {replica} de otro servicio. Al crear o modificar, Stratum comprueba que está en la réplica (si no, 400/422); sin clave ajena, porque la réplica llega por eventos. En el backoffice se elige de la lista de {replica}.", $"The id of another service's {replica} is stored. When created or changed, Stratum checks it is in the replica (400/422 if not); no foreign key, since the replica arrives by events. In the backoffice it's picked from the list of {replica}.")</span>
     }
     else if (Editor.IsItem)
     {
@@ -179,6 +193,8 @@
     private IReadOnlyList<string> Types => [.. Draft.Types.Where(t => !string.IsNullOrWhiteSpace(t.Name)).Select(t => t.Name.Trim())];
 
     private IReadOnlyList<string> Targets => [.. Draft.Entities.Where(e => !e.Removed && !string.IsNullOrWhiteSpace(e.Name)).Select(e => e.Name)];
+
+    private IReadOnlyList<ReplicaDefinition> ReplicaTargets => [.. Draft.Replicas.Where(r => !Targets.Contains(r.Entity))];
 
     private string? Error => Editor.Validate(Entity);
 

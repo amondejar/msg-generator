@@ -51,7 +51,7 @@ export function ListPage({ ctx, fixed }: { ctx: Ctx; fixed?: { filter: string; v
   const page = Math.max(1, Number(read("page")) || 1);
   const sort = read("sort");
   const search = read("search");
-  const filters = entity.fields.filter((f) => f.kind === "ref" && !f.list && f.ref);
+  const filters = entity.fields.filter((f) => f.kind === "ref" && !f.list && f.ref && !f.replica);
   const active = fixed ? [] : filters.filter((f) => location.query.get(f.name));
   const filterKey = active.map((f) => `${f.name}=${location.query.get(f.name)}`).join("&");
 

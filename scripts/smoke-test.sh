@@ -717,6 +717,43 @@ grep -q "Cambio que rompe el contrato con Shop" "$WORK/contract.txt" \
   && grep -q "deja de publicar ProductUpdated y Shop lo escucha" "$WORK/contract-off.txt" && grep -q "subscribe --sync --prune en Shop" "$WORK/contract-off.txt" \
   && "${MSG[@]}" entity update Product --props "Title:string, Price:decimal, Stock:int, Size:Dimensions?, Color:string?" --path "$WORK/clean" --dry-run --no-consumers | grep -q "Cambio compatible para Shop" \
   && pass "contract changes: the publisher is warned about what breaks in the services that listen" || fail "contract changes"
+# References to replicas (0.80): an id of another service's entity, checked against the replica (400 / 422), in the
+# entity and inside its items; the tests' factory puts one row in each replica (TestReplicas).
+"${MSG[@]}" events on Manual --path "$WORK/clean" >/dev/null
+"${MSG[@]}" replica add "$WORK/clean" Manual --fields "Title" --path "$FS" >/dev/null
+"${MSG[@]}" type add Pick --props "ManualId:Manual, Note:string?" --path "$FS" >/dev/null
+"${MSG[@]}" add entity Basket --props "Label:string, ManualId:Manual?, Picks:Pick[]" --path "$FS" >/dev/null
+"${MSG[@]}" add entity Coupon --props "Code:string" --path "$FS" >/dev/null
+"${MSG[@]}" events on Coupon --path "$FS" >/dev/null
+"${MSG[@]}" replica add "$FS" Coupon --fields "Code" --path "$WORK/clean" >/dev/null
+"${MSG[@]}" type add VoucherUse --props "CouponId:Coupon, Times:int" --path "$WORK/clean" >/dev/null
+"${MSG[@]}" add entity Voucher --props "Name:string, CouponId:Coupon, Uses:VoucherUse[]" --path "$WORK/clean" >/dev/null
+RR_LIST="$("${MSG[@]}" add entity Bad --props "ManualIds:Manual[]" --path "$FS" 2>&1 || true)"
+RR_REMOVE="$("${MSG[@]}" replica remove Catalog.Manual --path "$FS" 2>&1 || true)"
+FSE="$FS/src/Shop.Api/Features/Baskets/BasketEndpoints.g.cs"
+CVI="$WORK/clean/src/Catalog.Infrastructure/Persistence/Vouchers/VoucherIntegrity.g.cs"
+python3 -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+basket = next(e for e in d['entities'] if e['name'] == 'Basket')
+pick = next(t for t in d['types'] if t['name'] == 'Pick')
+ok = any(p['name'] == 'ManualId' and p.get('replicaOf') == 'Manual' and 'references' not in p for p in basket['properties']) \
+     and any(p['name'] == 'ManualId' and p.get('replicaOf') == 'Manual' for p in pick['properties'])
+sys.exit(0 if ok else 1)" "$FS/stratum.json" \
+  && grep -q 'request.ManualId is { } manualIdValue && !await db.ManualReplicas.AnyAsync(e => e.Id == manualIdValue, cancellationToken)' "$FSE" \
+  && grep -q '(request.Picks?.Select(item => (Guid?)item.ManualId) ?? \[\]).OfType<Guid>().Distinct().ToList()' "$FSE" \
+  && grep -q 'en la réplica de Catalog' "$FSE" && ! grep -q 'HasOne<.*Manual' "$FS/src/Shop.Api/Features/Baskets/Basket.g.cs" \
+  && grep -q 'public static readonly Guid Manual = new(' "$FS/tests/Shop.Api.Tests/ApiFactory.g.cs" \
+  && grep -q 'db.ManualReplicas.Add(new global::Shop.Api.Replicas.Catalog.ManualReplica { Id = TestReplicas.Manual' "$FS/tests/Shop.Api.Tests/ApiFactory.g.cs" \
+  && grep -q 'ManualId: TestReplicas.Manual' "$FS/tests/Shop.Api.Tests/Features/BasketEndpointsTests.g.cs" \
+  && grep -q 'MissingReferenceAsync(Guid couponId, IReadOnlyCollection<Guid> usesCouponId, CancellationToken cancellationToken)' "$CVI" \
+  && grep -q 'db.CouponReplicas.Where(e => usesCouponIdIds.Contains(e.Id))' "$CVI" \
+  && grep -q 'MissingReferenceAsync(command.CouponId, command.Uses.Select(item => (Guid?)item.CouponId)' "$WORK/clean/src/Catalog.Application/Vouchers/VoucherCommands.g.cs" \
+  && grep -q 'IVoucherIntegrity, global::Catalog.Infrastructure.Persistence.Vouchers.VoucherIntegrity' "$WORK/clean/src/Catalog.Infrastructure/Persistence/RepositoryRegistration.g.cs" \
+  && [[ "$RR_LIST" == *"una lista de ids de una réplica"* && "$RR_REMOVE" == *"apunta a la réplica de Manual"* ]] \
+  && "${MSG[@]}" replica list --path "$FS" | grep -q "Catalog.Manual" \
+  && pass "references to replicas: checked against the replica (entity and items), no foreign key, test rows in TestReplicas" \
+  || { echo "$RR_LIST"; echo "$RR_REMOVE"; fail "references to replicas"; }
 
 echo "▶ Guided migrations (stratum migration review)"
 MIG="$WORK/migration"; cp -r "$WORK/clean" "$MIG"

@@ -118,6 +118,7 @@ public static partial class ModelRules
     public static void Validate(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
+        definition = Replicas.LinkReferences(definition);   // "CustomerId:Customer" with Customer a replica: checked as such
         var names = definition.Entities.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
         ValidateEnums(definition, names);
         ValidateTypes(definition, names);
@@ -128,7 +129,7 @@ public static partial class ModelRules
             throw new StratumException(string.Join("\n", backofficeProblems));
         }
 
-        if (Replicas.Problems(definition).ToList() is { Count: > 0 } replicaProblems)
+        if (Replicas.Problems(definition).Concat(Replicas.ReferenceProblems(definition)).ToList() is { Count: > 0 } replicaProblems)
         {
             throw new StratumException(string.Join("\n", replicaProblems));
         }
@@ -174,7 +175,8 @@ public static partial class ModelRules
                         ? $"{entity.Name}.{reference.Name} apunta a '{reference.References}': ¿querías decir '{similar.Name}'?"
                         : $"{entity.Name}.{reference.Name} apunta a '{reference.References}', que no es una entidad ni un enumerado de este servicio " +
                           $"(entidades: {(names.Count == 0 ? "ninguna" : string.Join(", ", names))}; enumerados: {string.Join(", ", definition.EnumNames.DefaultIfEmpty("ninguno"))}). " +
-                          "Para un enumerado, créalo antes (stratum enum add). Una entidad de otro servicio se guarda como guid y se mantiene al día con sus eventos.");
+                          "Para un enumerado, créalo antes (stratum enum add). Para una entidad de otro servicio, añade antes su réplica " +
+                          $"(stratum replica add <carpeta del servicio> {reference.References}) y apunta a ella: Stratum comprueba que el id está en la réplica.");
                 }
 
                 if (reference.References == entity.Name && !reference.Nullable)
@@ -335,7 +337,7 @@ public static partial class ModelRules
 
                 if (p.References is not null)
                 {
-                    throw new StratumException($"{type.Name}.{p.Name}: un tipo de elemento no puede apuntar a otra entidad. Guarda el id como guid ({p.Name}:guid).");
+                    throw new StratumException($"{type.Name}.{p.Name}: un tipo de elemento no puede apuntar a otra entidad del servicio (guarda el id como guid: {p.Name}:guid); sí a una réplica de otro servicio (stratum replica add <carpeta del servicio> {p.References}).");
                 }
 
                 // A value object inside an item (OrderLine.UnitPrice:Money); not inside another value object (one level).

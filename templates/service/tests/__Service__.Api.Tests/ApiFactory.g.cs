@@ -64,7 +64,14 @@ public sealed partial class ApiFactory
     partial void OnHostCreated(IHost host)
     {
         using var scope = host.Services.CreateScope();
-        scope.ServiceProvider.GetRequiredService<{{Service}}DbContext>().Database.EnsureCreated();
+        var db = scope.ServiceProvider.GetRequiredService<{{Service}}DbContext>();
+        db.Database.EnsureCreated();
+        // @stratum:if replicas
+
+        // One row in each replica (TestReplicas): the API checks that the ids pointing to a replica are in it.
+{{TestReplicaRows}}
+        db.SaveChanges();
+        // @stratum:end
     }
 
     protected override void Dispose(bool disposing)
@@ -98,5 +105,16 @@ internal sealed class SqliteModelCustomizer(ModelCustomizerDependencies dependen
             }
         }
     }
+}
+// @stratum:end
+// @stratum:if replicas
+
+/// <summary>
+/// The id of the row the tests' factory puts in each replica of the service (<see cref="ApiFactory"/>): the requests of
+/// the tests point to it where an id has to be in a replica (OrderLine.ProductId:Product).
+/// </summary>
+internal static class TestReplicas
+{
+{{TestReplicaIds}}
 }
 // @stratum:end

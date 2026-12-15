@@ -658,6 +658,39 @@ await app.RunAsync().ConfigureAwait(false);
     if ($followed -like '*Shop (escucha estos eventos)*' -and $followed -like '*se actualiza tambi?n al aplicar*' -and $followed -like '*Price cambia de tipo*') {
         Pass 'contract changes: the services that listen are updated with it (shown in the plan)'
     } else { $followed | Out-String -Width 400 | Write-Host; Fail 'contract changes followed' }
+    # References to replicas (0.80): an id of another service's entity, checked against the replica (400 / 422), in the
+    # entity and inside its items; the tests' factory puts one row in each replica (TestReplicas).
+    Invoke-Dotnet $StratumDll events on Manual --path $clean
+    Invoke-Dotnet $StratumDll replica add $clean Manual --fields 'Title' --path $fs
+    Invoke-Dotnet $StratumDll type add Pick --props 'ManualId:Manual, Note:string?' --path $fs
+    Invoke-Dotnet $StratumDll add entity Basket --props 'Label:string, ManualId:Manual?, Picks:Pick[]' --path $fs
+    Invoke-Dotnet $StratumDll add entity Coupon --props 'Code:string' --path $fs
+    Invoke-Dotnet $StratumDll events on Coupon --path $fs
+    Invoke-Dotnet $StratumDll replica add $fs Coupon --fields 'Code' --path $clean
+    Invoke-Dotnet $StratumDll type add VoucherUse --props 'CouponId:Coupon, Times:int' --path $clean
+    Invoke-Dotnet $StratumDll add entity Voucher --props 'Name:string, CouponId:Coupon, Uses:VoucherUse[]' --path $clean
+    $rrList = (Get-DotnetOutput $StratumDll add entity Bad --props 'ManualIds:Manual[]' --path $fs) -join "`n"
+    $rrRemove = (Get-DotnetOutput $StratumDll replica remove Catalog.Manual --path $fs) -join "`n"
+    $shop = Get-Content (Join-Path $fs 'stratum.json') -Raw | ConvertFrom-Json
+    $basket = @($shop.entities | Where-Object { $_.name -eq 'Basket' })[0]
+    $pick = @($shop.types | Where-Object { $_.name -eq 'Pick' })[0]
+    $fse = Get-Content (Join-Path $fs 'src\Shop.Api\Features\Baskets\BasketEndpoints.g.cs') -Raw
+    $fsf = Get-Content (Join-Path $fs 'tests\Shop.Api.Tests\ApiFactory.g.cs') -Raw
+    $cvi = Get-Content (Join-Path $clean 'src\Catalog.Infrastructure\Persistence\Vouchers\VoucherIntegrity.g.cs') -Raw
+    $rrOk = @($basket.properties | Where-Object { $_.name -eq 'ManualId' -and $_.replicaOf -eq 'Manual' -and -not $_.references }).Count -eq 1 `
+        -and @($pick.properties | Where-Object { $_.name -eq 'ManualId' -and $_.replicaOf -eq 'Manual' }).Count -eq 1 `
+        -and $fse.Contains('request.ManualId is { } manualIdValue && !await db.ManualReplicas.AnyAsync(e => e.Id == manualIdValue, cancellationToken)') `
+        -and $fse.Contains('(request.Picks?.Select(item => (Guid?)item.ManualId) ?? []).OfType<Guid>().Distinct().ToList()') `
+        -and $fsf.Contains('public static readonly Guid Manual = new(') `
+        -and $fsf.Contains('db.ManualReplicas.Add(new global::Shop.Api.Replicas.Catalog.ManualReplica { Id = TestReplicas.Manual') `
+        -and (Get-Content (Join-Path $fs 'tests\Shop.Api.Tests\Features\BasketEndpointsTests.g.cs') -Raw).Contains('ManualId: TestReplicas.Manual') `
+        -and $cvi.Contains('MissingReferenceAsync(Guid couponId, IReadOnlyCollection<Guid> usesCouponId, CancellationToken cancellationToken)') `
+        -and $cvi.Contains('db.CouponReplicas.Where(e => usesCouponIdIds.Contains(e.Id))') `
+        -and (Get-Content (Join-Path $clean 'src\Catalog.Application\Vouchers\VoucherCommands.g.cs') -Raw).Contains('MissingReferenceAsync(command.CouponId, command.Uses.Select(item => (Guid?)item.CouponId)') `
+        -and $rrList -like '*una lista de ids de una r?plica*' -and $rrRemove -like '*apunta a la r?plica de Manual*'
+    if ($rrOk) {
+        Pass 'references to replicas: checked against the replica (entity and items), no foreign key, test rows in TestReplicas'
+    } else { Write-Host $rrList; Write-Host $rrRemove; Fail 'references to replicas' }
 
     Step 'Guided migrations (stratum migration review)'
     $mig = Join-Path $Work 'migration'

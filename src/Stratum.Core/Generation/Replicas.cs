@@ -184,6 +184,71 @@ public static class Replicas
         };
     }
 
+    /// <summary>
+    /// "CustomerId:Customer" when Customer is a replica of the service (and no entity of its own): a reference to the
+    /// replica (<see cref="PropertyDefinition.ReplicaOf"/>), in the entities and in the item types. The parser can't know
+    /// it (it gives <see cref="PropertyDefinition.References"/>); every change goes through here before it's checked and
+    /// saved. A <see cref="PropertyDefinition.ReplicaOf"/> whose replica is now an entity of the service is a reference.
+    /// </summary>
+    public static ServiceDefinition LinkReferences(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        var entities = definition.Entities.Select(e => e.Name).ToHashSet(StringComparer.Ordinal);
+        var replicas = (definition.Replicas ?? []).Select(r => r.Entity).Where(e => !entities.Contains(e)).ToHashSet(StringComparer.Ordinal);
+        PropertyDefinition Link(PropertyDefinition p) =>
+            p.References is { } target && replicas.Contains(target)
+                ? p with { References = null, ReplicaOf = target, Unique = p.Unique == true ? true : null, OnDelete = p.OnDelete is null or DeleteBehaviors.Restrict ? null : p.OnDelete }
+            : p.ReplicaOf is { } replica && entities.Contains(replica) ? p with { References = replica, ReplicaOf = null }
+            : p;
+
+        bool Changes(IEnumerable<PropertyDefinition> properties) => properties.Any(p => !ReferenceEquals(Link(p), p));
+        if (!definition.Entities.Any(e => Changes(e.Properties)) && !(definition.Types ?? []).Any(t => Changes(t.Properties)))
+        {
+            return definition;
+        }
+
+        return definition with
+        {
+            Entities = [.. definition.Entities.Select(e => Changes(e.Properties) ? e with { Properties = [.. e.Properties.Select(Link)] } : e)],
+            Types = definition.Types is null ? null : [.. definition.Types.Select(t => Changes(t.Properties) ? t with { Properties = [.. t.Properties.Select(Link)] } : t)],
+        };
+    }
+
+    /// <summary>Problems of the references to replicas (for <see cref="ModelRules.Validate"/>, after <see cref="LinkReferences"/>).</summary>
+    public static IEnumerable<string> ReferenceProblems(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        var replicas = (definition.Replicas ?? []).Select(r => r.Entity).ToHashSet(StringComparer.Ordinal);
+        var owners = definition.Entities.Select(e => (Owner: e.Name, e.Properties, ValueObject: false))
+            .Concat((definition.Types ?? []).Select(t => (Owner: t.Name, t.Properties, ValueObject: t.IsValueObject)));
+        foreach (var (owner, properties, valueObject) in owners)
+        {
+            foreach (var p in properties.Where(p => p.ReplicaOf is not null))
+            {
+                if (!replicas.Contains(p.ReplicaOf!))
+                {
+                    yield return $"{owner}.{p.Name} apunta a la réplica de {p.ReplicaOf}, que el servicio ya no tiene: vuelve a añadirla (stratum replica add) o cambia {p.Name} a guid.";
+                }
+                else if (p.IsList)
+                {
+                    yield return $"{owner}.{p.Name}: una lista de ids de una réplica ({p.ReplicaOf}) aún no se puede; usa una lista de elementos con su {p.ReplicaOf}Id (p. ej. Lines:OrderLine[] con ProductId:Product).";
+                }
+                else if (valueObject)
+                {
+                    yield return $"{owner}.{p.Name}: un value object solo tiene campos de tipos básicos y enumerados; la referencia a {p.ReplicaOf} va en un tipo de elemento.";
+                }
+                else if (p.Unique is not null || p.OnDelete is not null)
+                {
+                    yield return $"{owner}.{p.Name}: 1–1 (unique) y el comportamiento al borrar (onDelete) no valen con una réplica ({p.ReplicaOf}): sin clave ajena, borrar en el otro servicio no puede impedirse ni propagarse.";
+                }
+                else if (definition.Persistence is null)
+                {
+                    yield return $"{owner}.{p.Name}: comprobar la réplica de {p.ReplicaOf} necesita base de datos.";
+                }
+            }
+        }
+    }
+
     /// <summary>Problems of the replicas of a service (for <see cref="ModelRules.Validate"/>).</summary>
     public static IEnumerable<string> Problems(ServiceDefinition definition)
     {

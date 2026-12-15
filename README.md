@@ -1500,6 +1500,31 @@ stratum replica remove Customers.Customer --path addresses
     Studio con el servicio arrancado.
 - En el Studio: **Servicio → Mensajería → Réplicas de otros servicios**. Asistentes de IA: `add_replica` y `remove_replica`.
 
+#### Apuntar a una réplica (`CustomerId:Customer`)
+
+Con la réplica añadida, una propiedad puede apuntar a ella igual que a una entidad propia, también dentro de un tipo de
+elemento:
+
+```bash
+stratum replica add ../customers Customer --fields "Name, Email" --path orders
+stratum replica add ../catalog Product --fields "Name, Price" --path orders
+stratum type update OrderLine --props "ProductId:Product, Quantity:int, UnitPrice:decimal" --path orders
+stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Total:decimal, Status:OrderStatus" --path orders
+```
+
+- Se guarda el id (`guid`) y en `stratum.json` queda como `"replicaOf": "Customer"`. **Sin clave ajena**: la réplica llega
+  por eventos y borrar en el otro servicio no se puede impedir ni propagar desde aquí.
+- **Al crear y al modificar**, la API comprueba que el id está en la réplica: si no, 400 (vertical slice) o 422 (clean-ddd)
+  con un mensaje que lo dice («No existe ningún Product con Id … en la réplica de Catalog»). Dentro de una lista
+  (`Lines[].ProductId`), una sola consulta para todos los ids. Es consistencia eventual: lo creado hace un instante en el
+  otro servicio puede tardar un momento en llegar.
+- **En el backoffice** se elige con un buscador de la lista del servicio dueño (los productos de Catalog, a través del
+  gateway), y en las tablas se ve su nombre. No sirve de filtro de la lista (el servicio no tiene esa relación).
+- Los tests generados ponen una fila en cada réplica (`TestReplicas.Product`) y la usan en sus peticiones.
+- No valen listas de ids de una réplica (`ManualIds:Manual[]`: usa una lista de elementos con su id), ni 1–1 ni
+  comportamiento al borrar, ni dentro de un value object. Quitar una réplica a la que algo apunta da un error que dice qué.
+- En el Studio: el tipo de la propiedad, grupo **Réplica de otro servicio**.
+
 #### Mapa de eventos (Studio)
 
 Un resumen compacto del sistema, de solo lectura: una ficha pequeña por servicio (broker, cuántos eventos publica y escucha,
@@ -1983,4 +2008,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 74. ✅ El backoffice en la prueba de punta a punta (0.77): un navegador de verdad contra el sistema arrancado (Keycloak, BFF, crear, reglas, editar, historial, 412, ciclo de vida y borrar), con capturas si falla.
 75. ✅ Despliegue en un servidor propio (0.78): `stratum deploy add docker --public-url` lleva el sistema entero a un VPS con Docker: Caddy con HTTPS (Let's Encrypt) como única puerta, Keycloak en `/auth` con el realm y contraseñas del servidor, el backoffice compilado en la imagen del gateway y el resto de puertos cerrados; Studio y MCP.
 76. ✅ Monitorización en el servidor (0.79): `stratum deploy monitoring on` añade Grafana en `/grafana` con Prometheus, Loki y Tempo: métricas, logs y trazas de todos los servicios guardados 15 días, un panel del sistema y la telemetría también en el dashboard de Aspire.
+77. ✅ Referencias a réplicas (0.80): `CustomerId:Customer` o `OrderLine.ProductId:Product` cuando Customer y Product son réplicas de otros servicios: la API comprueba que el id está en la réplica (400 / 422), sin clave ajena, y el backoffice los elige de la lista del servicio dueño.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

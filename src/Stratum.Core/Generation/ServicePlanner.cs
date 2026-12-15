@@ -888,6 +888,7 @@ public static class ServicePlanner
     {
         ArgumentNullException.ThrowIfNull(current);
         ArgumentNullException.ThrowIfNull(updated);
+        updated = Replicas.LinkReferences(updated);   // references to replicas, as stratum.json keeps them (replicaOf)
         ModelRules.Validate(updated);
         CheckNewNames(current, updated);
 

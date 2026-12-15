@@ -132,7 +132,7 @@ public static partial class EntityCodeGen
 
         var required = RequiredReferenceClosure(definition, entity);
 
-        return new Dictionary<string, string>(StringComparer.Ordinal)
+        var tokens = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             // Configuration: appended after the property configurations (ends with a newline when not empty).
             // 1–N: WithMany; 1–1: WithOne (a unique index on the foreign key). What deleting the target does, in the database.
@@ -253,6 +253,8 @@ public static partial class EntityCodeGen
                     $"public sealed record {e.EventClass}(Guid Id{string.Concat(payload.Select(p => $", {PropertyTypes.ToCSharp(p, e.EventClass)} {p.Name}"))}) : IntegrationEvent{ContractBody(payload)}";
             })),
         };
+        AddReplicaChecks(tokens, definition, entity);
+        return tokens;
     }
 
     /// <summary>
@@ -467,12 +469,14 @@ public static partial class EntityCodeGen
             ["DomainUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Domain.{e.Plural};")),
             ["InfrastructureUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Infrastructure.Persistence.{e.Plural};")),
             ["RepositoryRegistrations"] = string.Join("\n", entities.Select(e => $"        services.AddScoped<I{e.Name}Repository, {e.Name}Repository>();")
-                .Concat(entities.Where(e => e.References.Any() || e.Links.Any() || Unlinks(definition, e.Name).Count > 0
+                .Concat(entities.Where(e => e.References.Any() || e.Links.Any() || ReplicaChecks(definition, e).Count > 0 || Unlinks(definition, e.Name).Count > 0
                                             || ModelRules.Dependents(definition, e.Name, includeSelf: true, blockingOnly: true).Count > 0).Select(e =>
                     $"        services.AddScoped<global::{service}.Application.{e.Plural}.I{e.Name}Integrity, global::{service}.Infrastructure.Persistence.{e.Plural}.{e.Name}Integrity>();"))
                 .Concat(clean ? entities.Select(e => $"        services.AddScoped<global::{service}.Application.{e.Plural}.I{e.Name}Lister, global::{service}.Infrastructure.Persistence.{e.Plural}.{e.Name}Lister>();") : [])
                 .Concat(ReplicaCodeGen.Registrations(definition))),
             ["ReplicaLoaderRegistrations"] = ReplicaCodeGen.LoaderRegistrations(definition),
+            ["TestReplicaIds"] = ReplicaCodeGen.TestIds(definition),
+            ["TestReplicaRows"] = ReplicaCodeGen.TestRows(definition),
             ["TypeDeclarations"] = TypeDeclarations(definition),
             ["TypeContracts"] = TypeContracts(definition),
             ["HttpRequests"] = HttpRequests(definition),
@@ -724,6 +728,94 @@ public static partial class EntityCodeGen
     {
         ArgumentNullException.ThrowIfNull(link);
         return link.Name.EndsWith("Ids", StringComparison.Ordinal) ? link.Name[..^1] : link.Name + "Id";
+    }
+
+    /// <summary>
+    /// An id that has to be in a replica of the service (<see cref="PropertyDefinition.ReplicaOf"/>): the entity's own
+    /// (Order.CustomerId) or the ones inside its items (Order.Lines[].ProductId, ShippingAddress.ZoneId).
+    /// </summary>
+    /// <param name="Field">The field of the request the error goes to (CustomerId, Lines).</param>
+    /// <param name="Ids">Given the request or command ("request"), the ids to check (Many) or the id.</param>
+    internal sealed record ReplicaCheck(string Field, string Parameter, ReplicaDefinition Replica, bool Many, bool Nullable, Func<string, string> Ids);
+
+    internal static IReadOnlyList<ReplicaCheck> ReplicaChecks(ServiceDefinition definition, EntityDefinition entity)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(entity);
+        var replicas = (definition.Replicas ?? []).ToDictionary(r => r.Entity, StringComparer.Ordinal);
+        var checks = new List<ReplicaCheck>();
+        foreach (var p in entity.Properties)
+        {
+            if (p.ReplicaOf is { } own && replicas.TryGetValue(own, out var replica) && !p.IsList)
+            {
+                checks.Add(new ReplicaCheck(p.Name, Camel(p.Name), replica, false, p.Nullable, root => $"{root}.{p.Name}"));
+            }
+
+            if (p.Type == PropertyTypes.ObjectType && (definition.Types ?? []).FirstOrDefault(t => t.Name == p.Of) is { IsValueObject: false } item)
+            {
+                foreach (var f in item.Properties.Where(f => f.ReplicaOf is not null && !f.IsList && replicas.ContainsKey(f.ReplicaOf)))
+                {
+                    // A request's list can come missing (null in the JSON); a command's never does, and "?." on it would make the
+                    // compiler think it may be null in the rest of the handler (CS8604 when it's passed to the aggregate).
+                    var ids = p.IsList
+                        ? (Func<string, string>)(root => root == "command"
+                            ? $"{root}.{p.Name}.Select(item => (Guid?)item.{f.Name}).OfType<Guid>().Distinct().ToList()"
+                            : $"({root}.{p.Name}?.Select(item => (Guid?)item.{f.Name}) ?? []).OfType<Guid>().Distinct().ToList()")
+                        : root => $"new[] {{ (Guid?)({root}.{p.Name}{(root == "command" && !p.Nullable ? "." : "?.")}{f.Name}) }}.OfType<Guid>().ToList()";
+                    checks.Add(new ReplicaCheck(p.Name, Camel(p.Name) + f.Name, replicas[f.ReplicaOf!], true, true, ids));
+                }
+            }
+        }
+
+        return checks;
+    }
+
+    /// <summary>The checks of <see cref="ReplicaChecks"/> in the tokens of the existing reference checks (400 / 422).</summary>
+    private static void AddReplicaChecks(Dictionary<string, string> tokens, ServiceDefinition definition, EntityDefinition entity)
+    {
+        var checks = ReplicaChecks(definition, entity);
+        if (checks.Count == 0)
+        {
+            return;
+        }
+
+        static string Message(ReplicaCheck c, string ids) =>
+            $"$\"No existe ningún {c.Replica.Entity} con Id {{{ids}}} (en la réplica de {c.Replica.Service}: si se acaba de crear, puede tardar un momento en llegar).\"";
+
+        string Code(ReplicaCheck c, string value, Func<string, string> onMissing)
+        {
+            var set = $"db.{c.Replica.Plural}";
+            if (!c.Many)
+            {
+                var variable = c.Parameter + "Value";
+                return c.Nullable
+                    ? $"        if ({value} is {{ }} {variable} && !await {set}.AnyAsync(e => e.Id == {variable}, cancellationToken))\n        {{\n{onMissing(Message(c, variable))}\n        }}"
+                    : $"        if (!await {set}.AnyAsync(e => e.Id == {value}, cancellationToken))\n        {{\n{onMissing(Message(c, value))}\n        }}";
+            }
+
+            var ids = c.Parameter + "Ids";
+            var missing = "missing" + char.ToUpperInvariant(c.Parameter[0]) + c.Parameter[1..];
+            return $"        var {ids} = {value};\n" +
+                   $"        if ({ids}.Count > 0)\n        {{\n" +
+                   $"            var found = await {set}.Where(e => {ids}.Contains(e.Id)).Select(e => e.Id).ToListAsync(cancellationToken);\n" +
+                   $"            if ({ids}.Except(found).ToList() is {{ Count: > 0 }} {missing})\n            {{\n" +
+                   onMissing(Message(c, $"string.Join(\", \", {missing})")).Replace("\n", "\n    ", StringComparison.Ordinal).Insert(0, "    ") +
+                   "\n            }\n        }";
+        }
+
+        string Join(string current, IEnumerable<string> more, string separator) =>
+            string.Join(separator, new[] { current }.Where(x => x.Length > 0).Concat(more));
+
+        // Vertical slice: in MissingReferencesAsync of the endpoints (400, as the other references).
+        tokens["ReferenceChecks"] = Join(tokens["ReferenceChecks"],
+            checks.Select(c => Code(c, c.Ids("request"), message => $"            errors[\"{c.Field}\"] = [{message}];")), "\n\n");
+
+        // Clean + DDD: I<Entity>Integrity.MissingReferenceAsync, with the ids the command carries (422).
+        tokens["ReferenceParameters"] = Join(tokens["ReferenceParameters"],
+            checks.Select(c => c.Many ? $"IReadOnlyCollection<Guid> {c.Parameter}" : $"{(c.Nullable ? "Guid?" : "Guid")} {c.Parameter}"), ", ");
+        tokens["ReferenceArguments"] = Join(tokens["ReferenceArguments"], checks.Select(c => c.Ids("command")), ", ");
+        tokens["ReferenceQueries"] = Join(tokens["ReferenceQueries"],
+            checks.Select(c => Code(c, c.Many ? $"{c.Parameter}.Distinct().ToList()" : c.Parameter, message => $"            return {message};")), "\n\n");
     }
 
     internal static string Camel(string name)
