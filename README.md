@@ -297,13 +297,38 @@ git commit                  # (o git rebase --continue)
 - En el **Studio**, un aviso arriba (“Git: merge con N archivos en conflicto”) con **Resolver con Stratum** y, si los
   modelos chocan, **Quedarme con lo de HEAD** / **Quedarme con lo que entra**. Asistentes de IA: `resolve_merge`.
 
+### Hooks de git: lo generado sigue a su modelo tras cada fusión (0.83)
+
+Git fusiona `stratum.json` y los `.g.cs` línea a línea. Si no hay conflicto, `stratum merge` no entra en juego, y el
+resultado puede no casar: el modelo con los campos de una rama y el código generado de la otra. Lo encontraba el CI
+(`stratum verify`). Con los hooks lo ves antes:
+
+```bash
+stratum github hooks        # escribe .githooks/ (haz commit) y apunta git a ellos en esta copia
+```
+
+- **Tras un `git merge`, un `git pull` o un `git rebase`**: comprueba lo generado (`stratum verify`) y, si no casa con
+  el modelo fusionado, lo regenera (`stratum verify --fix`) y te dice que revises y hagas commit. Si hay `.g.cs`
+  editados a mano, no los toca: te lo dice.
+- **Antes de un `git push`**: si lo generado no casa, para el push (el CI fallaría). Para subir igualmente:
+  `git push --no-verify`.
+- Sin `stratum` instalado, o con un servicio de otra versión de Stratum (`stratum verify` sale con código 2), no hacen
+  nada: lo comprueba el CI con la versión de cada servicio.
+- `stratum github publish` los añade y `stratum github clone` los activa (lo de git, `core.hooksPath`, es de cada
+  copia y no viaja). En una copia hecha con `git clone`: `stratum github hooks`. Para dejar de usarlos:
+  `stratum github hooks off`.
+- Si el repositorio ya usa sus propios hooks (otro `core.hooksPath`, o un archivo tuyo con ese nombre), no los cambia:
+  copia lo de `.githooks/` a los tuyos.
+- Los conflictos en lo generado de un pull request, en local con `stratum merge` (fusiona los modelos por significado y
+  regenera), no con el botón de GitHub: allí se resuelven como texto.
+
 ## Comprobar el código generado (`stratum verify`) (0.72)
 
 El código generado (`*.g.cs`, y en el sistema `StratumServices.g.cs`, el gateway y el backoffice) tiene que ser
 exactamente el que generan los modelos. Si no, el próximo cambio pisa algo o el repositorio no dice la verdad.
 
 ```bash
-stratum verify              # el servicio, o el sistema entero desde su carpeta (código 1 si algo no corresponde)
+stratum verify              # el servicio, o el sistema entero desde su carpeta (código 1 si algo no corresponde; 2 si solo es otra versión de Stratum)
 stratum verify --fix        # regenera lo que no corresponde
 ```
 
@@ -2109,4 +2134,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 78. ✅ Tests generados que conviven con tus reglas (0.81): `AdjustSample` (cada petición de los tests de una entidad pasa por él) y `ApiFactory.SeedTestData`, los dos tuyos y opcionales; las filas de `TestReplicas` con valores de ejemplo. Y dos arreglos del caso práctico: el evento de una operación sigue su nombre (vacío en el Studio, sin `Expireded`) y `unsubscribe` quita el evento de una operación aunque haya réplica de esa entidad.
 79. ✅ Sesión del gateway en el servidor (0.81.1): la cookie solo lleva la clave, con el nombre del sistema, y los inicios de sesión a medias no se acumulan. Arregla el 431 del proveedor de identidad con varios sistemas en `localhost`.
 80. ✅ Compatibilidad entre versiones (0.82): `stratum events check --against` (los mensajes que aún están en el broker y los servicios de la versión desplegada) y `stratum migration check --against` (la versión desplegada sobre la base de datos migrada: volver atrás), en el CI de cada pull request. Siguiente: el test de vuelta atrás en CI (la versión anterior arrancada sobre la base de datos migrada) y la ventana de compatibilidad (46).
+81. ✅ Hooks de git (0.83): tras un merge, pull o rebase, lo generado que no casa con el modelo se regenera; un push que el CI rechazaría se para (`stratum github hooks`; los añade `publish` y los activa `clone`).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

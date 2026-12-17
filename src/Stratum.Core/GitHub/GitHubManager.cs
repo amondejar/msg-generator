@@ -232,7 +232,16 @@ public static partial class GitHubManager
         var ok = true;
         foreach (var target in plan.Targets)
         {
-            ok &= PublishOne(target, plan.Private, progress);
+            var published = PublishOne(target, plan.Private, progress);
+            ok &= published;
+            if (published)
+            {
+                // The hooks that keep the generated code with its models after merges (0.83): staged for the next commit.
+                foreach (var line in GitHooks.Install(target.Directory))
+                {
+                    progress($"  {line}");
+                }
+            }
         }
 
         return ok;
@@ -549,11 +558,20 @@ public static partial class GitHubManager
             throw new StratumException($"No se pudo clonar {repository}: {cloned.Problem}");
         }
 
+        if (GitHooks.Activate(target) is { } activated)
+        {
+            progress($"  {activated}");
+        }
+
         foreach (var (relative, service) in WorkspaceFile.Load(target).GitHub?.Services ?? [])
         {
             var folder = Path.GetFullPath(Path.Combine(target, relative));
             Directory.CreateDirectory(Path.GetDirectoryName(folder) ?? target);
-            Step(progress, relative, $"{service} en {folder}", GitHubTools.Gh(target, "repo", "clone", service, folder));
+            if (Step(progress, relative, $"{service} en {folder}", GitHubTools.Gh(target, "repo", "clone", service, folder)) is not false
+                && GitHooks.Activate(folder) is { } inService)
+            {
+                progress($"  {inService}");
+            }
         }
 
         return target;

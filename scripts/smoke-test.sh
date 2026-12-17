@@ -716,6 +716,35 @@ REL_NONE="$("${MSG[@]}" migration check --against v1 --path "$REL/catalog")" && 
    && "$REL_NCODE" == 0 && "$REL_NONE" == *"Ninguna migración nueva desde v1"* ]] \
   && pass "against the deployed release: old events in the broker, the old consumers, and a rollback onto the migrated database" \
   || { echo "$REL_EVENTS"; echo "$REL_MIG"; echo "$REL_NONE"; fail "release compatibility (--against)"; }
+# Git hooks (0.83): after a merge that leaves the generated code not matching its models (git merges line by line,
+# without a conflict), post-merge regenerates it; pre-push stops a push the CI would reject. The hooks call "stratum":
+# here a shim to this build.
+HK="$WORK/hooks"; mkdir -p "$HK" "$WORK/bin"
+printf '#!/bin/sh\nexec %s "$@"\n' "${MSG[*]}" > "$WORK/bin/stratum"; chmod +x "$WORK/bin/stratum"
+"${MSG[@]}" new Orders -o "$HK/orders" >/dev/null && "${MSG[@]}" add entity Order --props "Number:string" --db postgres --path "$HK/orders" >/dev/null \
+  && git -C "$HK" init -q -b main && git -C "$HK" add -A && git -C "$HK" -c user.name=smoke -c user.email=smoke@example.com commit -q -m base \
+  || fail "hooks: set up"
+HK_INSTALL="$("${MSG[@]}" github hooks --path "$HK")"
+git -C "$HK" -c user.name=smoke -c user.email=smoke@example.com commit -q -m hooks
+git -C "$HK" checkout -q -b by-hand
+python3 - "$HK/orders/stratum.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d['entities'][0]['properties'].append({"name": "Notes", "type": "string", "nullable": True})
+json.dump(d, open(sys.argv[1], 'w'), indent=2)
+PY
+git -C "$HK" -c user.name=smoke -c user.email=smoke@example.com commit -q -am "model changed without regenerating"
+git -C "$HK" checkout -q main
+HK_PUSH="$(git init -q --bare "$WORK/hooks-remote.git" && git -C "$HK" remote add origin "$WORK/hooks-remote.git" \
+  && git -C "$HK" checkout -q by-hand && PATH="$WORK/bin:$PATH" git -C "$HK" push origin by-hand 2>&1)" && HK_PCODE=0 || HK_PCODE=$?
+git -C "$HK" checkout -q main
+HK_MERGE="$(PATH="$WORK/bin:$PATH" git -C "$HK" -c user.name=smoke -c user.email=smoke@example.com merge by-hand 2>&1)"
+HK_AFTER="$("${MSG[@]}" verify --path "$HK")" && HK_VCODE=0 || HK_VCODE=$?
+[[ "$HK_INSTALL" == *"git usa .githooks (core.hooksPath)"* && "$(git -C "$HK" config core.hooksPath)" == ".githooks" \
+   && "$(git -C "$HK" ls-files -s .githooks/post-merge)" == 100755* \
+   && "$HK_PCODE" != 0 && "$HK_PUSH" == *"paro el push"* \
+   && "$HK_MERGE" == *"archivo(s) regenerados"* && "$HK_VCODE" == 0 ]] \
+  && pass "git hooks: a merge regenerates what doesn't match its models; a push the CI would reject stops" \
+  || { echo "$HK_INSTALL"; echo "$HK_PUSH"; echo "$HK_MERGE"; echo "$HK_AFTER"; fail "git hooks"; }
 "${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" --no-consumers >/dev/null
 "${MSG[@]}" events map --path "$WORK" | grep -q "ha cambiado los datos de ProductCreated" \
   && "${MSG[@]}" subscribe --sync --path "$WORK/clean" | grep -q "IntegrationEvents/Shop/ProductCreated.g.cs" \
@@ -1594,8 +1623,8 @@ VF_FIX=$("${MSG[@]}" verify --fix --path "$VF") && VF_FIXED=0 || VF_FIXED=$?
   || { echo "$VF_OUT"; echo "$VF_FIX"; fail "stratum verify finds and fixes"; }
 sed -i 's/"stratumVersion": "[^"]*"/"stratumVersion": "0.1.0"/' "$VF/catalog/stratum.json"
 VF_OUT=$("${MSG[@]}" verify --path "$VF/catalog") && VF_CODE=0 || VF_CODE=$?
-[[ $VF_CODE == 1 ]] && grep -q "generado con Stratum 0.1.0" <<<"$VF_OUT" && grep -q "con la versión de Stratum que lo generó" <<<"$VF_OUT" \
-  && pass "verify: a service of another Stratum version asks to verify it with that version (as the CI does)" \
+[[ $VF_CODE == 2 ]] && grep -q "generado con Stratum 0.1.0" <<<"$VF_OUT" && grep -q "con la versión de Stratum que lo generó" <<<"$VF_OUT" \
+  && pass "verify: a service of another Stratum version asks to verify it with that version (code 2: the git hooks let it pass, the CI fails)" \
   || { echo "$VF_OUT"; fail "stratum verify with another version"; }
 
 echo "▶ Teams: owners (CODEOWNERS) and the plan of the change (stratum diff)"

@@ -101,7 +101,8 @@ internal static partial class Cli
                                                  Actualiza los paquetes Stratum.* de un servicio existente
           stratum verify [--fix] [--path <servicio o sistema>]
                                                  ¿El código generado es el que generan los modelos? Un .g.cs editado
-                                                 a mano, un stratum.json sin regenerar o lo que sobra (código 1; CI)
+                                                 a mano, un stratum.json sin regenerar o lo que sobra (código 1; CI;
+                                                 código 2 si solo es otra versión de Stratum)
           stratum diff [--base <rama>] [--markdown] [--path <servicio o sistema>]
                                                  Plan del cambio de una rama: qué cambia en los modelos respecto a la
                                                  base (main), qué rompe (API, eventos) y si falta migración (PR en CI)
@@ -125,7 +126,7 @@ internal static partial class Cli
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
                                                  Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
-                         | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta]  [--path <sistema>]
+                         | save "<mensaje>" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta] | hooks [on|off]  [--path <sistema>]
                                                  Monolito modular: los servicios como módulos de un solo proceso (dentro del gateway)
           stratum database [list] | drop <base> [--yes] | schema <Servicio>  [--path <sistema>]
                                                  Bases de datos de los contenedores del sistema; borra las que ya no usa ningún servicio
@@ -916,7 +917,7 @@ internal static partial class Cli
         {
             output.WriteLine();
             output.WriteLine("Verifica cada servicio con la versión de Stratum que lo generó (la de su stratum.json), como hace el CI.");
-            return 1;
+            return 2;   // only another version: the git hooks let it pass (0.83), the CI fails as with 1
         }
 
         if (!fix)
@@ -1330,7 +1331,7 @@ internal static partial class Cli
     {
         const string usage = "Uso: stratum github check | detect | connect | repos [--owner <usuario|org>] | link <usuario/repo> [--no-workflows]" +
                              " | status [--no-fetch] | publish [--owner <usuario|org>] [--layout system|service] [--name <repo>] [--public] [--no-workflows] [--yes]" +
-                             " | save \"<mensaje>\" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta] | workflows on|off | disconnect  [--path <carpeta del sistema>]";
+                             " | save \"<mensaje>\" [--direct] [--services a,b] | update | clone <usuario/repo> [carpeta] | workflows on|off | hooks [on|off] | disconnect  [--path <carpeta del sistema>]";
         var path = ".";
         string? owner = null, layout = null, name = null, services = null;
         bool yes = false, isPublic = false, direct = false, fetch = true, workflows = true;
@@ -1430,6 +1431,29 @@ internal static partial class Cli
                 return 0;
             }
 
+            case "hooks":
+            {
+                if (positional.Count > 1 && positional[1] == "off")
+                {
+                    output.WriteLine(GitHooks.Uninstall(root)
+                        ? $"✔ git ya no usa los hooks de Stratum en esta copia (los archivos de {GitHooks.Folder} se quedan)."
+                        : "· git no usaba los hooks de Stratum en esta copia.");
+                    return 0;
+                }
+
+                if (positional.Count > 1 && positional[1] != "on")
+                {
+                    throw new StratumException("Uso: stratum github hooks [on|off]");
+                }
+
+                foreach (var line in GitHooks.Install(root))
+                {
+                    output.WriteLine(line);
+                }
+
+                output.WriteLine($"  Los hooks van en {GitHooks.Folder}/ (en git: haz commit). Quien clone el repositorio los activa con stratum github hooks (o stratum github clone, que lo hace solo).");
+                return 0;
+            }
             case "disconnect":
                 GitHubManager.Disconnect(root);
                 output.WriteLine("✔ Stratum ya no trabaja con GitHub en este sistema (git y GitHub siguen como estaban).");

@@ -663,6 +663,46 @@ public partial class RenameNumber : Migration
         -and $relNCode -eq 0 -and "$relNone" -like '*Ninguna migraci*n nueva desde v1*') {
         Pass 'against the deployed release: old events in the broker, the old consumers, and a rollback onto the migrated database'
     } else { "$relEvents"; "$relMig"; "$relNone"; Fail 'release compatibility (--against)' }
+    # Git hooks (0.83): after a merge that leaves the generated code not matching its models (git merges line by line,
+    # without a conflict), post-merge regenerates it; pre-push stops a push the CI would reject. The hooks (sh, from Git
+    # for Windows) call "stratum": here a shim to this build, first in the PATH.
+    $hk = Join-Path $Work 'hooks'
+    $shimDir = Join-Path $Work 'bin'
+    New-Item -ItemType Directory -Path $hk, $shimDir -Force | Out-Null
+    $dll = (Resolve-Path $StratumDll).Path.Replace('\', '/')
+    [System.IO.File]::WriteAllText((Join-Path $shimDir 'stratum'), "#!/bin/sh`nexec dotnet `"$dll`" `"`$@`"`n")
+    Invoke-Dotnet $StratumDll new Orders -o (Join-Path $hk 'orders')
+    Invoke-Dotnet $StratumDll add entity Order --props 'Number:string' --db postgres --path (Join-Path $hk 'orders')
+    & git -C $hk init -q -b main
+    & git -C $hk add -A
+    & git -C $hk -c user.name=smoke -c user.email=smoke@example.com commit -q -m base
+    $hkInstall = Get-DotnetOutput $StratumDll github hooks --path $hk
+    & git -C $hk -c user.name=smoke -c user.email=smoke@example.com commit -q -m hooks
+    & git -C $hk checkout -q -b by-hand
+    $hkModel = Join-Path $hk 'orders\stratum.json'
+    $hkText = [System.IO.File]::ReadAllText($hkModel)
+    $hkText = ([regex]'"properties": \[').Replace($hkText, '"properties": [ { "name": "Notes", "type": "string", "nullable": true },', 1)
+    [System.IO.File]::WriteAllText($hkModel, $hkText)
+    & git -C $hk -c user.name=smoke -c user.email=smoke@example.com commit -q -am 'model changed without regenerating'
+    & git -C $hk init -q --bare (Join-Path $Work 'hooks-remote.git')
+    & git -C $hk remote add origin (Join-Path $Work 'hooks-remote.git')
+    $savedPath = $env:PATH
+    $env:PATH = "$shimDir;$env:PATH"
+    $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'   # git and the hooks write to stderr
+    try {
+        $hkPush = (& git -C $hk push origin by-hand 2>&1 | ForEach-Object { "$_" }) -join "`n"
+        $hkPCode = $LASTEXITCODE
+        & git -C $hk checkout -q main 2>&1 | Out-Null
+        $hkMerge = (& git -C $hk -c user.name=smoke -c user.email=smoke@example.com merge by-hand 2>&1 | ForEach-Object { "$_" }) -join "`n"
+    } finally { $env:PATH = $savedPath; $ErrorActionPreference = $eap }
+    $hkAfter = Get-DotnetOutput $StratumDll verify --path $hk
+    $hkVCode = $LASTEXITCODE
+    if ("$hkInstall" -like '*git usa .githooks (core.hooksPath)*' -and (& git -C $hk config core.hooksPath) -eq '.githooks' `
+        -and (& git -C $hk ls-files -s .githooks/post-merge) -like '100755*' `
+        -and $hkPCode -ne 0 -and $hkPush -like '*paro el push*' `
+        -and $hkMerge -like '*archivo(s) regenerados*' -and $hkVCode -eq 0) {
+        Pass "git hooks: a merge regenerates what doesn't match its models; a push the CI would reject stops"
+    } else { "$hkInstall"; $hkPush; $hkMerge; "$hkAfter"; Fail 'git hooks' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     $sync = Get-DotnetOutput $StratumDll subscribe --sync --path $clean
@@ -1628,8 +1668,8 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $model = Get-Content $catalogJson -Raw
     [IO.File]::WriteAllText($catalogJson, ($model -replace '"stratumVersion": "[^"]*"', '"stratumVersion": "0.1.0"'))
     $vfOut = Get-DotnetOutput $StratumDll verify --path (Join-Path $vf 'catalog')
-    if ($LASTEXITCODE -eq 1 -and $vfOut -like '*generado con Stratum 0.1.0*') {
-        Pass 'verify: a service of another Stratum version asks to verify it with that version (as the CI does)'
+    if ($LASTEXITCODE -eq 2 -and $vfOut -like '*generado con Stratum 0.1.0*') {
+        Pass 'verify: a service of another Stratum version asks to verify it with that version (code 2: the git hooks let it pass, the CI fails)'
     } else { $vfOut | Out-String -Width 400 | Write-Host; Fail 'stratum verify with another version' }
 
     Step 'Teams: owners (CODEOWNERS) and the plan of the change (stratum diff)'
