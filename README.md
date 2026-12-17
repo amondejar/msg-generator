@@ -1045,6 +1045,48 @@ guardan como campos del agregado cuando son columnas (JSON); los elementos que v
 La primera entidad auditada añade la tabla: crea una migración. En el Studio: **Entidades → Historial de cambios**; en
 MCP: `set_audit`.
 
+### Los tests generados y tus reglas (0.81)
+
+Los tests de cada entidad (`<Entidad>EndpointsTests.g.cs`) crean, leen, cambian, listan y borran con datos de ejemplo
+que cumplen las validaciones de `stratum rule`. Tus reglas de negocio no las conocen: si una reserva no puede solaparse
+con otra o el precio sale de la pista, el mismo ejemplo repetido falla. No edites el `.g.cs` (se regenera); ajusta el
+ejemplo en un archivo tuyo:
+
+```csharp
+// tests/Bookings.Api.Tests/Features/BookingEndpointsTests.Rules.cs
+using Bookings.Api.Features.Bookings;
+
+namespace Bookings.Api.Tests.Features;
+
+public sealed partial class BookingEndpointsTests
+{
+    // Cada petición de los tests pasa por aquí: sequence es distinto en cada llamada (1, 2, 3...) y changed es true
+    // en el PUT que cambia los datos. Los tests comprueban después que la API devuelve lo que se envió.
+    static partial void AdjustSample(ref BookingRequest request, int sequence, bool changed) =>
+        request = request with { StartAt = request.StartAt.AddDays(sequence), Price = 30m };
+}
+```
+
+Y los datos que tus reglas necesitan antes de empezar, en `ApiFactory.cs` (o en otro archivo de la clase parcial):
+
+```csharp
+// tests/Bookings.Api.Tests/ApiFactory.Seed.cs
+using Bookings.Infrastructure.Persistence;   // el de tu DbContext: <Servicio>.Api.Data en vertical slice
+
+namespace Bookings.Api.Tests;
+
+public sealed partial class ApiFactory
+{
+    partial void SeedTestData(BookingsDbContext db) => db.CourtReplicas.Find(TestReplicas.Court)!.PricePerHour = 20m;
+}
+```
+
+- Los dos son opcionales: sin ellos, los tests son los de siempre.
+- `SeedTestData` se llama con la base de datos creada y las filas de `TestReplicas` puestas; se guarda justo después.
+- Para los números, mejor una regla (`stratum rule set Booking.DurationMinutes --min 60 --max 120`): el ejemplo la
+  cumple solo, también en los tests de dominio.
+- Tus tests de cada regla van en tu archivo, con `factory.CreateClient()` y las peticiones que quieras.
+
 ### Operaciones del agregado (clean-ddd)
 
 ```bash
@@ -1057,6 +1099,13 @@ Cada operación genera el evento de dominio (`OrderCancelled(OrderId, Reason)`),
 `POST /api/v1/orders/{id}/cancel`. La regla es tuya: Stratum crea una vez `Order.Cancel.cs` con el método vacío (lanza
 `DomainException` para responder 422) y no lo vuelve a tocar. Si la entidad publica eventos, la operación publica
 `OrderUpdated` con el estado nuevo. En el Studio: **Entidades → Operaciones del agregado**.
+
+- **El nombre, en presente** (`Expire`, `Complete`): es lo que se pide hacer. El evento va en pasado y sale solo
+  (`OrderExpired`). Si la operación ya se llama en pasado (`Expired`), el evento la toma tal cual (0.81; antes salía
+  `OrderExpireded`) y el Studio avisa.
+- **El evento solo se escribe si quieres otro nombre.** Vacío, es el de por defecto y sigue a la operación si la
+  renombras (0.81: antes, al abrir y renombrar en el Studio, se quedaba el nombre viejo). Si escribes uno distinto, el
+  Studio te recuerda cuál sería el normal.
 
 #### Publicar una operación para otros servicios
 
@@ -1480,7 +1529,7 @@ stratum replica remove Customers.Customer --path addresses
 - El publicador tiene que publicar los tres eventos (`stratum events on Customer`) y el servicio que guarda la copia
   necesita base de datos; la mensajería se activa sola si hace falta. Crea una migración después.
 - Las suscripciones que usa la réplica no crean handlers tuyos. Si además quieres reaccionar a uno de esos eventos,
-  `stratum subscribe` crea tu handler y los dos se ejecutan; `unsubscribe` quita el tuyo y la réplica sigue al día.
+  `stratum subscribe` crea tu handler y los dos se ejecutan; `unsubscribe` quita el tuyo y la réplica sigue al día. El evento de una operación (`Order.Shipped`) la réplica no lo lee: `unsubscribe` lo quita del todo (antes de la 0.81 se quedaba en el `stratum.json`).
 - Es consistencia eventual: lo creado hace un momento puede no estar todavía.
 - **Carga inicial**: lo que ya existía antes de la réplica se copia de la API del publicador. Al arrancar con la réplica
   vacía, `CustomerReplicaLoader` (un servicio en segundo plano generado) lee `GET /api/v1/customers` página a página y
@@ -1520,7 +1569,10 @@ stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Tot
   otro servicio puede tardar un momento en llegar.
 - **En el backoffice** se elige con un buscador de la lista del servicio dueño (los productos de Catalog, a través del
   gateway), y en las tablas se ve su nombre. No sirve de filtro de la lista (el servicio no tiene esa relación).
-- Los tests generados ponen una fila en cada réplica (`TestReplicas.Product`) y la usan en sus peticiones.
+- Los tests generados ponen una fila en cada réplica (`TestReplicas.Product`) y la usan en sus peticiones. Desde la
+  0.81 la fila lleva valores de ejemplo en sus campos (`Name = "sample"`, `Active = true`, `Price = 1.5m`; un id que
+  apunta a otra réplica del servicio, su fila de `TestReplicas`); cámbialos en `SeedTestData` (ver
+  [Los tests generados y tus reglas](#los-tests-generados-y-tus-reglas-081)).
 - No valen listas de ids de una réplica (`ManualIds:Manual[]`: usa una lista de elementos con su id), ni 1–1 ni
   comportamiento al borrar, ni dentro de un value object. Quitar una réplica a la que algo apunta da un error que dice qué.
 - En el Studio: el tipo de la propiedad, grupo **Réplica de otro servicio**.
@@ -2009,4 +2061,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 75. ✅ Despliegue en un servidor propio (0.78): `stratum deploy add docker --public-url` lleva el sistema entero a un VPS con Docker: Caddy con HTTPS (Let's Encrypt) como única puerta, Keycloak en `/auth` con el realm y contraseñas del servidor, el backoffice compilado en la imagen del gateway y el resto de puertos cerrados; Studio y MCP.
 76. ✅ Monitorización en el servidor (0.79): `stratum deploy monitoring on` añade Grafana en `/grafana` con Prometheus, Loki y Tempo: métricas, logs y trazas de todos los servicios guardados 15 días, un panel del sistema y la telemetría también en el dashboard de Aspire.
 77. ✅ Referencias a réplicas (0.80): `CustomerId:Customer` o `OrderLine.ProductId:Product` cuando Customer y Product son réplicas de otros servicios: la API comprueba que el id está en la réplica (400 / 422), sin clave ajena, y el backoffice los elige de la lista del servicio dueño.
+78. ✅ Tests generados que conviven con tus reglas (0.81): `AdjustSample` (cada petición de los tests de una entidad pasa por él) y `ApiFactory.SeedTestData`, los dos tuyos y opcionales; las filas de `TestReplicas` con valores de ejemplo. Y dos arreglos del caso práctico: el evento de una operación sigue su nombre (vacío en el Studio, sin `Expireded`) y `unsubscribe` quita el evento de una operación aunque haya réplica de esa entidad.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

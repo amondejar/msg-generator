@@ -8,10 +8,18 @@
             <input type="text" @bind="Editor.Name" placeholder="Confirm" autocomplete="off" />
         </label>
         <label class="field">
-            @L("Evento de dominio", "Domain event")
+            @L("Evento de dominio (opcional)", "Domain event (optional)")
             <input type="text" @bind="Editor.Event" placeholder="@DefaultEvent" autocomplete="off" />
         </label>
     </div>
+    @if (PastName)
+    {
+        <span class="hint">@L("Una operación se nombra con el verbo en presente, lo que se pide hacer (Expire, Complete); el pasado es para su evento.", "An operation is named with the verb in the present, what is asked to be done (Expire, Complete); the past tense is for its event.")</span>
+    }
+    @if (!string.IsNullOrWhiteSpace(Editor.Event) && !string.Equals(Editor.Event.Trim(), DefaultEvent, StringComparison.Ordinal))
+    {
+        <span class="hint">@L(@<text>Un evento cuenta lo que ya ha pasado: lo normal es <span class="mono">@DefaultEvent</span>. Deja el campo vacío para usarlo; así también cambia solo si renombras la operación.</text>, @<text>An event tells what already happened: the usual one is <span class="mono">@DefaultEvent</span>. Leave the field empty to use it; it then also follows a rename of the operation.</text>)</span>
+    }
     <div class="stack" style="gap: 6px">
         <span class="hint" style="font-weight: 600">@L("Parámetros", "Parameters") <span style="font-weight: 400">@L("(opcionales: lo que hay que pedir para hacerla, p. ej. el motivo de una cancelación)", "(optional: what it needs, e.g. the reason of a cancellation)")</span></span>
         <FieldRowsEditor Rows="Editor.Parameters" Enums="Enums" Types="Types" ValueObjects="Draft.ValueObjectNames" AddLabel="@L("+ Añadir parámetro", "+ Add parameter")" NamePlaceholder="Reason" />
@@ -49,6 +57,32 @@
     private string Pascal => Safe(() => ServiceName.Normalize(Editor.Name), string.IsNullOrWhiteSpace(Editor.Name) ? "Operation" : Editor.Name.Trim());
 
     private string Kebab => ServiceName.ToKebab(Pascal);
+
+    /// <summary>The name starts with a verb in the past tense (Expired, Completed).</summary>
+    private bool PastName
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(Editor.Name))
+            {
+                return false;
+            }
+
+            var name = Pascal;
+            if (name.Length == 0)
+            {
+                return false;
+            }
+
+            var split = 1;
+            while (split < name.Length && !char.IsUpper(name[split]))
+            {
+                split++;
+            }
+
+            return ModelRules.LooksPast(name[..split]);
+        }
+    }
 
     private string DefaultEvent => string.IsNullOrWhiteSpace(Editor.Name) ? Entity.Name + "Confirmed" : ModelRules.DefaultEvent(Entity.Name, Pascal);
 

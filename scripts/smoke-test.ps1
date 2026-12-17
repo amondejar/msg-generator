@@ -691,6 +691,69 @@ await app.RunAsync().ConfigureAwait(false);
     if ($rrOk) {
         Pass 'references to replicas: checked against the replica (entity and items), no foreign key, test rows in TestReplicas'
     } else { Write-Host $rrList; Write-Host $rrRemove; Fail 'references to replicas' }
+    # Adjustable test data (0.81): the generated tests pass every request through AdjustSample (yours, optional) and call
+    # ApiFactory.SeedTestData (yours, optional) before they start; the replica rows carry sample values. Compiled and run
+    # with the full services below (features and clean).
+    $fst = Join-Path $fs 'tests\Shop.Api.Tests'
+    Set-Content -Path (Join-Path $fst 'Features\BasketEndpointsTests.Rules.cs') -Encoding UTF8 -Value @'
+using Shop.Api.Features.Baskets;
+
+namespace Shop.Api.Tests.Features;
+
+public sealed partial class BasketEndpointsTests
+{
+    // A rule like "no two baskets with the same label": every request gets its own.
+    static partial void AdjustSample(ref BasketRequest request, int sequence, bool changed) =>
+        request = request with { Label = $"basket {sequence}" };
+}
+'@
+    Set-Content -Path (Join-Path $fst 'ApiFactory.Seed.cs') -Encoding UTF8 -Value @'
+using Shop.Api.Data;
+
+namespace Shop.Api.Tests;
+
+public sealed partial class ApiFactory
+{
+    // A replica row as the rules need it.
+    partial void SeedTestData(ShopDbContext db) => db.ManualReplicas.Find(TestReplicas.Manual)!.Title = "Manual de pruebas";
+}
+'@
+    Set-Content -Path (Join-Path $clean 'tests\Catalog.Api.Tests\Features\VoucherEndpointsTests.Rules.cs') -Encoding UTF8 -Value @'
+using Catalog.Api.Features.Vouchers;
+
+namespace Catalog.Api.Tests.Features;
+
+public sealed partial class VoucherEndpointsTests
+{
+    static partial void AdjustSample(ref VoucherRequest request, int sequence, bool changed) =>
+        request = request with { Name = changed ? $"changed {sequence}" : $"voucher {sequence}" };
+}
+'@
+    $basketTests = Get-Content (Join-Path $fst 'Features\BasketEndpointsTests.g.cs') -Raw
+    $shopFactory = Get-Content (Join-Path $fst 'ApiFactory.g.cs') -Raw
+    $adjustOk = $basketTests.Contains('static partial void AdjustSample(ref BasketRequest request, int sequence, bool changed);') `
+        -and $basketTests.Contains('AdjustSample(ref request, Interlocked.Increment(ref samples), changed: true);') `
+        -and $basketTests.Contains('private static Task<BasketRequest> DefaultSampleRequestAsync(HttpClient client)') `
+        -and $shopFactory.Contains('partial void SeedTestData(ShopDbContext db);') `
+        -and $shopFactory.Contains('ManualReplica { Id = TestReplicas.Manual, Title = "') `
+        -and (Get-Content (Join-Path $clean 'tests\Catalog.Api.Tests\Features\VoucherEndpointsTests.g.cs') -Raw).Contains('static partial void AdjustSample(ref VoucherRequest request')
+    if ($adjustOk) { Pass 'adjustable test data: AdjustSample on every request, SeedTestData, replica rows with sample values' } else { Fail 'adjustable test data' }
+    # An operation's event: a past-tense name keeps it (Expired -> ProductExpired, not ProductExpireded), and unsubscribing it
+    # removes the subscription even when the consumer has a replica of that entity (a replica only reads Created/Updated/Deleted).
+    $uns = Join-Path $Work 'unsubscribe'
+    New-Item -ItemType Directory -Path $uns -Force | Out-Null
+    Copy-Item $clean (Join-Path $uns 'clean') -Recurse
+    Copy-Item $fs (Join-Path $uns 'features') -Recurse
+    Invoke-Dotnet $StratumDll entity operation add Product Expired --publish --path (Join-Path $uns 'clean')
+    Invoke-Dotnet $StratumDll subscribe (Join-Path $uns 'clean') Product.Expired --path (Join-Path $uns 'features')
+    $unsIn = Get-Content (Join-Path $uns 'features\stratum.json') -Raw
+    Invoke-Dotnet $StratumDll unsubscribe Catalog Product.Expired --path (Join-Path $uns 'features')
+    $unsOut = Get-Content (Join-Path $uns 'features\stratum.json') -Raw
+    $unsClean = Get-Content (Join-Path $uns 'clean\stratum.json') -Raw
+    if ($unsClean.Contains('"event": "ProductExpired"') -and -not $unsClean.Contains('Expireded') `
+        -and $unsIn.Contains('"event": "Expired"') -and -not $unsOut.Contains('"event": "Expired"') -and $unsOut.Contains('"event": "Created"')) {
+        Pass 'operation events: a past-tense name keeps it; unsubscribe removes it even with a replica of the entity'
+    } else { Fail 'operation event names / unsubscribe' }
 
     Step 'Guided migrations (stratum migration review)'
     $mig = Join-Path $Work 'migration'

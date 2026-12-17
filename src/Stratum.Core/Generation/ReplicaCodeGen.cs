@@ -87,8 +87,17 @@ public static class ReplicaCodeGen
     public static string TestRows(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        return string.Join("\n", (definition.Persistence is null ? [] : definition.Replicas ?? []).Select(r =>
-            $"        db.{r.Plural}.Add(new global::{ClassNamespace(definition, r)}.{r.Name} {{ Id = TestReplicas.{r.Entity}, LastEventAt = DateTimeOffset.UnixEpoch }});"));
+        var replicas = definition.Persistence is null ? [] : definition.Replicas ?? [];
+
+        // Sample values in its fields (0.81), as the publisher's API would have them: a text, true, 1.5... An id that
+        // points to another replica of this service is its TestReplicas row. Change them in ApiFactory.SeedTestData.
+        string Value(PropertyDefinition p) =>
+            p.ReplicaOf is { } target && !p.IsList && replicas.Any(x => x.Entity == target) ? $"TestReplicas.{target}" : PropertyTypes.Sample(p);
+
+        return string.Join("\n", replicas.Select(r =>
+            $"        db.{r.Plural}.Add(new global::{ClassNamespace(definition, r)}.{r.Name} {{ Id = TestReplicas.{r.Entity}, " +
+            string.Concat(r.Properties.Select(p => $"{p.Name} = {Value(p)}, ")) +
+            "LastEventAt = DateTimeOffset.UnixEpoch });"));
     }
 
     /// <summary>clean-ddd: the reader of every replica for the use cases (ICustomerReplicas → CustomerReplicaStore).</summary>

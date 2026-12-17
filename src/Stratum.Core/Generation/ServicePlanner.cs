@@ -735,8 +735,10 @@ public static class ServicePlanner
             throw new StratumException($"{current.Service.Name} no escucha {service} {entity}{eventName}.");
         }
 
-        // A replica still needs the event: only your handler goes.
-        if ((current.Replicas ?? []).Any(r => r.Service.Equals(service, StringComparison.OrdinalIgnoreCase) && r.Entity.Equals(entity, StringComparison.OrdinalIgnoreCase)))
+        // A replica still needs the event (Created, Updated or Deleted): only your handler goes. Any other event (an
+        // operation's: Confirmed, Expired...) the replica doesn't read, so the subscription goes (before 0.81 it stayed).
+        if (Subscription.Events.Contains(eventName, StringComparer.OrdinalIgnoreCase)
+            && (current.Replicas ?? []).Any(r => r.Service.Equals(service, StringComparison.OrdinalIgnoreCase) && r.Entity.Equals(entity, StringComparison.OrdinalIgnoreCase)))
         {
             return current with { Subscriptions = [.. existing.Select(s => Same(s) ? s with { Handler = false } : s)] };
         }

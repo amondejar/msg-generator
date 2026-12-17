@@ -754,6 +754,64 @@ sys.exit(0 if ok else 1)" "$FS/stratum.json" \
   && "${MSG[@]}" replica list --path "$FS" | grep -q "Catalog.Manual" \
   && pass "references to replicas: checked against the replica (entity and items), no foreign key, test rows in TestReplicas" \
   || { echo "$RR_LIST"; echo "$RR_REMOVE"; fail "references to replicas"; }
+# Adjustable test data (0.81): the generated tests pass every request through AdjustSample (yours, optional) and call
+# ApiFactory.SeedTestData (yours, optional) before they start; the replica rows carry sample values. Compiled and run
+# with the full services below (features and clean).
+cat > "$FS/tests/Shop.Api.Tests/Features/BasketEndpointsTests.Rules.cs" <<'CS'
+using Shop.Api.Features.Baskets;
+
+namespace Shop.Api.Tests.Features;
+
+public sealed partial class BasketEndpointsTests
+{
+    // A rule like "no two baskets with the same label": every request gets its own.
+    static partial void AdjustSample(ref BasketRequest request, int sequence, bool changed) =>
+        request = request with { Label = $"basket {sequence}" };
+}
+CS
+cat > "$FS/tests/Shop.Api.Tests/ApiFactory.Seed.cs" <<'CS'
+using Shop.Api.Data;
+
+namespace Shop.Api.Tests;
+
+public sealed partial class ApiFactory
+{
+    // A replica row as the rules need it.
+    partial void SeedTestData(ShopDbContext db) => db.ManualReplicas.Find(TestReplicas.Manual)!.Title = "Manual de pruebas";
+}
+CS
+cat > "$WORK/clean/tests/Catalog.Api.Tests/Features/VoucherEndpointsTests.Rules.cs" <<'CS'
+using Catalog.Api.Features.Vouchers;
+
+namespace Catalog.Api.Tests.Features;
+
+public sealed partial class VoucherEndpointsTests
+{
+    static partial void AdjustSample(ref VoucherRequest request, int sequence, bool changed) =>
+        request = request with { Name = changed ? $"changed {sequence}" : $"voucher {sequence}" };
+}
+CS
+FST="$FS/tests/Shop.Api.Tests"
+grep -q 'static partial void AdjustSample(ref BasketRequest request, int sequence, bool changed);' "$FST/Features/BasketEndpointsTests.g.cs" \
+  && grep -q 'AdjustSample(ref request, Interlocked.Increment(ref samples), changed: true);' "$FST/Features/BasketEndpointsTests.g.cs" \
+  && grep -q 'private static Task<BasketRequest> DefaultSampleRequestAsync(HttpClient client)' "$FST/Features/BasketEndpointsTests.g.cs" \
+  && grep -q 'partial void SeedTestData(ShopDbContext db);' "$FST/ApiFactory.g.cs" \
+  && grep -q 'ManualReplica { Id = TestReplicas.Manual, Title = "' "$FST/ApiFactory.g.cs" \
+  && grep -q 'static partial void AdjustSample(ref VoucherRequest request' "$WORK/clean/tests/Catalog.Api.Tests/Features/VoucherEndpointsTests.g.cs" \
+  && pass "adjustable test data: AdjustSample on every request, SeedTestData, replica rows with sample values" \
+  || fail "adjustable test data"
+# An operation's event: a past-tense name keeps it (Expired → ProductExpired, not ProductExpireded), and unsubscribing it
+# removes the subscription even when the consumer has a replica of that entity (a replica only reads Created/Updated/Deleted).
+UNS="$WORK/unsubscribe"; mkdir -p "$UNS"; cp -r "$WORK/clean" "$UNS/clean"; cp -r "$FS" "$UNS/features"
+"${MSG[@]}" entity operation add Product Expired --publish --path "$UNS/clean" >/dev/null
+"${MSG[@]}" subscribe "$UNS/clean" Product.Expired --path "$UNS/features" >/dev/null
+UNS_IN="$(grep -c '"event": "Expired"' "$UNS/features/stratum.json" || true)"
+"${MSG[@]}" unsubscribe Catalog Product.Expired --path "$UNS/features" >/dev/null
+grep -q '"event": "ProductExpired"' "$UNS/clean/stratum.json" && ! grep -q 'Expireded' "$UNS/clean/stratum.json" \
+  && [[ "$UNS_IN" == 1 ]] && ! grep -q '"event": "Expired"' "$UNS/features/stratum.json" \
+  && grep -q '"event": "Created"' "$UNS/features/stratum.json" \
+  && pass "operation events: a past-tense name keeps it; unsubscribe removes it even with a replica of the entity" \
+  || fail "operation event names / unsubscribe"
 
 echo "▶ Guided migrations (stratum migration review)"
 MIG="$WORK/migration"; cp -r "$WORK/clean" "$MIG"

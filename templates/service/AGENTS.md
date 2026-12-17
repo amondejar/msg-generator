@@ -81,6 +81,10 @@ Keep new endpoints in the feature's own `<Entity>Endpoints.cs`.
 <!-- @stratum:end -->
 - Tests: `tests/{{Service}}.Api.Tests` (xUnit, in-memory SQLite). Add your own tests in new files or partial classes;
   one behavior per test, assert on data, not only on status codes.
+  When a business rule makes the generated tests' sample fail (no overlaps, a computed price...), don't edit the `.g.cs`:
+  implement `static partial void AdjustSample(ref <Entity>Request request, int sequence, bool changed)` in a partial
+  `<Entity>EndpointsTests` of yours, and `partial void SeedTestData(<Service>DbContext db)` in `ApiFactory` for the rows
+  your rules need (e.g. a replica row of `TestReplicas`).
 - Package versions live in `Directory.Packages.props` (Central Package Management); build settings in `Directory.Build.props`
   (warnings are errors).
 

@@ -70,9 +70,16 @@ public sealed partial class ApiFactory
 
         // One row in each replica (TestReplicas): the API checks that the ids pointing to a replica are in it.
 {{TestReplicaRows}}
-        db.SaveChanges();
         // @stratum:end
+        SeedTestData(db);
+        db.SaveChanges();
     }
+
+    /// <summary>
+    /// Optional, in ApiFactory.cs: rows the tests need before they start, or changes to the replica rows of TestReplicas
+    /// (e.g. a price or an "Active" your rules check). Saved right after.
+    /// </summary>
+    partial void SeedTestData({{Service}}DbContext db);
 
     protected override void Dispose(bool disposing)
     {

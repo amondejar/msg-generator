@@ -165,8 +165,16 @@ public sealed class OperationDraft
     /// <summary>Also an integration event for other services (OrderShipped).</summary>
     public bool Publish { get; set; }
 
-    public static OperationDraft From(EntityOperation o) =>
-        new() { Name = o.Name, Parameters = PropertyTypes.Spec(o.Parameters), Event = o.Event, Publish = o.Publishes };
+    /// <summary>
+    /// The event stays empty when it is the default one (entity + past tense of the name), so it follows a rename of the
+    /// operation instead of keeping the old name (Expired → Expire kept BookingExpireded before 0.81).
+    /// </summary>
+    public static OperationDraft From(string entity, EntityOperation o) =>
+        new()
+        {
+            Name = o.Name, Parameters = PropertyTypes.Spec(o.Parameters), Publish = o.Publishes,
+            Event = string.Equals(o.Event, ModelRules.DefaultEvent(entity, o.Name), StringComparison.Ordinal) ? string.Empty : o.Event,
+        };
 }
 
 /// <summary>
@@ -260,7 +268,7 @@ public sealed class EntityDraft
             Audit = entity.IsAudited, OriginalAudit = !isNew && entity.IsAudited,
         };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
-        draft.Operations.AddRange((entity.Operations ?? []).Select(OperationDraft.From));
+        draft.Operations.AddRange((entity.Operations ?? []).Select(o => OperationDraft.From(entity.Name, o)));
         return draft;
     }
 }

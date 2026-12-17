@@ -83,7 +83,8 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
     public async Task ListSearchesAndSorts()
     {
         using var client = {{TestClient}};
-        var item = await CreateAsync(client, await SampleRequestAsync(client));
+        var request = await SampleRequestAsync(client);
+        var item = await CreateAsync(client, request);
         var term = {{SearchTestTerm}};
 
         var page = await client.GetFromJsonAsync<PagedResponse<{{Entity}}Response>>(
@@ -216,25 +217,49 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
 {{SameDataAssertions}}
     }
 
-    // @stratum:if hasRequiredReferences
-    private static async Task<{{Entity}}Request> SampleRequestAsync(HttpClient client) => new(
-{{TestSampleArguments}});
+    private static int samples;
+
+    /// <summary>A valid request: the default one, after <see cref="AdjustSample"/>.</summary>
+    private static async Task<{{Entity}}Request> SampleRequestAsync(HttpClient client)
+    {
+        var request = await DefaultSampleRequestAsync(client);
+        AdjustSample(ref request, Interlocked.Increment(ref samples), changed: false);
+        return request;
+    }
 
     /// <summary>Different values from <see cref="SampleRequestAsync"/> (optional fields empty), to check that PUT replaces.</summary>
-    private static async Task<{{Entity}}Request> ChangedRequestAsync(HttpClient client) => new(
+    private static async Task<{{Entity}}Request> ChangedRequestAsync(HttpClient client)
+    {
+        var request = await DefaultChangedRequestAsync(client);
+        AdjustSample(ref request, Interlocked.Increment(ref samples), changed: true);
+        return request;
+    }
+
+    /// <summary>
+    /// Optional, in a file of yours (a partial class {{Entity}}EndpointsTests): change the request these tests send so that
+    /// it meets your business rules, e.g. <c>request = request with { StartAt = request.StartAt.AddDays(sequence) };</c>.
+    /// <paramref name="sequence"/> is different on every call (1, 2, 3...); <paramref name="changed"/> is true for the
+    /// PUT that replaces the data. The tests then check that the API returns what you sent.
+    /// </summary>
+    static partial void AdjustSample(ref {{Entity}}Request request, int sequence, bool changed);
+
+    // @stratum:if hasRequiredReferences
+    private static async Task<{{Entity}}Request> DefaultSampleRequestAsync(HttpClient client) => new(
+{{TestSampleArguments}});
+
+    private static async Task<{{Entity}}Request> DefaultChangedRequestAsync(HttpClient client) => new(
 {{TestChangedArguments}});
 
 {{TestReferenceHelpers}}
     // @stratum:else
-    private static Task<{{Entity}}Request> SampleRequestAsync(HttpClient client)
+    private static Task<{{Entity}}Request> DefaultSampleRequestAsync(HttpClient client)
     {
         ArgumentNullException.ThrowIfNull(client);
         return Task.FromResult(new {{Entity}}Request(
 {{TestSampleArguments}}));
     }
 
-    /// <summary>Different values from <see cref="SampleRequestAsync"/> (optional fields empty), to check that PUT replaces.</summary>
-    private static Task<{{Entity}}Request> ChangedRequestAsync(HttpClient client)
+    private static Task<{{Entity}}Request> DefaultChangedRequestAsync(HttpClient client)
     {
         ArgumentNullException.ThrowIfNull(client);
         return Task.FromResult(new {{Entity}}Request(

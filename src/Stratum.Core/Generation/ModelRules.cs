@@ -524,6 +524,16 @@ public static partial class ModelRules
         return entity + operation[split..] + PastTense(operation[..split]);
     }
 
+    /// <summary>
+    /// A verb that is already in the past tense (Expired, Completed): long enough and ending in "ed", but not "eed"
+    /// (Proceed, Exceed) or a short one (Embed, Shred). Operations are named in the present (Expire, Complete).
+    /// </summary>
+    public static bool LooksPast(string verb)
+    {
+        ArgumentNullException.ThrowIfNull(verb);
+        return verb.Length > 5 && verb.EndsWith("ed", StringComparison.Ordinal) && !verb.EndsWith("eed", StringComparison.Ordinal);
+    }
+
     /// <summary>Good enough for event names: Confirm → Confirmed, Ship → Shipped, Pay → Paid, Cancel → Cancelled.</summary>
     public static string PastTense(string verb)
     {
@@ -540,6 +550,11 @@ public static partial class ModelRules
         if (irregular.TryGetValue(verb, out var past))
         {
             return past;
+        }
+
+        if (LooksPast(verb))
+        {
+            return verb;   // Expired → Expired, not Expireded (an operation named in the past tense)
         }
 
         if (verb.EndsWith('e'))

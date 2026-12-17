@@ -51,7 +51,8 @@ public static class ListingCodeGen
                 : $"e.{p.Name}.ToLower().Contains(term)")),
             ["SearchTestField"] = firstText?.Name ?? "Id",
             ["SearchTestSortName"] = firstText is null ? "createdAt" : EntityCodeGen.Camel(firstText.Name),
-            ["SearchTestTerm"] = firstText is null ? "\"\"" : EntityCodeGen.Verbatim(PropertyTypes.TextSample(firstText)),
+            // The value the test sent (0.81: AdjustSample may change it), not the default sample.
+            ["SearchTestTerm"] = firstText is null ? "\"\"" : firstText.Nullable ? $"request.{firstText.Name} ?? string.Empty" : $"request.{firstText.Name}",
         };
     }
 }
