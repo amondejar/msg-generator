@@ -256,6 +256,80 @@ public static partial class MigrationReviewer
         return new MigrationReview(name, path, findings, applied, edits.Count > 0, edits.Count > 0 ? result : source);
     }
 
+    /// <summary>
+    /// What in a migration stops the previous version of the service from working on the migrated database: when the
+    /// code goes back (a rollback) without undoing the migration, or while both versions run during a deploy. Danger: it
+    /// breaks; Warning: it may break. Adding is safe (tables, optional columns or with a default, plain indexes).
+    /// </summary>
+    public static IReadOnlyList<MigrationFinding> RollbackRisks(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (Body(source, "Up") is not { } up)
+        {
+            return [];
+        }
+
+        var findings = new List<MigrationFinding>();
+        foreach (var op in Operations(source, up))
+        {
+            var table = op.Str("table");
+            var column = $"{table}.{op.Str("name")}";
+            switch (op.Method)
+            {
+                case "DropTable":
+                    Add(FindingLevel.Danger, $"borra la tabla {op.Str("name")}, que la versión anterior usa");
+                    break;
+                case "RenameTable":
+                    Add(FindingLevel.Danger, $"renombra la tabla {op.Str("name")} a {op.Str("newName")}: la versión anterior la busca con el nombre de antes");
+                    break;
+                case "DropColumn":
+                    Add(FindingLevel.Danger, $"borra la columna {column}, que la versión anterior lee y escribe");
+                    break;
+                case "RenameColumn":
+                    Add(FindingLevel.Danger, $"renombra {column} a {op.Str("newName")}: la versión anterior la busca con el nombre de antes");
+                    break;
+                case "AddColumn" when op.Raw("nullable") is null or "false" && op.Raw("defaultValue") is null
+                                      && op.Raw("defaultValueSql") is null && op.Raw("computedColumnSql") is null:
+                    Add(FindingLevel.Danger, $"añade {column} obligatoria y sin valor por defecto: la versión anterior no la rellena y sus inserciones fallan");
+                    break;
+                case "AlterColumn":
+                    if (op.Raw("oldClrType") is { } oldClr && oldClr != $"typeof({op.Generic})")
+                    {
+                        Add(FindingLevel.Danger, $"cambia el tipo de {column} ({oldClr[7..^1]} → {op.Generic}): la versión anterior la lee con el de antes");
+                    }
+
+                    if (op.Raw("oldNullable") == "true" && op.Raw("nullable") is null or "false" && op.Raw("defaultValue") is null && op.Raw("defaultValueSql") is null)
+                    {
+                        Add(FindingLevel.Danger, $"{column} pasa a ser obligatoria: la versión anterior la deja vacía y sus inserciones fallan");
+                    }
+                    else if (op.Raw("oldNullable") is null or "false" && op.Raw("nullable") == "true")
+                    {
+                        Add(FindingLevel.Warning, $"{column} pasa a admitir vacío: la versión anterior falla al leer una fila sin valor si es un número, una fecha o un sí/no");
+                    }
+
+                    if (int.TryParse(op.Raw("maxLength"), out var max) && (op.Raw("oldMaxLength") is null || (int.TryParse(op.Raw("oldMaxLength"), out var oldMax) && max < oldMax)))
+                    {
+                        Add(FindingLevel.Warning, $"{column} se limita a {max} caracteres: la versión anterior puede escribir textos más largos");
+                    }
+
+                    break;
+                case "CreateIndex" when op.Raw("unique") == "true":
+                    Add(FindingLevel.Warning, $"índice único {op.Str("name")}: la versión anterior no lo comprueba y una inserción repetida le fallará");
+                    break;
+                case "AddForeignKey":
+                    Add(FindingLevel.Warning, $"clave ajena {op.Str("name")}: la versión anterior no la comprueba y una fila sin su referencia le fallará");
+                    break;
+                case "Sql":
+                    Add(FindingLevel.Warning, "SQL escrito a mano: revisa que la versión anterior siga funcionando con él");
+                    break;
+            }
+        }
+
+        return findings;
+
+        void Add(FindingLevel level, string message) => findings.Add(new MigrationFinding(level, message));
+    }
+
     /// <summary>A migration's name without its timestamp ("20261203101010_AddStock" → "AddStock").</summary>
     public static string ShortName(string migration)
     {

@@ -70,7 +70,10 @@ internal static partial class Cli
                                                  Servicio (o entidades nuevas) desde una especificación OpenAPI
           stratum events map [--path <sistema>]          Quién publica y quién escucha cada evento
           stratum events asyncapi [--path] [-o <fichero>] AsyncAPI 3.1 de los eventos (asyncapi.yaml, o .json)
-          stratum events check [--path <sistema>]        ¿Algún servicio espera de un evento lo que ya no llega? (código 1 si se rompe)
+          stratum events check [--path <sistema>] [--against <rama|etiqueta>]
+                                                 ¿Algún servicio espera de un evento lo que ya no llega? (código 1 si se rompe)
+                                                 Con --against (lo desplegado: origin/main, v1.4.0): los mensajes que
+                                                 aún están en el broker y los servicios de esa versión durante el despliegue
           stratum service remove <carpeta del servicio> [--path <sistema>] [--keep-files] [--drop-database] [--yes]
                                                  Elimina un servicio y lo que cuelga de él (suscripciones de otros
                                                  servicios, AppHost, stratum.workspace.json). Sin --yes solo lo muestra
@@ -81,6 +84,9 @@ internal static partial class Cli
           stratum migration undo [--revert] [--offline] [--path <servicio>] [--system <carpeta del sistema>]
                                                  Revisa la última migración de EF Core: aplica los renombrados
                                                  (RenameColumn) y avisa de lo que borra datos
+          stratum migration check --against <rama|etiqueta> [--path <sistema|servicio>]
+                                                 ¿Funcionaría la versión desplegada con la base de datos migrada (volver
+                                                 atrás, o las dos a la vez al desplegar)? (código 1 si no)
           stratum aspire [--name <Sistema>] [--path <carpeta>]
                                                  AppHost de Aspire con todos los servicios de la carpeta
           stratum studio [--path <carpeta>] [--port 5150] [--no-browser]
@@ -3788,15 +3794,20 @@ internal static partial class Cli
     private static int EventsCheck(string[] args, TextWriter output)
     {
         var root = ".";
+        string? against = null;
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--path")
             {
                 root = Value(args, ref i, args[i]);
             }
+            else if (args[i] == "--against")
+            {
+                against = Value(args, ref i, args[i]);
+            }
             else
             {
-                throw new StratumException($"Argumento inesperado '{args[i]}'. Uso: stratum events check [--path <sistema>]");
+                throw new StratumException($"Argumento inesperado '{args[i]}'. Uso: stratum events check [--path <sistema>] [--against <rama|etiqueta>]");
             }
         }
 
@@ -3809,10 +3820,11 @@ internal static partial class Cli
         var services = AspireGenerator.Discover(root);
         var impacts = ContractChanges.WithUses(ContractChanges.Check(services.Select(s => s.Definition)), root);
         string Folder(string service) => services.FirstOrDefault(s => s.Definition.Service.Name == service)?.RelativeDirectory.Replace('\\', '/') ?? ServiceName.ToKebab(service);
+        var acrossBreaks = against is not null && EventsAcross(root, against, output);
         if (impacts.Count == 0)
         {
             output.WriteLine("✔ Los contratos de eventos están al día: cada servicio que escucha recibe lo que espera.");
-            return 0;
+            return acrossBreaks ? 1 : 0;
         }
 
         foreach (var consumer in impacts.GroupBy(i => i.Consumer))
@@ -3836,7 +3848,29 @@ internal static partial class Cli
         var count = impacts.Where(i => i.Breaking).Select(i => i.Consumer).Distinct().Count();
         output.WriteLine();
         output.WriteLine(count == 0 ? "✔ Nada roto." : $"✕ {count} servicio(s) recibirían eventos que no esperan.");
-        return count == 0 ? 0 : 1;
+        return count == 0 && !acrossBreaks ? 0 : 1;
+    }
+
+    /// <summary>
+    /// "stratum events check --against": the events between the deployed release (in git) and this one. Prints its own
+    /// section first; true when something breaks.
+    /// </summary>
+    private static bool EventsAcross(string root, string release, TextWriter output)
+    {
+        var across = ReleaseCompatibility.Events(root, release);
+        output.WriteLine($"Frente a lo desplegado ({release}):");
+        if (across.Count == 0)
+        {
+            output.WriteLine("  ✔ Los mensajes que aún están en el broker se leen bien, y los servicios de esa versión leen los nuevos.");
+        }
+
+        foreach (var impact in across)
+        {
+            output.WriteLine($"  {(impact.Breaking ? "✕" : "·")} {impact.Detail}");
+        }
+
+        output.WriteLine();
+        return across.Any(i => i.Breaking);
     }
 
     private static int EventsAsyncApi(string[] args, TextWriter output)
@@ -4037,6 +4071,71 @@ internal static partial class Cli
         return 0;
     }
 
+    /// <summary>
+    /// "stratum migration check --against": the migrations added since the deployed release, and whether that release
+    /// still works on the migrated database (a rollback of the code, or both versions at once while deploying).
+    /// </summary>
+    private static int MigrationCheck(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum migration check --against <rama|etiqueta> [--path <sistema|servicio>]";
+        var path = ".";
+        string? against = null;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path":
+                    path = Value(args, ref i, args[i]);
+                    break;
+                case "--against":
+                    against = Value(args, ref i, args[i]);
+                    break;
+                default:
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        if (against is null)
+        {
+            throw new StratumException($"Falta --against: la rama o la etiqueta de lo desplegado (origin/main, v1.4.0). {usage}");
+        }
+
+        var reports = ReleaseCompatibility.Migrations(path, against);
+        if (reports.Count == 0)
+        {
+            output.WriteLine($"✔ Ninguna migración nueva desde {against}: la versión desplegada funciona con esta base de datos.");
+            return 0;
+        }
+
+        foreach (var report in reports)
+        {
+            output.WriteLine(report.Breaks
+                ? $"✕ {report.Service}: la versión de {against} no funcionaría con su base de datos migrada"
+                : $"✔ {report.Service}: la versión de {against} sigue funcionando con su base de datos migrada");
+            foreach (var (migration, risks) in report.Migrations)
+            {
+                output.WriteLine($"  {MigrationReviewer.ShortName(migration)}{(risks.Count == 0 ? ": solo añade" : string.Empty)}");
+                foreach (var risk in risks)
+                {
+                    output.WriteLine($"    {(risk.Level == FindingLevel.Danger ? "✕" : "!")} {risk.Message}");
+                }
+            }
+        }
+
+        var broken = reports.Count(r => r.Breaks);
+        output.WriteLine();
+        if (broken > 0)
+        {
+            output.WriteLine("  Para poder volver atrás, en dos versiones: primero añade (la columna nueva, copiando los datos; la vieja se");
+            output.WriteLine("  queda), y cuando ya no haya vuelta a la anterior, quita lo viejo en una migración de la versión siguiente.");
+            output.WriteLine($"✕ {broken} servicio(s): volver a {against} sin deshacer sus migraciones (stratum migration undo) no funcionaría.");
+            return 1;
+        }
+
+        output.WriteLine($"✔ Se puede volver a {against} sin deshacer las migraciones.");
+        return 0;
+    }
+
     private static int Migration(string[] args, TextWriter output)
     {
         if (args.Length > 0 && args[0] == "undo")
@@ -4044,9 +4143,14 @@ internal static partial class Cli
             return MigrationUndoCommand(args[1..], output);
         }
 
+        if (args.Length > 0 && args[0] == "check")
+        {
+            return MigrationCheck(args[1..], output);
+        }
+
         if (args.Length == 0 || args[0] != "review")
         {
-            throw new StratumException("Uso: stratum migration review [--path <carpeta>] [--dry-run] | undo [--revert] [--offline] [--path <servicio>]");
+            throw new StratumException("Uso: stratum migration review [--path <carpeta>] [--dry-run] | check --against <rama|etiqueta> [--path] | undo [--revert] [--offline] [--path <servicio>]");
         }
 
         var path = ".";

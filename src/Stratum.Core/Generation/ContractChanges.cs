@@ -171,6 +171,87 @@ public static class ContractChanges
     }
 
     /// <summary>
+    /// Between two releases of the system: the deployed one (read from git) and this one. The new consumers read the
+    /// events the deployed publishers left in the broker (until they expire), and the deployed consumers, while the
+    /// deploy rolls or after a rollback, read what the new publishers send. Only fields that arrive empty or can't be
+    /// read: a field nobody expects is harmless (the consumer ignores it).
+    /// </summary>
+    /// <param name="release">How to name the deployed release in the messages (main, v1.4.0).</param>
+    public static IReadOnlyList<ContractImpact> Across(IEnumerable<ServiceDefinition> deployed, IEnumerable<ServiceDefinition> current, string release)
+    {
+        ArgumentNullException.ThrowIfNull(deployed);
+        ArgumentNullException.ThrowIfNull(current);
+        var before = deployed.ToList();
+        var now = current.ToList();
+        var impacts = new List<ContractImpact>();
+
+        // 1. Messages already in the broker (published by the deployed version), read by the consumers of this one.
+        Compare(now, before, (consumer, eventClass, field, expected, found) => found is null
+            ? expected.Nullable
+                ? new ContractImpact(consumer, eventClass, false,
+                    $"Los {eventClass} que publicó la versión de {release} (aún en el broker) no llevan {field}: a {consumer} le llegarán sin él (lo admite: es opcional).") { Field = field }
+                : new ContractImpact(consumer, eventClass, true,
+                    $"Los {eventClass} que publicó la versión de {release} (aún en el broker) no llevan {field}, que {consumer} espera siempre: le llegarán vacíos. Hazlo opcional ({Shape(expected)}?) o espera a que caduquen en el broker.") { Field = field }
+            : Retyped(consumer, eventClass, field, found, expected) is { } breaking
+                ? new ContractImpact(consumer, eventClass, true,
+                    $"Los {eventClass} que publicó la versión de {release} (aún en el broker) llevan {field} como {Shape(found)} y {consumer} espera {Shape(expected)}: {breaking}") { Field = field }
+                : null);
+
+        // 2. What this version publishes, read by the consumers of the deployed one (during the deploy, or after a rollback).
+        Compare(before, now, (consumer, eventClass, field, expected, found) => found is null
+            ? expected.Nullable
+                ? null
+                : new ContractImpact(consumer, eventClass, true,
+                    $"{consumer} de la versión de {release} (mientras se despliega, o si vuelves atrás) espera {field} en {eventClass}, que esta versión ya no envía: le llegará vacío. Quítalo en dos versiones: primero que {consumer} deje de usarlo, después el campo.") { Field = field }
+            : Retyped(consumer, eventClass, field, found, expected) is { } breaking
+                ? new ContractImpact(consumer, eventClass, true,
+                    $"{consumer} de la versión de {release} (mientras se despliega, o si vuelves atrás) espera {field} como {Shape(expected)} en {eventClass} y esta versión lo envía como {Shape(found)}: {breaking}") { Field = field }
+                : null);
+
+        return impacts;
+
+        void Compare(List<ServiceDefinition> consumers, List<ServiceDefinition> publishers,
+            Func<string, string, string, PropertyDefinition, PropertyDefinition?, ContractImpact?> judge)
+        {
+            foreach (var consumer in consumers)
+            {
+                foreach (var subscription in consumer.Subscriptions ?? [])
+                {
+                    var publisher = publishers.FirstOrDefault(s => s.Service.Name == subscription.Service);
+                    if (publisher is null || publisher.Messaging is null || publisher.Service.Name == consumer.Service.Name
+                        || !Contracts(publisher).TryGetValue(subscription.Topic, out var published))
+                    {
+                        continue;   // no messages of that event on that side: nothing to read
+                    }
+
+                    foreach (var expected in subscription.Properties)
+                    {
+                        if (judge(consumer.Service.Name, subscription.EventClass, expected.Name, expected,
+                                published.FirstOrDefault(p => p.Name == expected.Name)) is { } impact
+                            && !impacts.Any(i => i.Consumer == impact.Consumer && i.Detail == impact.Detail))
+                        {
+                            impacts.Add(impact);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Why a field that travels as "sent" can't be read as "expected", or null if it can.
+        static string? Retyped(string consumer, string eventClass, string field, PropertyDefinition sent, PropertyDefinition expected)
+        {
+            if (Shape(sent) == Shape(expected) || (!sent.Nullable && Shape(sent with { Nullable = true }) == Shape(expected)))
+            {
+                return null;   // the same, or always present where it may be absent
+            }
+
+            return Shape(sent with { Nullable = true }) == Shape(expected with { Nullable = true })
+                ? $"puede llegarle vacío y {consumer} no lo admite."
+                : $"no podrá leer esos {eventClass} (irán a dead-letter) por {field}.";
+        }
+    }
+
+    /// <summary>
     /// Adds to each breaking impact on a field the consumer's own files that seem to use it (a .cs that isn't generated,
     /// names the event and reads ".Field"): those are what stop compiling, or start getting empty data, after the change.
     /// </summary>

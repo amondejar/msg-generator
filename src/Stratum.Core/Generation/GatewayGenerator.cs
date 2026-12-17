@@ -173,6 +173,7 @@ public static partial class GatewayGenerator
         {
             ["System"] = appHostName,
             ["gateway-resource"] = resource,
+            ["cookie-prefix"] = ServiceName.ToKebab(appHostName),   // 0.81.1: the cookies of each system, by name (localhost shares them)
             ["GatewayMode"] = mode,
             ["GatewayModeComment"] = mode == Bff ? " and the frontend's session (BFF)" : string.Empty,
             ["StratumVersion"] = StratumInfo.Version,

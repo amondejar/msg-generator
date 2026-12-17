@@ -611,6 +611,58 @@ await app.RunAsync().ConfigureAwait(false);
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Title:string, Sku:string?' --no-consumers
     $check = Get-DotnetOutput $StratumDll events check --path $Work
     if ($LASTEXITCODE -eq 1 -and $check -like '*ProductCreated ya no lleva Name, que Catalog usa*') { Pass 'events check: what breaks, exit code 1 (for CI)' } else { $check | Out-String -Width 400 | Write-Host; Fail 'events check (breaking)' }
+    # Compatibility over time (0.82), against the deployed release in git (a tag here): the events still in the broker, the
+    # services of that release while the deploy rolls, and its code on the migrated database (a rollback).
+    $rel = Join-Path $Work 'release'
+    New-Item -ItemType Directory -Path $rel -Force | Out-Null
+    Invoke-Dotnet $StratumDll new Catalog -o (Join-Path $rel 'catalog')
+    Invoke-Dotnet $StratumDll add entity Product --props 'Name:string, Price:decimal' --db postgres --path (Join-Path $rel 'catalog')
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path (Join-Path $rel 'catalog')
+    Invoke-Dotnet $StratumDll events on Product --path (Join-Path $rel 'catalog')
+    Invoke-Dotnet $StratumDll new Orders -o (Join-Path $rel 'orders')
+    Invoke-Dotnet $StratumDll add entity Order --props 'Number:string' --db postgres --path (Join-Path $rel 'orders')
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path (Join-Path $rel 'orders')
+    Invoke-Dotnet $StratumDll subscribe (Join-Path $rel 'catalog') Product.Created --path (Join-Path $rel 'orders')
+    & git -C $rel init -q
+    & git -C $rel add -A
+    & git -C $rel -c user.name=smoke -c user.email=smoke@example.com commit -q -m v1
+    & git -C $rel tag v1
+    Invoke-Dotnet $StratumDll entity update Product --props 'Name:string, Sku:string' --path (Join-Path $rel 'catalog')   # Orders follows: Sku required, Price gone
+    $relMigrations = Join-Path $rel 'orders\src\Orders.Api\Migrations'
+    New-Item -ItemType Directory -Path $relMigrations -Force | Out-Null
+    Set-Content -Path (Join-Path $relMigrations '20260201000000_RenameNumber.cs') -Encoding UTF8 -Value @'
+public partial class RenameNumber : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.RenameColumn(
+            name: "Number",
+            table: "orders",
+            newName: "Code");
+
+        migrationBuilder.AddColumn<string>(
+            name: "Notes",
+            table: "orders",
+            type: "text",
+            nullable: true);
+    }
+
+    protected override void Down(MigrationBuilder migrationBuilder)
+    {
+    }
+}
+'@
+    $relEvents = Get-DotnetOutput $StratumDll events check --against v1 --path $rel
+    $relCode = $LASTEXITCODE
+    $relMig = Get-DotnetOutput $StratumDll migration check --against v1 --path $rel
+    $relMCode = $LASTEXITCODE
+    $relNone = Get-DotnetOutput $StratumDll migration check --against v1 --path (Join-Path $rel 'catalog')
+    $relNCode = $LASTEXITCODE
+    if ($relCode -eq 1 -and "$relEvents" -like '*no llevan Sku, que Orders espera siempre*' -and "$relEvents" -like '*Orders de la versi*n de v1 (mientras se despliega, o si vuelves atr*s) espera Price en ProductCreated*' `
+        -and $relMCode -eq 1 -and "$relMig" -like '*renombra orders.Number a Code*' -and "$relMig" -notlike '*Notes*' `
+        -and $relNCode -eq 0 -and "$relNone" -like '*Ninguna migraci*n nueva desde v1*') {
+        Pass 'against the deployed release: old events in the broker, the old consumers, and a rollback onto the migrated database'
+    } else { "$relEvents"; "$relMig"; "$relNone"; Fail 'release compatibility (--against)' }
     Invoke-Dotnet $StratumDll entity update Product --path $fs --props 'Name:string, Sku:string?' --no-consumers
     $out = Get-DotnetOutput $StratumDll events map --path $Work
     $sync = Get-DotnetOutput $StratumDll subscribe --sync --path $clean
@@ -1076,13 +1128,16 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         'routes: billing service'            = $gwRoutes.Contains('["billing"] = "https+http://billing",')
         'csproj: OpenIdConnect package'      = (Get-Content (Join-Path $gw 'Shop.Gateway.csproj') -Raw).Contains('Microsoft.AspNetCore.Authentication.OpenIdConnect')
         'wiring: AddOpenIdConnect'           = (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('AddOpenIdConnect')
+        'wiring: cookie names per system'    = (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('public const string CookiePrefix = "shop";')
+        'wiring: correlation cookie name'    = (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('options.CorrelationCookie.Name = CookiePrefix + ".correlation.";')
+        'wiring: session kept here'          = (Get-Content (Join-Path $gw 'GatewayWiring.g.cs') -Raw).Contains('public sealed class GatewaySessionStore(IDistributedCache cache, IDataProtectionProvider protection) : ITicketStore')
         'Program.cs: using'                  = (Get-Content (Join-Path $gw 'Program.cs') -Raw).Contains('using Shop.Gateway;')
         'slnx: gateway project'              = (Get-Content (Join-Path $sys 'Shop.slnx') -Raw).Contains('Shop.Gateway/Shop.Gateway.csproj')
         'stratum gateway: routes'            = "$gwStatus".Contains('/api/v1/orders')
     }
     $gwFailed = @($gwChecks.Keys | Where-Object { -not $gwChecks[$_] })
     if ($gwFailed.Count -eq 0) {
-        Pass 'gateway (BFF): YARP project, routes per entity and per service, OpenID Connect session, in the AppHost'
+        Pass 'gateway (BFF): YARP project, routes per entity and per service, OpenID Connect session (kept here, cookies named per system), in the AppHost'
     } else { Fail "gateway bff ($($gwFailed -join '; '))" }
     Add-Content (Join-Path $gw 'Program.cs') '// mine'
     Invoke-Dotnet $StratumDll gateway on proxy --path $sys

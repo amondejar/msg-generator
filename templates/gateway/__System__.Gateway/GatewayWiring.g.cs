@@ -9,6 +9,8 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Protocols.OpenIdConnect;
 // @stratum:end
@@ -53,6 +55,12 @@ internal static class GatewayWiring
     /// it, so the session cookie alone isn't enough to call the API (CSRF).
     /// </summary>
     public const string CsrfHeader = "X-CSRF";
+
+    /// <summary>
+    /// The start of this system's cookie names. On localhost every site shares the cookies, whatever its port: with the
+    /// same names, two systems would step on each other (and send each other theirs).
+    /// </summary>
+    public const string CookiePrefix = "{{cookie-prefix}}";
     // @stratum:end
 
     private const string CorsPolicy = "gateway-frontend";
@@ -309,9 +317,17 @@ internal static class GatewayWiring
             options.DefaultChallengeScheme = OpenIdConnectDefaults.AuthenticationScheme;
         });
 
+        // The session (with its tokens) stays here; the browser only keeps its key. Before 0.81.1 the tokens travelled in
+        // the cookie: several KB on every request, and with other sites of localhost a 431 (headers too large) at the
+        // identity provider. In memory (one gateway; a restart asks to sign in again): for several, AddStackExchangeRedisCache.
+        builder.Services.AddDistributedMemoryCache();
+        builder.Services.AddSingleton<ITicketStore, GatewaySessionStore>();
+        builder.Services.AddOptions<CookieAuthenticationOptions>(CookieAuthenticationDefaults.AuthenticationScheme)
+            .Configure<ITicketStore>((options, store) => options.SessionStore = store);
+
         authentication.AddCookie(options =>
         {
-            options.Cookie.Name = "{{gateway-resource}}.session";
+            options.Cookie.Name = CookiePrefix + ".session";
             options.Cookie.HttpOnly = true;
             options.Cookie.SameSite = SameSiteMode.Lax;
             options.Cookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
@@ -333,13 +349,15 @@ internal static class GatewayWiring
             options.ResponseType = OpenIdConnectResponseType.Code;
             options.ResponseMode = OpenIdConnectResponseMode.Query;   // a redirect: the Lax cookies of the login travel with it
             options.UsePkce = true;
-            options.SaveTokens = true;                                 // access, refresh and id token, in the encrypted cookie
+            options.SaveTokens = true;                                 // access, refresh and id token, in the session (GatewaySessionStore)
             options.GetClaimsFromUserInfoEndpoint = true;
             options.MapInboundClaims = false;
             options.TokenValidationParameters.NameClaimType = "name";
             options.RequireHttpsMetadata = !builder.Environment.IsDevelopment();   // a local Keycloak over http
+            options.CorrelationCookie.Name = CookiePrefix + ".correlation.";
             options.CorrelationCookie.SameSite = SameSiteMode.Lax;
             options.CorrelationCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
+            options.NonceCookie.Name = CookiePrefix + ".nonce.";
             options.NonceCookie.SameSite = SameSiteMode.Lax;
             options.NonceCookie.SecurePolicy = CookieSecurePolicy.SameAsRequest;
             options.Scope.Add("offline_access");                       // a refresh token: the session outlives the access token
@@ -359,7 +377,32 @@ internal static class GatewayWiring
 
                 return Task.CompletedTask;
             };
+
+            // A login that was started and not finished (a closed tab, a back button) leaves its two cookies: they go
+            // when a login ends, well or badly, so they don't pile up.
+            options.Events.OnTicketReceived = context =>
+            {
+                ForgetUnfinishedLogins(context.HttpContext);
+                return Task.CompletedTask;
+            };
+            options.Events.OnRemoteFailure = context =>
+            {
+                ForgetUnfinishedLogins(context.HttpContext);
+                return Task.CompletedTask;
+            };
         });
+    }
+
+    private static void ForgetUnfinishedLogins(HttpContext context)
+    {
+        foreach (var name in context.Request.Cookies.Keys)
+        {
+            if (name.StartsWith(CookiePrefix + ".correlation.", StringComparison.Ordinal)
+                || name.StartsWith(CookiePrefix + ".nonce.", StringComparison.Ordinal))
+            {
+                context.Response.Cookies.Delete(name);
+            }
+        }
     }
 
     private static void MapSession(WebApplication app)
@@ -490,3 +533,50 @@ internal static class GatewayWiring
     }
     // @stratum:end
 }
+// @stratum:if bff
+
+/// <summary>
+/// The sessions of the gateway (who signed in and their tokens), kept here and not in the cookie: the cookie only carries
+/// the key. Encrypted with Data Protection, in the IDistributedCache (memory unless you register another).
+/// </summary>
+public sealed class GatewaySessionStore(IDistributedCache cache, IDataProtectionProvider protection) : ITicketStore
+{
+    private const string KeyPrefix = "gateway-session:";
+
+    private readonly IDataProtector _protector = protection.CreateProtector("Stratum.Gateway.Session");
+
+    public async Task<string> StoreAsync(AuthenticationTicket ticket)
+    {
+        var key = Guid.NewGuid().ToString("N");
+        await RenewAsync(key, ticket);
+        return key;
+    }
+
+    public Task RenewAsync(string key, AuthenticationTicket ticket)
+    {
+        ArgumentNullException.ThrowIfNull(ticket);
+        var entry = new DistributedCacheEntryOptions { AbsoluteExpiration = ticket.Properties.ExpiresUtc ?? DateTimeOffset.UtcNow.AddHours(8) };
+        return cache.SetAsync(KeyPrefix + key, _protector.Protect(TicketSerializer.Default.Serialize(ticket)), entry);
+    }
+
+    public async Task<AuthenticationTicket?> RetrieveAsync(string key)
+    {
+        var stored = await cache.GetAsync(KeyPrefix + key);
+        if (stored is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return TicketSerializer.Default.Deserialize(_protector.Unprotect(stored));
+        }
+        catch (System.Security.Cryptography.CryptographicException)
+        {
+            return null;   // keys changed (a new gateway without persisted keys): sign in again
+        }
+    }
+
+    public Task RemoveAsync(string key) => cache.RemoveAsync(KeyPrefix + key);
+}
+// @stratum:end

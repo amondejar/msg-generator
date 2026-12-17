@@ -320,6 +320,8 @@ Cada versión de Stratum genera su código, así que un servicio se verifica con
 - El `ci.yml` de cada servicio, y el workflow de cada servicio en el repositorio del sistema, instalan esa versión
   (`StratumKit.Cli`) y ejecutan `stratum verify` antes de compilar.
 - El workflow del sistema ejecuta además `stratum events check`: ningún cambio rompe un evento que escucha otro servicio.
+  Y en cada pull request, frente a su rama base (lo desplegado), `events check --against` y `migration check --against`
+  (0.82, ver [Compatibilidad entre versiones](#compatibilidad-entre-versiones-082)): avisan sin bloquear.
 - El `.gitattributes` (del servicio y del sistema) marca lo generado (`*.g.*`, los `Designer.cs` y el snapshot de las
   migraciones) como `linguist-generated`. GitHub lo pliega en la revisión y se ve lo que importa: el modelo y tu código.
 - Los servicios que ya tienes reciben el `.gitattributes` con el próximo cambio que apliques, y los workflows del
@@ -501,15 +503,22 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
   del gateway: frontend, API y sesión comparten origen (sin CORS, cookies sin problemas, recarga en caliente incluida).
   Desde otro origen: `Gateway:Cors:Origins`.
 - **Proxy**: la cabecera `Authorization` que manda el frontend (MSAL, oidc-client...) llega tal cual a los servicios.
-- **BFF**: el gateway inicia la sesión con OpenID Connect (código + PKCE), guarda access y refresh token en una cookie
-  cifrada (el navegador nunca los ve), renueva el access token antes de que caduque y se lo manda a los servicios.
+- **BFF**: el gateway inicia la sesión con OpenID Connect (código + PKCE), guarda access y refresh token en la sesión,
+  en el propio gateway (el navegador nunca los ve: su cookie solo lleva la clave), renueva el access token antes de que
+  caduque y se lo manda a los servicios.
   Configura `Gateway:Oidc` (`Authority`, `ClientId`, `ClientSecret`, `Scopes` con el de tu API; en el AppHost:
   `services.Gateway.WithEnvironment("Gateway__Oidc__Authority", ...)`). Sin ella el gateway funciona y `/bff/login`
   responde 503 diciendo qué falta. El frontend:
   - entra con `<a href="/bff/login?returnUrl=/pedidos">`, sale con `/bff/logout` y pregunta quién es con `/bff/user`;
   - manda `X-CSRF: 1` en cada llamada a `/api` (y en los POST/PUT/DELETE de `/services`): otra web no puede añadir esa
     cabecera, así que la cookie sola no basta para llamar a la API.
-  - Con varias réplicas del gateway, comparte las claves de Data Protection (cifran la cookie).
+  - Las sesiones van en memoria (`IDistributedCache`): al reiniciar el gateway hay que volver a entrar. Con varias
+    réplicas, un caché compartido (`AddStackExchangeRedisCache`) y las claves de Data Protection compartidas.
+  - Las cookies llevan el nombre del sistema (`padel-stratum.session`, `padel-stratum.correlation.…`): en `localhost`
+    todos los sitios comparten las cookies sea cual sea el puerto, y así dos sistemas no se pisan. Los inicios de sesión
+    a medias (una pestaña cerrada) no dejan cookies acumuladas. Antes de la 0.81.1 los tokens iban en la cookie y, con
+    varios sistemas probados en local, el proveedor de identidad respondía **431** (cabeceras demasiado grandes):
+    si te pasa con un sistema antiguo, borra las cookies de `localhost` o actualízalo.
 - Traza única: frontend → gateway → servicio en el dashboard de Aspire, con el mismo `X-Correlation-ID`.
 - En el Studio: **Ejecutar → Gateway (BFF)**. Asistentes de IA: `set_gateway`.
 
@@ -1508,6 +1517,42 @@ y el plan lo enseña antes:
 - En el Studio, **Aplicar** lo enseña en «Servicios que escuchan estos eventos», con una casilla para no hacerlo. En la
   CLI, `--no-consumers` lo deja como antes (después, `stratum subscribe --sync` en cada uno).
 
+### Compatibilidad entre versiones (0.82)
+
+`stratum events check` compara el sistema consigo mismo, tal como está ahora. Pero al desplegar conviven dos versiones:
+los mensajes que la anterior dejó en el broker (hasta que caducan), sus servicios mientras el despliegue avanza y, si hay
+que volver atrás, su código sobre la base de datos ya migrada. `--against` compara con lo desplegado, leído de git
+(una rama como `origin/main` o la etiqueta de la versión: `v1.4.0`):
+
+```text
+$ stratum events check --against v1.4.0
+Frente a lo desplegado (v1.4.0):
+  ✕ Los ProductCreated que publicó la versión de v1.4.0 (aún en el broker) no llevan Sku, que Orders espera siempre:
+    le llegarán vacíos. Hazlo opcional (string?) o espera a que caduquen en el broker.
+  ✕ Orders de la versión de v1.4.0 (mientras se despliega, o si vuelves atrás) espera Price en ProductCreated, que esta
+    versión ya no envía: le llegará vacío. Quítalo en dos versiones: primero que Orders deje de usarlo, después el campo.
+
+$ stratum migration check --against v1.4.0
+✕ Orders: la versión de v1.4.0 no funcionaría con su base de datos migrada
+  RenameNumber
+    ✕ renombra orders.Number a Code: la versión anterior la busca con el nombre de antes
+  AddNotes: solo añade
+```
+
+- **Eventos**: los servicios nuevos leen los mensajes antiguos (un campo que esperan siempre y esos mensajes no llevan,
+  o con otro tipo) y los servicios de la versión desplegada leen los nuevos (un campo que esperan y ya no se envía). Un
+  campo de más no importa: el consumidor lo ignora.
+- **Migraciones**: las que se añaden desde esa versión, y si su código seguiría funcionando con ellas. Rompen la vuelta
+  atrás borrar o renombrar tablas y columnas, cambiar un tipo, una columna que pasa a obligatoria o una nueva obligatoria
+  sin valor por defecto; avisa de un índice único, una clave ajena o SQL a mano. Añadir (tablas, columnas opcionales o
+  con valor por defecto, índices) es seguro.
+- **La receta, expandir y contraer**: lo que rompe se hace en dos versiones. Primero se añade (la columna nueva copiando
+  los datos, el campo nuevo como opcional) y la versión anterior sigue funcionando; cuando ya no se va a volver a ella,
+  la siguiente quita lo viejo. Si hay que volver atrás con una migración que rompe: `stratum migration undo`.
+- Las dos salen con código 1 si algo se rompe. En el CI del sistema (`stratum github`), cada pull request las ejecuta
+  frente a su rama base en un paso que avisa sin bloquear: a veces romper es la decisión (la segunda versión de un
+  expandir y contraer).
+
 ### Réplicas de entidades de otros servicios (`stratum replica`)
 
 Una réplica es una copia local de una entidad de otro servicio (solo los datos que elijas), al día con sus eventos
@@ -2062,4 +2107,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 76. ✅ Monitorización en el servidor (0.79): `stratum deploy monitoring on` añade Grafana en `/grafana` con Prometheus, Loki y Tempo: métricas, logs y trazas de todos los servicios guardados 15 días, un panel del sistema y la telemetría también en el dashboard de Aspire.
 77. ✅ Referencias a réplicas (0.80): `CustomerId:Customer` o `OrderLine.ProductId:Product` cuando Customer y Product son réplicas de otros servicios: la API comprueba que el id está en la réplica (400 / 422), sin clave ajena, y el backoffice los elige de la lista del servicio dueño.
 78. ✅ Tests generados que conviven con tus reglas (0.81): `AdjustSample` (cada petición de los tests de una entidad pasa por él) y `ApiFactory.SeedTestData`, los dos tuyos y opcionales; las filas de `TestReplicas` con valores de ejemplo. Y dos arreglos del caso práctico: el evento de una operación sigue su nombre (vacío en el Studio, sin `Expireded`) y `unsubscribe` quita el evento de una operación aunque haya réplica de esa entidad.
+79. ✅ Sesión del gateway en el servidor (0.81.1): la cookie solo lleva la clave, con el nombre del sistema, y los inicios de sesión a medias no se acumulan. Arregla el 431 del proveedor de identidad con varios sistemas en `localhost`.
+80. ✅ Compatibilidad entre versiones (0.82): `stratum events check --against` (los mensajes que aún están en el broker y los servicios de la versión desplegada) y `stratum migration check --against` (la versión desplegada sobre la base de datos migrada: volver atrás), en el CI de cada pull request. Siguiente: el test de vuelta atrás en CI (la versión anterior arrancada sobre la base de datos migrada) y la ventana de compatibilidad (46).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

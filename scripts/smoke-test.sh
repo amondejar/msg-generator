@@ -674,6 +674,48 @@ CHECK="$("${MSG[@]}" events check --path "$WORK")" && CODE=0 || CODE=$?
 CHECK="$("${MSG[@]}" events check --path "$WORK")" && CODE=0 || CODE=$?
 [[ "$CODE" == 1 && "$CHECK" == *"ProductCreated ya no lleva Name, que Catalog usa"* ]] \
   && pass "events check: what breaks, exit code 1 (for CI)" || { echo "$CHECK"; fail "events check (breaking)"; }
+# Compatibility over time (0.82), against the deployed release in git (a tag here): the events still in the broker, the
+# services of that release while the deploy rolls, and its code on the migrated database (a rollback).
+REL="$WORK/release"; mkdir -p "$REL"
+"${MSG[@]}" new Catalog -o "$REL/catalog" >/dev/null && "${MSG[@]}" add entity Product --props "Name:string, Price:decimal" --db postgres --path "$REL/catalog" >/dev/null \
+  && "${MSG[@]}" messaging on --broker kafka --path "$REL/catalog" >/dev/null && "${MSG[@]}" events on Product --path "$REL/catalog" >/dev/null \
+  && "${MSG[@]}" new Orders -o "$REL/orders" >/dev/null && "${MSG[@]}" add entity Order --props "Number:string" --db postgres --path "$REL/orders" >/dev/null \
+  && "${MSG[@]}" messaging on --broker kafka --path "$REL/orders" >/dev/null && "${MSG[@]}" subscribe "$REL/catalog" Product.Created --path "$REL/orders" >/dev/null \
+  && git -C "$REL" init -q && git -C "$REL" add -A && git -C "$REL" -c user.name=smoke -c user.email=smoke@example.com commit -q -m v1 && git -C "$REL" tag v1 \
+  || fail "release check: set up"
+"${MSG[@]}" entity update Product --props "Name:string, Sku:string" --path "$REL/catalog" >/dev/null   # Orders follows: Sku required, Price gone
+mkdir -p "$REL/orders/src/Orders.Api/Migrations"
+cat > "$REL/orders/src/Orders.Api/Migrations/20260201000000_RenameNumber.cs" <<'CS'
+public partial class RenameNumber : Migration
+{
+    protected override void Up(MigrationBuilder migrationBuilder)
+    {
+        migrationBuilder.RenameColumn(
+            name: "Number",
+            table: "orders",
+            newName: "Code");
+
+        migrationBuilder.AddColumn<string>(
+            name: "Notes",
+            table: "orders",
+            type: "text",
+            nullable: true);
+    }
+
+    protected override void Down(MigrationBuilder migrationBuilder)
+    {
+    }
+}
+CS
+REL_EVENTS="$("${MSG[@]}" events check --against v1 --path "$REL")" && REL_CODE=0 || REL_CODE=$?
+REL_MIG="$("${MSG[@]}" migration check --against v1 --path "$REL")" && REL_MCODE=0 || REL_MCODE=$?
+REL_NONE="$("${MSG[@]}" migration check --against v1 --path "$REL/catalog")" && REL_NCODE=0 || REL_NCODE=$?
+[[ "$REL_CODE" == 1 && "$REL_EVENTS" == *"Los ProductCreated que publicó la versión de v1 (aún en el broker) no llevan Sku, que Orders espera siempre"* \
+   && "$REL_EVENTS" == *"Orders de la versión de v1 (mientras se despliega, o si vuelves atrás) espera Price en ProductCreated"* \
+   && "$REL_MCODE" == 1 && "$REL_MIG" == *"renombra orders.Number a Code"* && "$REL_MIG" != *"Notes"* \
+   && "$REL_NCODE" == 0 && "$REL_NONE" == *"Ninguna migración nueva desde v1"* ]] \
+  && pass "against the deployed release: old events in the broker, the old consumers, and a rollback onto the migrated database" \
+  || { echo "$REL_EVENTS"; echo "$REL_MIG"; echo "$REL_NONE"; fail "release compatibility (--against)"; }
 "${MSG[@]}" entity update Product --path "$FS" --props "Name:string, Sku:string?" --no-consumers >/dev/null
 "${MSG[@]}" events map --path "$WORK" | grep -q "ha cambiado los datos de ProductCreated" \
   && "${MSG[@]}" subscribe --sync --path "$WORK/clean" | grep -q "IntegrationEvents/Shop/ProductCreated.g.cs" \
@@ -1175,10 +1217,13 @@ grep -q '<StratumGateway>bff</StratumGateway>' "$SYS/Shop.AppHost/Shop.AppHost.c
   && grep -q '.WithExternalHttpEndpoints()' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q '("orders", "orders"),' "$GW/GatewayRoutes.g.cs" && grep -q '\["billing"\] = "https+http://billing",' "$GW/GatewayRoutes.g.cs" \
   && grep -q 'Microsoft.AspNetCore.Authentication.OpenIdConnect' "$GW/Shop.Gateway.csproj" && grep -q 'AddOpenIdConnect' "$GW/GatewayWiring.g.cs" \
+  && grep -q 'public const string CookiePrefix = "shop";' "$GW/GatewayWiring.g.cs" \
+  && grep -q 'options.CorrelationCookie.Name = CookiePrefix + ".correlation.";' "$GW/GatewayWiring.g.cs" \
+  && grep -q 'public sealed class GatewaySessionStore(IDistributedCache cache, IDataProtectionProvider protection) : ITicketStore' "$GW/GatewayWiring.g.cs" \
   && grep -q '"Oidc"' "$GW/appsettings.json" && grep -q 'using Shop.Gateway;' "$GW/Program.cs" \
   && grep -q 'Shop.Gateway/Shop.Gateway.csproj' "$SYS/Shop.slnx" \
   && "${MSG[@]}" gateway --path "$SYS" | grep -q '/api/v1/orders' \
-  && pass "gateway (BFF): YARP project, routes per entity and per service, OpenID Connect session, in the AppHost" || fail "gateway bff"
+  && pass "gateway (BFF): YARP project, routes per entity and per service, OpenID Connect session (kept here, cookies named per system), in the AppHost" || fail "gateway bff"
 echo "// mine" >> "$GW/Program.cs"
 "${MSG[@]}" gateway on proxy --path "$SYS" >/dev/null
 ! grep -q 'OpenIdConnect' "$GW/Shop.Gateway.csproj" && ! grep -q 'OpenIdConnect' "$GW/GatewayWiring.g.cs" \
