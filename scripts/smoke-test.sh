@@ -225,6 +225,39 @@ echo "mía" >> "$STORY"
 grep -q '/api/v1/products/{id}/archive' "$DOCS/especificacion.g.md" && ls "$DOCS"/historias/CAT-*-product-archive.md >/dev/null 2>&1 \
   && tail -1 "$STORY" | grep -q "mía" \
   && pass "spec: a model change updates the specification and adds the new story (the user's stay)" || fail "spec not kept up to date"
+# Stories, spec-driven (0.85): a story of yours with its scenarios, rules and the model it needs; its plan; its tasks
+# (the generated story of an operation: its rule file, done when it's no longer the skeleton); a test per scenario.
+NEW_STORY="$("${MSG[@]}" story new "Precio nunca negativo" --as gestor --want "que ningun producto tenga precio negativo" --so "no vender a perdidas" --path "$WORK/clean-docs")"
+STORY_FILE="$WORK/clean-docs/$(sed -n 's/^✔ //p' <<<"$NEW_STORY" | head -1)"
+STORY_ID="$(basename "$STORY_FILE" | cut -d- -f1-2)"
+python3 - "$STORY_FILE" <<'PY'
+import sys
+p = sys.argv[1]; s = open(p).read()
+s = s.replace("  Escenario: _(por completar)_\n    Dado …\n    Cuando …\n    Entonces …",
+              "  Escenario: Precio negativo\n    Cuando creo un producto con precio -1\n    Entonces la respuesta es 400")
+s = s.replace("- [ ] _(por completar: cada regla, con su escenario arriba)_", "- [x] El precio es 0 o más")
+s = s.replace('# stratum entity update Booking --props "…"\n', "stratum rule set Product.Price --min 0\n")
+open(p, "w").write(s)
+PY
+mkdir -p "$WORK/clean-docs/tests/Catalog.Api.Tests/Stories"
+printf 'namespace Catalog.Api.Tests.Stories;\npublic sealed class PriceTests\n{\n    [Fact]\n    [Trait("Escenario", "%s · Precio negativo")]\n    public void NegativePriceIsRejected() { }\n}\n' "$STORY_ID" > "$WORK/clean-docs/tests/Catalog.Api.Tests/Stories/PriceTests.cs"
+SHOW="$("${MSG[@]}" story show "$STORY_ID" --path "$WORK/clean-docs")"
+PLAN="$("${MSG[@]}" story plan "$STORY_ID" --path "$WORK/clean-docs")"
+"${MSG[@]}" story plan "$STORY_ID" --apply --path "$WORK/clean-docs" >/dev/null
+PLANNED="$("${MSG[@]}" story plan "$STORY_ID" --path "$WORK/clean-docs")"
+DISC_ID="$(basename "$STORY" | cut -d- -f1-2)"
+DISC_BEFORE="$("${MSG[@]}" story show "$DISC_ID" --path "$WORK/clean-docs")"
+sed -i 's|// 1. Check the rule;.*|if (string.IsNullOrWhiteSpace(reason)) throw new DomainException("Falta el motivo.");|' "$WORK/clean-docs/src/Catalog.Domain/Products/Product.Discontinue.cs"
+DISC_AFTER="$("${MSG[@]}" story show "$DISC_ID" --path "$WORK/clean-docs")"
+LIST="$("${MSG[@]}" story list --path "$WORK/clean-docs")"
+"${MSG[@]}" story status "$STORY_ID" verificada --path "$WORK/clean-docs" >/dev/null 2>&1 && VERIFY_CODE=0 || VERIFY_CODE=$?
+[[ "$SHOW" == *"Como gestor quiero que ningun producto tenga precio negativo"* && "$SHOW" == *"✔ Precio negativo  (test PriceTests.NegativePriceIsRejected)"* \
+   && "$PLAN" == *"+ stratum rule set Product.Price --min 0"* && "$PLANNED" == *"✔ stratum rule set Product.Price --min 0"* \
+   && "$(grep -c '"min": 0' "$WORK/clean-docs/stratum.json")" -ge 1 && "$(grep -c '^\*\*Estado:\*\* planificada' "$STORY_FILE")" == 1 \
+   && "$DISC_BEFORE" == *"○ La regla de Product Discontinue"* && "$DISC_AFTER" == *"✔ La regla de Product Discontinue"* \
+   && "$LIST" == *"PLANIFICADA (1)"* && "$VERIFY_CODE" != 0 ]] \
+  && pass "story: a story of yours (scenarios, rules, model), its plan applied, its tasks and the test of each scenario" \
+  || { echo "$SHOW"; echo "$PLAN"; echo "$PLANNED"; echo "$DISC_BEFORE" | grep -A3 Tareas; echo "$DISC_AFTER" | grep -A3 Tareas; echo "$LIST"; fail "story"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
@@ -1793,7 +1826,7 @@ pass "studio lists the services of the system"
 # The layout's CSS doesn't leak into Monaco's widgets (a bare .main hid the names in the suggestions).
 grep -q '\.app > \.main {' <<<"$HOME_HTML" && ! grep -qE '^\s*\.main \{' <<<"$HOME_HTML" \
   && pass "studio: the layout's styles don't reach the editor's suggestions" || fail "studio: a bare .main rule (it hides the names in the editor's suggestions)"
-for p in services events spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
+for p in services events stories spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"

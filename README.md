@@ -1841,6 +1841,52 @@ generarla. Para los modelos: `AGENTS.md` les manda a `docs/`, y el servidor MCP 
 `generate_docs` y el prompt **implement_story** (lee una historia, pregunta lo que falte, cambia el modelo si hace falta e
 implementa las reglas con sus tests).
 
+### Historias: desarrollo guiado por la especificación (0.85)
+
+Cada historia de `docs/historias` (las que crea `stratum spec` y las tuyas) pasa por cuatro pasos, y Stratum sabe en cuál
+está cada una sin que tengas que acordarte:
+
+1. **Historia** (tuya): la narrativa (como/quiero/para), las **reglas de negocio** (`- [ ]` / `- [x]`) y los
+   **escenarios** en Gherkin. Lo que queda «por completar» (o un `_(…)_` sin rellenar) es un hueco: es un borrador.
+2. **Plan de modelo** (de Stratum, sin IA): lo que la historia necesita en el modelo, como comandos de Stratum en su
+   sección `## Modelo`, uno por línea y sin `--path`. `stratum story plan` ejecuta cada uno con `--dry-run` y dice cuáles
+   ya están (✔) y cuáles faltan (+); con `--apply` aplica los que faltan y la historia pasa a **planificada**.
+3. **Tareas** (tu código): los archivos tuyos que la historia nombra entre comillas invertidas en `## Para implementarla`
+   (la regla de una operación, un handler, una tarea programada, el `EnsureInvariants` del agregado) y las líneas de
+   `## Tareas`. Una tarea de archivo se marca sola cuando deja de ser el esqueleto que creó Stratum.
+4. **Verificación**: cada escenario con lo que lo comprueba. Los que garantiza el código generado (CRUD, validación,
+   inbox…) ya cuentan; los tuyos, con un test que lo diga:
+
+   ```csharp
+   [Fact]
+   [Trait("Escenario", "BOO-07 · Una reserva que se solapa")]
+   public async Task AnOverlappingBookingIsRejected() { … }
+   ```
+
+   `stratum story check BOO-07 --run` ejecuta esos tests (`dotnet test` con filtro) y, si todo pasa y no quedan tareas
+   ni huecos, la marca **verificada**. Si una verificada deja de pasar, vuelve a implementada.
+
+```bash
+stratum story list                                   # por estado: tareas hechas, escenarios con test, huecos
+stratum story show BOO-07                            # sus cuatro pasos
+stratum story new "Reservar una pista" --path bookings --as jugador --want "…" --so "…"
+stratum story plan BOO-07 [--apply]                  # el modelo que pide
+stratum story check [BOO-07] [--run]                 # sus escenarios (en el CI: sale con 1 si alguna no pasa)
+stratum story status BOO-07 en-curso                 # borrador, planificada, en-curso, implementada
+```
+
+Los estados: **borrador** (con huecos), **planificada** (el modelo ya tiene lo que pide), **en curso**, **implementada**
+y **verificada** (solo la pone `check --run`). Stratum guarda el estado en la línea `**Estado:**` de la historia y sugiere
+el siguiente según lo que ve.
+
+En el Studio, **Historias** (en Sistema): a la izquierda, las historias por estado; a la derecha, la abierta con sus
+cuatro pasos: sus huecos, reglas y escenarios (y un editor para cambiarla), su plan con **Ver el plan** y **Aplicar al
+modelo**, sus tareas con el archivo de cada una, **Implementar con el asistente** (le deja escrita la petición), y
+**Comprobar historia**, que ejecuta los tests. No hace falta IA para nada de esto; el asistente del Studio usa las mismas
+herramientas sin MCP. Para un asistente en tu editor (Claude Code, Copilot, Cursor), el servidor MCP tiene `story_list`,
+`story_get`, `story_new`, `story_plan`, `story_check` y `story_status`, y el prompt **implement_story** sigue los cuatro
+pasos.
+
 ## Asistentes de IA: `stratum mcp`
 
 Stratum es también un servidor [MCP](https://modelcontextprotocol.io): Claude, GitHub Copilot o Cursor cambian tus
@@ -2147,4 +2193,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 80. ✅ Compatibilidad entre versiones (0.82): `stratum events check --against` (los mensajes que aún están en el broker y los servicios de la versión desplegada) y `stratum migration check --against` (la versión desplegada sobre la base de datos migrada: volver atrás), en el CI de cada pull request. Siguiente: el test de vuelta atrás en CI (la versión anterior arrancada sobre la base de datos migrada) y la ventana de compatibilidad (46).
 81. ✅ Hooks de git (0.83): tras un merge, pull o rebase, lo generado que no casa con el modelo se regenera; un push que el CI rechazaría se para (`stratum github hooks`; los añade `publish` y los activa `clone`).
 82. ✅ Studio más ordenado (0.84): menú con buscador (Ctrl K), grupos plegables, el servicio en su bloque y modo solo iconos; Ejecutar con barra de estado fija y pestañas; Servicios en pestañas; el mapa de eventos con filtros y una tabla de 10 filas con scroll.
+83. ✅ Historias, desarrollo guiado por la especificación (0.85): historia → plan de modelo (`## Modelo`, sin IA) → tareas (tu código, que se marcan solas) → verificación (un test por escenario con `[Trait("Escenario", …)]`, `stratum story check --run`). En la CLI (`stratum story`), el MCP y el Studio (**Historias**).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

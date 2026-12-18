@@ -31,20 +31,23 @@ internal static class McpPrompts
         """;
 
     private const string ImplementStory = """
-        Implementa esta historia de usuario de un servicio generado con Stratum:
+        Implementa esta historia de usuario de un servicio generado con Stratum (spec-driven: historia → modelo →
+        tareas → verificación):
 
-        1. Lee la historia con get_specification (service y story) y la especificación del servicio
-           (get_specification con service), y docs/contexto.md si existe.
-        2. Si la historia tiene huecos «por completar» (rol, beneficio, reglas de negocio, qué hace un handler),
-           pregúntamelos antes de escribir código; no los inventes. Cuando te los dé, complétalos en el archivo de la
-           historia (es del usuario) y añade un escenario Gherkin por regla.
-        3. Si falta algo en el modelo (una propiedad, una operación, un evento, una suscripción), cámbialo con las
-           herramientas de Stratum (enséñame el plan y aplica cuando lo apruebe), nunca editando archivos *.g.cs.
-        4. Escribe el código solo donde dice la historia («Para implementarla»): la regla de la operación, el
-           EnsureInvariants del agregado o el handler del evento. Una regla incumplida lanza DomainException (422).
-        5. Añade un test por escenario nuevo en tests/ (archivos o clases nuevas; no edites los *.g.cs) y ejecuta
-           dotnet build y dotnet test en la carpeta del servicio.
-        6. Marca las reglas hechas en la historia y cambia su estado a «implementada».
+        1. Lee la historia con story_get (sus cuatro pasos y su Markdown), la especificación del servicio
+           (get_specification con service) y docs/contexto.md si existe.
+        2. Si tiene huecos «por completar» (rol, beneficio, reglas, escenarios, qué hace un handler), pregúntamelos
+           antes de escribir código; no los inventes. Cuando te los dé, complétalos en la historia (es del usuario) con
+           un escenario Gherkin por regla.
+        3. Si necesita algo en el modelo (una propiedad, una regla de valor, una operación, un evento, una
+           suscripción), escríbelo como comando de stratum en su sección ## Modelo y usa story_plan: enséñame el plan y
+           aplícalo (apply) cuando lo apruebe. Nunca edites archivos *.g.cs.
+        4. Escribe el código de las tareas (story_get, paso 3): la regla de la operación, el EnsureInvariants del
+           agregado, el handler del evento o la tarea programada. Una regla incumplida lanza DomainException (422).
+        5. Un test por escenario en tests/ (archivos o clases nuevas; no edites los *.g.cs) con
+           [Trait("Escenario", "<ID> · <título del escenario>")], y ejecuta story_check con run: true. Si todo pasa, la
+           historia queda verificada; si no, arréglalo y repite.
+        6. Marca las reglas hechas en la historia.
 
         Historia:
         """;

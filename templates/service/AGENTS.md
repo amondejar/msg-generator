@@ -28,6 +28,10 @@ If the service has a `docs/` folder (`stratum spec` creates it), read it before 
 - `docs/historias/*.md`: one user story per entity, operation and subscription, with acceptance criteria in Gherkin.
   Yours: complete what is marked «por completar» (ask the user, don't invent business rules), implement each rule where
   the story says, and add one test per scenario.
+- Spec-driven: `stratum story show <ID>` gives a story's four steps (its gaps, the model commands of its `## Modelo`,
+  the tasks still to write, which scenarios have a test). Put model changes the story needs as stratum commands in its
+  `## Modelo` and apply them with `stratum story plan <ID> --apply`; mark each scenario's test with
+  `[Trait("Escenario", "<ID> · <scenario title>")]` and check it with `stratum story check <ID> --run`.
 
 ## Useful commands
 

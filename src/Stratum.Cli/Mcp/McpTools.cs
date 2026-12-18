@@ -64,6 +64,39 @@ internal sealed class McpTools(string root, string? packageSource)
             "Crea o actualiza docs/ del servicio (o de todos y docs/sistema.g.md si no se indica servicio): especificacion.g.md (de Stratum), contexto.md e historias de usuario (del usuario: se crean una vez, nunca se sobrescriben). Desde entonces cada cambio del modelo mantiene la especificación al día. " + PlanNote,
             new JsonObject { ["service"] = Service("Servicio: su nombre o su carpeta. Vacío: todo el sistema."), ["apply"] = Apply() },
             [], ReadOnly: false),
+        new("story_list", "Historias de usuario",
+            "Las historias de usuario del sistema (spec-driven development), por estado: borrador, planificada, en curso, implementada, verificada. De cada una: servicio, tareas hechas, escenarios comprobados, huecos «por completar» y el estado que sugiere Stratum. Empieza por aquí para saber qué falta.",
+            new JsonObject { ["service"] = Service("Servicio: su nombre o su carpeta. Vacío: todo el sistema.") },
+            [], ReadOnly: true),
+        new("story_get", "Una historia, con sus cuatro pasos",
+            "Una historia por su id (\"BOO-07\"): 1) reglas y escenarios, con los huecos por completar; 2) los comandos de modelo que pide (## Modelo); 3) las tareas (archivos tuyos aún sin escribir y ## Tareas); 4) qué escenarios tienen test ([Trait(\"Escenario\", \"ID · título\")]) y cuáles no. Devuelve también el Markdown de la historia (es del usuario: puedes editarlo con permiso).",
+            new JsonObject { ["story"] = Text("Id de la historia: \"BOO-07\".") },
+            ["story"], ReadOnly: true),
+        new("story_new", "Nueva historia de usuario",
+            "Crea una historia en docs/historias del servicio, con su narrativa (como/quiero/para) y las secciones por completar: escenarios Gherkin, reglas, ## Modelo (comandos de stratum que necesita), ## Tareas. Pregunta al usuario lo que no sepas en vez de inventarlo.",
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["title"] = Text("Título: \"Reservar una pista sin solapes\"."),
+                ["as"] = Text("Rol (Como…)."),
+                ["want"] = Text("Qué quiere (quiero…)."),
+                ["so"] = Text("Para qué (para…)."),
+            }, ["service", "title"], ReadOnly: false),
+        new("story_plan", "Plan del modelo de una historia",
+            "Ejecuta los comandos de ## Modelo de la historia sobre su servicio: sin apply, el plan de cada uno (✔ ya en el modelo, + por aplicar); con apply, aplica los que faltan y la pasa a planificada. Para cambiar lo que pide, edita la sección ## Modelo de la historia (un comando de stratum por línea, sin --path). " + PlanNote,
+            new JsonObject { ["story"] = Text("Id de la historia: \"BOO-07\"."), ["apply"] = Apply() },
+            ["story"], ReadOnly: false),
+        new("story_check", "Comprobar una historia",
+            "Qué escenarios de la historia tienen test. Con run: true ejecuta sus tests (dotnet test con filtro) y, si todos pasan y no quedan tareas ni huecos, la marca verificada. Sin story, todas.",
+            new JsonObject { ["story"] = Text("Id de la historia. Vacío: todas."), ["run"] = Bool("Ejecutar los tests (tarda lo que tarde compilar el servicio).") },
+            [], ReadOnly: false),
+        new("story_status", "Cambiar el estado de una historia",
+            "Pone el estado de la historia: borrador, planificada, en-curso o implementada. «verificada» solo la pone story_check con run.",
+            new JsonObject
+            {
+                ["story"] = Text("Id de la historia."),
+                ["status"] = Enum("Estado.", "borrador", "planificada", "en-curso", "implementada"),
+            }, ["story", "status"], ReadOnly: false),
         new("get_asyncapi", "AsyncAPI del sistema",
             "Especificación AsyncAPI 3.1 (YAML) de los eventos del sistema. Con \"save\": true la guarda en asyncapi.yaml en la carpeta del sistema.",
             new JsonObject { ["save"] = Bool("Guardar asyncapi.yaml en la carpeta del sistema.") }, [], ReadOnly: false),
@@ -514,6 +547,13 @@ internal sealed class McpTools(string root, string? packageSource)
             "verify_generated" => VerifyGenerated(),
             "change_plan" => ChangePlan(args),
             "set_owners" => SetOwners(args, apply),
+            "story_list" => Run(["story", "list", "--path", string.IsNullOrWhiteSpace(args["service"]?.GetValue<string>()) ? root : Folder(args, "service")]),
+            "story_get" => StoryGet(Str(args, "story")),
+            "story_new" => Run(["story", "new", Str(args, "title"), "--path", Folder(args, "service"),
+                .. Optional(args, "as", "--as"), .. Optional(args, "want", "--want"), .. Optional(args, "so", "--so")]),
+            "story_plan" => Run(["story", "plan", Str(args, "story"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
+            "story_check" => StoryCheck(args),
+            "story_status" => Run(["story", "status", Str(args, "story"), Str(args, "status"), "--path", root]),
             "get_asyncapi" => AsyncApi(args["save"]?.GetValue<bool>() ?? false),
             "get_specification" => Specification(args),
             "generate_docs" => Cli(apply, ["spec", "--path", string.IsNullOrWhiteSpace(args["service"]?.GetValue<string>()) ? root : Folder(args, "service")]),
@@ -1217,6 +1257,28 @@ internal sealed class McpTools(string root, string? packageSource)
             throw new StratumException(output.ToString().Trim());
         }
 
+        return new(output.ToString().TrimEnd());
+    }
+
+    private ToolOutcome StoryGet(string id)
+    {
+        var story = UserStories.Find(root, id);
+        var shown = Run(["story", "show", story.Id, "--path", root]);
+        return new(shown.Text + "\n\n--- " + Path.GetRelativePath(root, story.File).Replace('\\', '/') + " ---\n" + File.ReadAllText(story.File));
+    }
+
+    // story_check with run fails (exit 1) when a story doesn't pass: that's an answer, not an error.
+    private ToolOutcome StoryCheck(JsonObject args)
+    {
+        List<string> cli = ["story", "check"];
+        if (args["story"]?.GetValue<string>() is { Length: > 0 } id)
+        {
+            cli.Add(id);
+        }
+
+        cli.AddRange(["--path", root, .. Flag(args, "run", "--run")]);
+        var output = new StringWriter();
+        global::Stratum.Cli.Cli.Run([.. cli], output);
         return new(output.ToString().TrimEnd());
     }
 

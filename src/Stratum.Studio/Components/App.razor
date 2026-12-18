@@ -183,6 +183,32 @@
         .table-tools select { min-height: 38px; }
         .table-tools label.check { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); color: var(--text-2); }
 
+        /* Stories (spec-driven): the list by status on the left, the open story and its four steps on the right. */
+        .stories { display: flex; flex-wrap: wrap; align-items: stretch; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+        .story-list { flex: 1 1 300px; max-width: 380px; display: flex; flex-direction: column; gap: 6px; padding: 16px; background: var(--bar); border-right: 1px solid var(--line); }
+        .story-group { margin: 12px 0 2px; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+        .story-group.warn { color: var(--warn); } .story-group.link { color: var(--link); } .story-group.ok { color: var(--ok); }
+        .story-card { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+        .story-card:hover { border-color: var(--line-2); }
+        .story-card.draft { border-style: dashed; }
+        .story-card.selected { border-color: var(--accent); background: var(--accent-bg); border-style: solid; }
+        .story-card .bar { display: block; height: 5px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
+        .story-card .bar span { display: block; height: 100%; background: var(--accent); }
+        .story-detail { flex: 999 1 560px; min-width: 0; padding: 20px 24px 28px; display: flex; flex-direction: column; gap: 16px; }
+        .steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+        .step { display: flex; flex-direction: column; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+        .step span { font-size: 12px; }
+        .step.done { border-color: #065F46; background: #0E241C; color: var(--ok); }
+        .step.done span { color: #A7F3D0; }
+        .step.active { border-color: var(--accent); background: var(--accent-bg); color: var(--text); }
+        .story-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(400px, 1fr)); gap: 14px; align-items: start; }
+        h3.section { margin: 0; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+        h3.section small { text-transform: none; letter-spacing: 0; font-weight: 400; }
+        ul.checks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+        ul.checks li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+        ul.checks li:last-child { border-bottom: 0; }
+        ul.checks li.done > span:first-child { color: var(--ok); }
+
         /* The menu: search (Ctrl K), the system, groups that fold, the open service in a box of its own, the settings
            at the bottom. "Fold the menu" leaves only the icons (.app.slim). */
         .sidebar > * { flex-shrink: 0; }   /* a long menu scrolls; nothing in it gets squeezed */
@@ -1079,7 +1105,13 @@ copilot login</pre><p>${escape(T("O con Node.js: npm install -g @@github/copilot
                 if (document.getElementById("stratum-assistant")) toggle(true); else setTimeout(restore, 200);
             };
             restore();
-            return { toggle, mount, markdown };
+            // A message to send, written in the input (the user reviews it and presses send): "Implement with the
+            // assistant" in Stories.
+            const draft = (text) => {
+                toggle(true);
+                setTimeout(() => { if (!input) return; input.value = text; resize(); input.focus(); }, 60);
+            };
+            return { toggle, mount, markdown, draft };
         })();
     </script>
 </body>

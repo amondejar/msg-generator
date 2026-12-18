@@ -330,6 +330,39 @@ public sealed partial class Product
         -and (Get-Content $story.FullName -Raw) -like '*mine*') {
         Pass 'spec: a model change updates the specification and adds the new story (the user''s stay)'
     } else { Fail 'spec not kept up to date' }
+    # Stories, spec-driven (0.85): a story of yours with its scenarios, rules and the model it needs; its plan; its tasks
+    # (the generated story of an operation: its rule file, done when it's no longer the skeleton); a test per scenario.
+    $newStory = Get-DotnetOutput $StratumDll story new 'Precio nunca negativo' --as gestor --want 'que ningun producto tenga precio negativo' --so 'no vender a perdidas' --path $cleanDocs
+    $storyRel = ((($newStory -join "`n") -split "`n") | Where-Object { $_ -match '^\S+ (docs/historias/\S+\.md)$' } | Select-Object -First 1) -replace '^\S+ ', ''
+    $storyFile = Join-Path $cleanDocs $storyRel
+    $storyId = ((Split-Path $storyFile -Leaf) -split '-')[0..1] -join '-'
+    $storyText = [System.IO.File]::ReadAllText($storyFile).Replace("`r`n", "`n")
+    $storyText = $storyText.Replace("  Escenario: _(por completar)_`n    Dado " + [char]0x2026 + "`n    Cuando " + [char]0x2026 + "`n    Entonces " + [char]0x2026, "  Escenario: Precio negativo`n    Cuando creo un producto con precio -1`n    Entonces la respuesta es 400")
+    $storyText = $storyText.Replace("- [ ] _(por completar: cada regla, con su escenario arriba)_", "- [x] El precio es 0 o mas")
+    $storyText = $storyText.Replace('# stratum entity update Booking --props "' + [char]0x2026 + '"' + "`n", "stratum rule set Product.Price --min 0`n")
+    [System.IO.File]::WriteAllText($storyFile, $storyText)
+    $storyTests = Join-Path $cleanDocs 'tests\Catalog.Api.Tests\Stories'
+    New-Item -ItemType Directory -Path $storyTests -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $storyTests 'PriceTests.cs'), "namespace Catalog.Api.Tests.Stories;`npublic sealed class PriceTests`n{`n    [Fact]`n    [Trait(`"Escenario`", `"$storyId " + [char]0x00B7 + " Precio negativo`")]`n    public void NegativePriceIsRejected() { }`n}`n")
+    $show = (Get-DotnetOutput $StratumDll story show $storyId --path $cleanDocs) -join "`n"
+    $plan = (Get-DotnetOutput $StratumDll story plan $storyId --path $cleanDocs) -join "`n"
+    Invoke-Dotnet $StratumDll story plan $storyId --apply --path $cleanDocs
+    $planned = (Get-DotnetOutput $StratumDll story plan $storyId --path $cleanDocs) -join "`n"
+    $discId = (($story.Name) -split '-')[0..1] -join '-'
+    $discBefore = (Get-DotnetOutput $StratumDll story show $discId --path $cleanDocs) -join "`n"
+    $rule = Join-Path $cleanDocs 'src\Catalog.Domain\Products\Product.Discontinue.cs'
+    [System.IO.File]::WriteAllText($rule, ([regex]'// 1\. Check the rule;[^\n]*').Replace([System.IO.File]::ReadAllText($rule), 'if (string.IsNullOrWhiteSpace(reason)) throw new DomainException("Falta el motivo.");', 1))
+    $discAfter = (Get-DotnetOutput $StratumDll story show $discId --path $cleanDocs) -join "`n"
+    $list = (Get-DotnetOutput $StratumDll story list --path $cleanDocs) -join "`n"
+    $null = Get-DotnetOutput $StratumDll story status $storyId verificada --path $cleanDocs   # expected to fail
+    $verifyCode = $LASTEXITCODE
+    if ($show -like '*Como gestor quiero que ningun producto tenga precio negativo*' -and $show -like '*Precio negativo  (test PriceTests.NegativePriceIsRejected)*' `
+        -and $plan -like '*+ stratum rule set Product.Price --min 0*' -and $planned -like '*stratum rule set Product.Price --min 0*' -and $planned -notlike '*+ stratum rule set*' `
+        -and ([System.IO.File]::ReadAllText($storyFile)) -match '(?m)^\*\*Estado:\*\* planificada' `
+        -and $discBefore -like '*La regla de Product Discontinue*' -and $discAfter -notlike ('*' + [char]0x25CB + ' La regla de Product Discontinue*') `
+        -and $list -like '*PLANIFICADA (1)*' -and $verifyCode -ne 0) {
+        Pass 'story: a story of yours (scenarios, rules, model), its plan applied, its tasks and the test of each scenario'
+    } else { $show; $plan; $planned; $discAfter; $list; Fail 'story' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `
@@ -1791,7 +1824,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
+    foreach ($p in 'services', 'events', 'stories', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }

@@ -1,0 +1,511 @@
+@page "/stories"
+@using System.Text.Json.Nodes
+@using Stratum.Studio.Assistant
+@inject StudioState State
+@inject IEnumerable<IStratumTools> StratumTools
+@inject IJSRuntime JS
+
+<PageTitle>@L("Historias", "Stories") · Stratum Studio</PageTitle>
+
+@* Spec-driven development (0.85): each story of docs/historias goes through four steps. 1) Its rules and scenarios
+   (yours). 2) The model it needs: its "## Modelo" commands, which become the plan (the CLI's, through the tools).
+   3) The tasks: the files of yours it names that are still Stratum's skeleton, and its "## Tareas". 4) The check: each
+   scenario with its test ([Trait("Escenario", "ID · título")]), run with dotnet test. See UserStories (Core). *@
+<main class="content wide">
+    <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 16px">
+        <div>
+            <h1>@L("Historias", "Stories")</h1>
+            <p class="lead">@L(@<text>Del qué al código verificado: cada historia con sus reglas y escenarios, el modelo que necesita, lo que queda por escribir y qué escenarios pasan sus tests. Son los archivos de <span class="mono">docs/historias</span> de cada servicio.</text>, @<text>From the what to verified code: each story with its rules and scenarios, the model it needs, what's left to write and which scenarios pass their tests. They're the files in each service's <span class="mono">docs/historias</span>.</text>)</p>
+        </div>
+        <button type="button" class="btn btn-primary" @onclick="() => creating = !creating"><Icon Name="plus" Size="16" /> @L("Nueva historia", "New story")</button>
+    </div>
+
+    @if (creating)
+    {
+        <div class="card stack" style="gap: 12px">
+            <div class="form-grid">
+                <label class="field">
+                    @L("Servicio", "Service")
+                    <select @bind="newService">
+                        @foreach (var service in State.Services)
+                        {
+                            <option value="@service.Directory">@service.Definition.Service.Name</option>
+                        }
+                    </select>
+                </label>
+                <label class="field">
+                    @L("Título", "Title")
+                    <input type="text" placeholder="@L("Reservar una pista sin solapes", "Book a court with no overlaps")" @bind="newTitle" @bind:event="oninput" />
+                </label>
+            </div>
+            <div class="form-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr))">
+                <label class="field">@L("Como…", "As a…")<input type="text" placeholder="@L("jugador", "player")" @bind="newRole" /></label>
+                <label class="field">@L("quiero…", "I want…")<input type="text" placeholder="@L("reservar una pista libre", "to book a free court")" @bind="newWant" /></label>
+                <label class="field">@L("para…", "so that…")<input type="text" placeholder="@L("no encontrármela ocupada", "it isn't taken when I arrive")" @bind="newBenefit" /></label>
+            </div>
+            <div class="row" style="justify-content: space-between">
+                <span class="hint">@L("Lo que dejes vacío queda «por completar» en la historia: es un borrador hasta que lo completes.", "What you leave empty stays «por completar» in the story: it's a draft until you fill it in.")</span>
+                <button type="button" class="btn btn-primary" disabled="@(string.IsNullOrWhiteSpace(newTitle) || State.Services.Count == 0)" @onclick="Create">@L("Crear historia", "Create story")</button>
+            </div>
+        </div>
+    }
+
+    @if (message is not null)
+    {
+        <div class="msg ok" role="status">@message</div>
+    }
+    @if (error is not null)
+    {
+        <div class="msg err" role="alert">@error</div>
+    }
+
+    @if (stories.Count == 0)
+    {
+        <div class="card stack">
+            <b>@L("Todavía no hay historias.", "No stories yet.")</b>
+            <span class="hint">@L(@<text>Crea la primera con <b>Nueva historia</b>, o genera la documentación de un servicio (<b>Especificación</b>): escribe una historia por entidad, operación y suscripción.</text>, @<text>Create the first one with <b>New story</b>, or generate a service's documentation (<b>Specification</b>): it writes a story per entity, operation and subscription.</text>)</span>
+        </div>
+    }
+    else
+    {
+        <div class="stories">
+            <section class="story-list" aria-label="@L("Historias por estado", "Stories by status")">
+                <label class="nav-search" style="margin: 0 0 6px">
+                    <Icon Name="search" Size="15" />
+                    <input type="search" placeholder="@L("Buscar historias…", "Search stories…")" aria-label="@L("Buscar historias", "Search stories")" @bind="query" @bind:event="oninput" />
+                </label>
+                @foreach (var group in Shown.GroupBy(s => s.Status).OrderBy(g => Order(g.Key)))
+                {
+                    <h2 class="story-group @StatusClass(group.Key)">@Status(group.Key) · @group.Count()</h2>
+                    @foreach (var story in group)
+                    {
+                        <button type="button" class="story-card @(story.Id == selectedId ? "selected" : null) @(story.Status == StoryStatus.Draft ? "draft" : null)"
+                                aria-pressed="@(story.Id == selectedId ? "true" : "false")" @onclick="() => Select(story.Id)">
+                            <span class="row" style="justify-content: space-between; gap: 8px; flex-wrap: nowrap"><b>@story.Title</b><span class="mono hint" style="white-space: nowrap">@story.Id</span></span>
+                            <small class="hint">
+                                @story.Service · @L($"{story.TasksDone} de {story.Tasks.Count} tareas", $"{story.TasksDone} of {story.Tasks.Count} tasks") · @L($"{story.ScenariosCovered} de {story.Scenarios.Count} escenarios", $"{story.ScenariosCovered} of {story.Scenarios.Count} scenarios")
+                                @if (story.Holes.Count > 0)
+                                {
+                                    <span style="color: var(--warn)"> · @L($"{story.Holes.Count} hueco(s)", $"{story.Holes.Count} gap(s)")</span>
+                                }
+                            </small>
+                            @if (Progress(story) is > 0 and < 100 and var progress)
+                            {
+                                <span class="bar" aria-hidden="true"><span style="width: @(progress)%"></span></span>
+                            }
+                        </button>
+                    }
+                }
+            </section>
+
+            @if (Selected is { } s)
+            {
+                <section class="story-detail" aria-label="@s.Id">
+                    <div class="row" style="justify-content: space-between; align-items: flex-start">
+                        <div class="stack" style="gap: 2px; flex: 1 1 380px">
+                            <span class="mono hint">@s.Id · @s.Service · @Relative(s)</span>
+                            <h2 style="margin: 0; font-size: 22px; letter-spacing: -0.02em">@s.Title</h2>
+                            @if (s.Narrative is not null)
+                            {
+                                <p class="lead" style="color: var(--text-2)">@((MarkupString)Narrative(s.Narrative))</p>
+                            }
+                        </div>
+                        <div class="row" style="gap: 8px">
+                            @if (s.Suggested != s.Status)
+                            {
+                                <span class="hint">@L("Stratum sugiere:", "Stratum suggests:") <b>@One(s.Suggested)</b></span>
+                            }
+                            <select aria-label="@L("Estado de la historia", "Story status")" value="@s.Status" @onchange="e => SetStatus(s, e.Value?.ToString())" style="min-height: 36px">
+                                @foreach (var status in Enum.GetValues<StoryStatus>().Where(v => v != StoryStatus.Verified || s.Status == StoryStatus.Verified))
+                                {
+                                    <option value="@status">@One(status)</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+
+                    <ol class="steps" aria-label="@L("Pasos de la historia", "Steps of the story")">
+                        @foreach (var (number, title, detail, state) in Steps(s))
+                        {
+                            <li class="step @state"><b>@(state == "done" ? "✔ " : null)@number · @title</b><span>@detail</span></li>
+                        }
+                    </ol>
+
+                    <div class="story-grid">
+                        <article class="card stack" style="gap: 10px">
+                            <h3 class="section">1 · @L("Reglas y escenarios", "Rules and scenarios") <small class="hint">@L("(los escribes tú)", "(you write them)")</small></h3>
+                            @if (s.Holes.Count > 0)
+                            {
+                                <div class="msg warn" style="white-space: normal">
+                                    <b>@L($"{s.Holes.Count} hueco(s) por completar", $"{s.Holes.Count} gap(s) to fill in")</b>
+                                    <ul style="margin: 6px 0 0; padding-left: 18px">
+                                        @foreach (var hole in s.Holes.Take(6))
+                                        {
+                                            <li>@Plain(hole)</li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+                            @if (s.Rules.Count > 0)
+                            {
+                                <ul class="checks">
+                                    @foreach (var rule in s.Rules)
+                                    {
+                                        <li class="@(rule.Done ? "done" : null)"><span aria-hidden="true">@(rule.Done ? "☑" : "☐")</span> @Plain(rule.Text)</li>
+                                    }
+                                </ul>
+                            }
+                            <div class="stack" style="gap: 4px">
+                                @foreach (var scenario in s.Scenarios)
+                                {
+                                    <span class="mono" style="font-size: 13px"><span style="color: var(--link)">@L("Escenario:", "Scenario:")</span> @Plain(scenario.Title)</span>
+                                }
+                            </div>
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" @onclick="() => ToggleEdit(s)">@(editing ? L("Cerrar el editor", "Close the editor") : L("Editar aquí", "Edit here"))</button>
+                                <OpenInEditor Path="@s.File" Compact="true" />
+                            </div>
+                            @if (editing)
+                            {
+                                <textarea class="code-editor" style="min-height: 360px" aria-label="@L("Markdown de la historia", "The story's Markdown")" @bind="text"></textarea>
+                                <div class="row" style="gap: 8px">
+                                    <button type="button" class="btn btn-primary" @onclick="() => Save(s)">@L("Guardar", "Save")</button>
+                                    <span class="hint">@L("Es tu archivo: Stratum solo lo lee (y cambia su línea **Estado:**).", "It's your file: Stratum only reads it (and changes its **Estado:** line).")</span>
+                                </div>
+                            }
+                        </article>
+
+                        <article class="card stack" style="gap: 10px">
+                            <h3 class="section">2 · @L("Plan de modelo", "Model plan") <small class="hint">@L("(lo calcula Stratum, sin IA)", "(Stratum works it out, no AI)")</small></h3>
+                            @if (s.ModelCommands.Count == 0)
+                            {
+                                <span class="hint">@L(@<text>La historia no pide cambios en el modelo. Si necesita un dato, una regla de valor, una operación o un evento, añade su comando de stratum en <b>## Modelo</b> (uno por línea, sin <span class="mono">--path</span>).</text>, @<text>The story asks for no model changes. If it needs a property, a value rule, an operation or an event, add its stratum command under <b>## Modelo</b> (one per line, no <span class="mono">--path</span>).</text>)</span>
+                            }
+                            else
+                            {
+                                <div class="stack mono" style="gap: 4px; font-size: 13px">
+                                    @foreach (var command in s.ModelCommands)
+                                    {
+                                        <span>· @command</span>
+                                    }
+                                </div>
+                                <div class="row" style="gap: 8px">
+                                    <button type="button" class="btn" disabled="@(Tools is null || busy)" @onclick="() => Plan(s, apply: false)">@L("Ver el plan", "See the plan")</button>
+                                    <button type="button" class="btn btn-primary" disabled="@(Tools is null || busy || planOutput is null || !planPending)" @onclick="() => Plan(s, apply: true)">@L("Aplicar al modelo", "Apply to the model")</button>
+                                </div>
+                                @if (planOutput is not null)
+                                {
+                                    <pre class="code" style="max-height: 280px; font-size: 12px; border: 1px solid var(--line); border-radius: 8px">@planOutput</pre>
+                                }
+                            }
+                        </article>
+
+                        <article class="card stack" style="gap: 10px">
+                            <h3 class="section">3 · @L("Tareas", "Tasks") <small class="hint">@L("(lo que Stratum no genera: tu código)", "(what Stratum doesn't generate: your code)")</small></h3>
+                            @if (s.Tasks.Count == 0)
+                            {
+                                <span class="hint">@L(@<text>Ninguna. Nombra en <b>## Para implementarla</b> los archivos tuyos que tocar (entre comillas invertidas) o apúntalas en <b>## Tareas</b>.</text>, @<text>None. Name the files of yours to change under <b>## Para implementarla</b> (in backticks) or list them under <b>## Tareas</b>.</text>)</span>
+                            }
+                            <ul class="checks">
+                                @foreach (var task in s.Tasks)
+                                {
+                                    <li class="@(task.Done ? "done" : null)">
+                                        <span aria-hidden="true">@(task.Done ? "☑" : "☐")</span>
+                                        <span style="flex: 1 1 auto">@Plain(task.Text) @if (task.Path is not null) {<small class="mono hint"> · @task.Path</small>}</span>
+                                        @if (task.Path is not null)
+                                        {
+                                            <OpenInEditor Path="@Path.Combine(s.ServiceDirectory, task.Path)" Compact="true" />
+                                        }
+                                    </li>
+                                }
+                            </ul>
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" @onclick="() => AskAssistant(s)"><Icon Name="assistant" Size="15" /> @L("Implementar con el asistente", "Implement with the assistant")</button>
+                                <a class="btn" href="@($"/window/code?folder={Uri.EscapeDataString(s.ServiceDirectory)}")" target="_blank" onclick="return window.stratumCodeWindow.fromLink(this)" style="text-decoration: none">@L("Código en ventana ⧉", "Code in a window ⧉")</a>
+                            </div>
+                            <span class="hint">@L("Una tarea de archivo se marca sola cuando deja de ser el esqueleto que creó Stratum.", "A file task ticks itself when it's no longer the skeleton Stratum created.")</span>
+                        </article>
+
+                        <article class="card stack" style="gap: 10px">
+                            <h3 class="section">4 · @L("Verificación", "Check") <small class="hint">@L("(cada escenario, su test)", "(each scenario, its test)")</small></h3>
+                            <div class="stack" style="gap: 6px">
+                                @foreach (var scenario in s.Scenarios)
+                                {
+                                    var result = check?.Results.FirstOrDefault(r => r.Title == scenario.Title);
+                                    <span>
+                                        <b style="color: @(result?.Passed switch { true => "var(--ok)", false => "var(--err)", _ => scenario.Coverage == ScenarioCoverage.Missing ? "var(--muted)" : "var(--text-2)" })">@(result?.Passed switch { true => "✔", false => "✕", _ => scenario.Coverage == ScenarioCoverage.Missing ? "—" : "○" })</b>
+                                        @Plain(scenario.Title)
+                                        <small class="hint">
+                                            · @(result?.Detail ?? scenario.Coverage switch
+                                            {
+                                                ScenarioCoverage.Test => $"{scenario.Test!.Class}.{scenario.Test.Method}",
+                                                ScenarioCoverage.Generated => L("tests del código generado", "tests of the generated code"),
+                                                _ => L("sin test", "no test"),
+                                            })
+                                        </small>
+                                    </span>
+                                }
+                            </div>
+                            @if (s.Scenarios.Any(x => x.Coverage == ScenarioCoverage.Missing))
+                            {
+                                <span class="hint">@L(@<text>Para cubrir un escenario: un test con <span class="mono">[Trait("Escenario", "@s.Id · título")]</span>.</text>, @<text>To cover a scenario: a test with <span class="mono">[Trait("Escenario", "@s.Id · title")]</span>.</text>)</span>
+                            }
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" disabled="@(busy || s.Scenarios.Count == 0)" @onclick="() => Check(s)">@(busy && checking ? L("Ejecutando los tests…", "Running the tests…") : L("▶ Comprobar historia", "▶ Check story"))</button>
+                                @if (check is { Verified: true })
+                                {
+                                    <span style="color: var(--ok); font-weight: 600">✔ @L("Verificada", "Verified")</span>
+                                }
+                            </div>
+                            @if (check is { Verified: false, Output.Length: > 0 } && check.Results.Any(r => r.Passed is false))
+                            {
+                                <details><summary class="hint">@L("Salida de dotnet test", "dotnet test output")</summary><pre class="code" style="max-height: 240px; font-size: 12px">@check.Output</pre></details>
+                            }
+                        </article>
+                    </div>
+                </section>
+            }
+        </div>
+    }
+</main>
+
+@code {
+    private List<UserStory> stories = [];
+    private string? selectedId;
+    private string query = string.Empty;
+    private bool creating;
+    private string newService = string.Empty, newTitle = string.Empty, newRole = string.Empty, newWant = string.Empty, newBenefit = string.Empty;
+    private bool editing;
+    private string text = string.Empty;
+    private string? planOutput;
+    private bool planPending;
+    private StoryCheck? check;
+    private bool busy, checking;
+    private string? message, error;
+
+    /// <summary>"?id=BOO-07" opens that story.</summary>
+    [SupplyParameterFromQuery(Name = "id")]
+    public string? IdQuery { get; set; }
+
+    private IStratumTools? Tools => StratumTools.FirstOrDefault();
+
+    private UserStory? Selected => stories.FirstOrDefault(s => s.Id == selectedId);
+
+    private IEnumerable<UserStory> Shown => query.Trim().Length == 0
+        ? stories
+        : stories.Where(s => s.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) || s.Id.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
+                             || s.Service.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override void OnParametersSet()
+    {
+        Load();
+        if (IdQuery is { } id && stories.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)))
+        {
+            selectedId = stories.First(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase)).Id;
+        }
+
+        newService = newService.Length > 0 ? newService : State.Current is { IsNew: false } open ? open.Directory : State.Services.FirstOrDefault()?.Directory ?? string.Empty;
+    }
+
+    private void Load()
+    {
+        try
+        {
+            stories = [.. UserStories.List(State.Workspace)];
+        }
+        catch (StratumException ex)
+        {
+            stories = [];
+            error = ex.Message;
+        }
+
+        // The one in progress first: that's where the work is.
+        selectedId ??= stories.OrderBy(s => Order(s.Status)).FirstOrDefault()?.Id;
+    }
+
+    private void Select(string id)
+    {
+        selectedId = id;
+        editing = false;
+        planOutput = null;
+        check = null;
+        message = error = null;
+    }
+
+    private void Create()
+    {
+        error = message = null;
+        try
+        {
+            var service = State.Services.First(s => s.Directory == newService);
+            var full = State.FullPath(service.Directory);
+            var file = UserStories.Create(full, service.Definition, newTitle, newRole, newWant, newBenefit);
+            Load();
+            selectedId = stories.FirstOrDefault(s => s.File == Path.Combine(full, file))?.Id ?? selectedId;
+            creating = false;
+            newTitle = newRole = newWant = newBenefit = string.Empty;
+            message = L($"✔ {file}: complétala (escenarios, reglas, el modelo que necesita).", $"✔ {file}: fill it in (scenarios, rules, the model it needs).");
+            if (Selected is { } s)
+            {
+                ToggleEdit(s);
+            }
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or InvalidOperationException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void ToggleEdit(UserStory story)
+    {
+        editing = !editing;
+        text = editing ? File.ReadAllText(story.File) : string.Empty;
+    }
+
+    private void Save(UserStory story)
+    {
+        File.WriteAllText(story.File, text);
+        Load();
+        planOutput = null;
+        message = L("✔ Historia guardada.", "✔ Story saved.");
+    }
+
+    private void SetStatus(UserStory story, string? value)
+    {
+        if (Enum.TryParse<StoryStatus>(value, out var status) && status != StoryStatus.Verified)
+        {
+            UserStories.SetStatus(story, status);
+            Load();
+        }
+    }
+
+    // Through the CLI's own command (stratum story plan), the same as the MCP's tool.
+    private async Task Plan(UserStory story, bool apply)
+    {
+        busy = true;
+        error = message = null;
+        try
+        {
+            var tools = Tools!;
+            var output = await Task.Run(() => tools.Call("story_plan", new JsonObject { ["story"] = story.Id, ["apply"] = apply }));
+            planOutput = output;
+            planPending = output.Contains("por aplicar", StringComparison.Ordinal);
+            if (apply)
+            {
+                State.Reload();
+                Load();
+                message = L("✔ El modelo tiene lo que pide la historia. Si cambian tablas, crea la migración en Datos y migraciones.", "✔ The model has what the story asks for. If tables change, create the migration in Data and migrations.");
+            }
+        }
+        catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Check(UserStory story)
+    {
+        busy = checking = true;
+        error = message = null;
+        try
+        {
+            check = await Task.Run(() => UserStories.Check(story));
+            if (check.Verified && story.Status != StoryStatus.Verified)
+            {
+                UserStories.SetStatus(story, StoryStatus.Verified);
+            }
+            else if (!check.Verified && story.Status == StoryStatus.Verified)
+            {
+                UserStories.SetStatus(story, StoryStatus.Implemented);
+            }
+
+            var kept = check;
+            Load();
+            check = kept;
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or InvalidOperationException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = checking = false;
+        }
+    }
+
+    private async Task AskAssistant(UserStory story) =>
+        await JS.InvokeVoidAsync("stratumAssistant.draft",
+            L($"Implementa la historia {story.Id} ({story.Title}) del servicio {story.Service}: léela con story_get, pregúntame sus huecos, aplica su plan de modelo con story_plan cuando lo apruebe, escribe sus tareas y un test por escenario, y compruébala con story_check.",
+              $"Implement story {story.Id} ({story.Title}) of the service {story.Service}: read it with story_get, ask me about its gaps, apply its model plan with story_plan once I approve it, write its tasks and a test per scenario, and check it with story_check."));
+
+    private IEnumerable<(int Number, string Title, string Detail, string State)> Steps(UserStory s)
+    {
+        var storyDone = s.Holes.Count == 0 && s.Scenarios.Count > 0;
+        var modelDone = s.ModelCommands.Count == 0 || Order(s.Status) >= Order(StoryStatus.Planned) && s.Status != StoryStatus.Draft;
+        var tasksDone = s.TasksDone == s.Tasks.Count;
+        var verified = s.Status == StoryStatus.Verified;
+        var states = new[] { storyDone, modelDone && storyDone, tasksDone && modelDone && storyDone, verified };
+        var active = Array.IndexOf(states, false);
+        string State(int i) => states[i] ? "done" : i == active ? "active" : "todo";
+        yield return (1, L("Historia", "Story"), s.Holes.Count > 0 ? L($"{s.Holes.Count} hueco(s)", $"{s.Holes.Count} gap(s)") : L($"{s.Rules.Count} reglas, {s.Scenarios.Count} escenarios", $"{s.Rules.Count} rules, {s.Scenarios.Count} scenarios"), State(0));
+        yield return (2, L("Plan de modelo", "Model plan"), s.ModelCommands.Count == 0 ? L("sin cambios", "no changes") : L($"{s.ModelCommands.Count} comando(s)", $"{s.ModelCommands.Count} command(s)"), State(1));
+        yield return (3, L("Tareas", "Tasks"), L($"{s.TasksDone} de {s.Tasks.Count} hechas", $"{s.TasksDone} of {s.Tasks.Count} done"), State(2));
+        yield return (4, L("Verificación", "Check"), L($"{s.ScenariosCovered} de {s.Scenarios.Count} con test", $"{s.ScenariosCovered} of {s.Scenarios.Count} with a test"), State(3));
+    }
+
+    private static int Order(StoryStatus status) => status switch
+    {
+        StoryStatus.InProgress => 0,
+        StoryStatus.Planned => 1,
+        StoryStatus.Draft => 2,
+        StoryStatus.Implemented => 3,
+        _ => 4,
+    };
+
+    private static int Progress(UserStory s)
+    {
+        var total = s.Tasks.Count + s.Scenarios.Count;
+        return total == 0 ? 0 : (s.TasksDone + s.ScenariosCovered) * 100 / total;
+    }
+
+    private static string Status(StoryStatus status) => status switch
+    {
+        StoryStatus.Draft => L("Borradores", "Drafts"),
+        StoryStatus.Planned => L("Planificadas", "Planned"),
+        StoryStatus.InProgress => L("En curso", "In progress"),
+        StoryStatus.Implemented => L("Implementadas", "Implemented"),
+        _ => L("Verificadas", "Verified"),
+    };
+
+    // One story's status (the groups say it in plural).
+    private static string One(StoryStatus status) => status switch
+    {
+        StoryStatus.Draft => L("Borrador", "Draft"),
+        StoryStatus.Planned => L("Planificada", "Planned"),
+        StoryStatus.InProgress => L("En curso", "In progress"),
+        StoryStatus.Implemented => L("Implementada", "Implemented"),
+        _ => L("Verificada", "Verified"),
+    };
+
+    private static string StatusClass(StoryStatus status) => status switch
+    {
+        StoryStatus.InProgress => "warn",
+        StoryStatus.Planned => "link",
+        StoryStatus.Verified => "ok",
+        _ => null!,
+    };
+
+    private string Relative(UserStory s) => Path.GetRelativePath(State.Workspace, s.File).Replace('\\', '/');
+
+    // Markdown's emphasis and links, as plain text (the story's own words; a link keeps its text).
+    private static string Plain(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text.Replace("**", string.Empty, StringComparison.Ordinal), @"\[([^\]]+)\]\([^)]*\)", "$1").Replace("_(", "(", StringComparison.Ordinal).Replace(")_", ")", StringComparison.Ordinal).Replace("`", string.Empty, StringComparison.Ordinal);
+
+    // "**Como** jugador **quiero** …": the three words in bold, the rest as written (escaped).
+    private static string Narrative(string line) =>
+        System.Text.RegularExpressions.Regex.Replace(System.Net.WebUtility.HtmlEncode(Plain(line)), @"\b(Como|quiero|para)\b", "<b>$1</b>");
+}

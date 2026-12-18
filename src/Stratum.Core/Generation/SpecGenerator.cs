@@ -47,7 +47,7 @@ public static partial class SpecGenerator
             }
 
             var id = $"{code}-{number:00}";
-            files.Add(new SpecFile($"{StoriesFolder}/{id}-{slug}.md", $"# {id} · {title}\n\n{content}", Generated: false));
+            files.Add(new SpecFile($"{StoriesFolder}/{id}-{slug}.md", $"# {id} · {title}\n\n{content.Replace("{{ID}}", id, StringComparison.Ordinal)}", Generated: false));
         }
 
         return files;
@@ -86,6 +86,21 @@ public static partial class SpecGenerator
     }
 
     private static string Normalize(string text) => text.Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The scenarios of the stories Stratum writes from the model that the generated code and its tests already cover
+    /// (the ones still "por completar" depend on your rules, so they don't count).
+    /// </summary>
+    internal static IReadOnlySet<string> GeneratedScenarios(ServiceDefinition definition) =>
+        Stories(definition)
+            .SelectMany(s => UserStories.ScenarioBlocks(s.Content))
+            .Where(b => !b.Body.Contains("por completar", StringComparison.OrdinalIgnoreCase))
+            .Select(b => b.Title)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>The number of the next story of the service (after the highest one it has).</summary>
+    internal static int NextStoryNumber(string directory, string code) =>
+        ExistingStories(directory, code) is { Count: > 0 } existing ? existing.Values.Max() + 1 : 1;
 
     private static Dictionary<string, int> ExistingStories(string directory, string code)
     {
@@ -845,7 +860,8 @@ public static partial class SpecGenerator
         s.AppendLine("## Para implementarla");
         s.AppendLine();
         s.AppendLine($"- Las reglas van en {where}.");
-        s.AppendLine("- Un test por escenario en `tests/` (los del código generado ya existen: añade los de las reglas).");
+        s.AppendLine("- Un test por escenario en `tests/` (los del código generado ya existen: añade los de las reglas), con");
+        s.AppendLine("  `[Trait(\"Escenario\", \"{{ID}} · <título del escenario>\")]`: así `stratum story check {{ID}} --run` sabe qué comprueba.");
         s.AppendLine("- Si hace falta un dato, una operación o un evento nuevo, cámbialo en el modelo con `stratum` (CLI, Studio o MCP), no en el código generado.");
     }
 

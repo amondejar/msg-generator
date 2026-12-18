@@ -147,6 +147,10 @@ internal static partial class Cli
                                                  Tareas programadas: código tuyo cada intervalo (30s, 5m, 1h, 1d, 1h30m)
           stratum spec [--path <servicio o sistema>] [--dry-run]
                                                  Especificación e historias de usuario en docs/ (para personas y modelos)
+          stratum story list | show <ID> | new "<título>" [--as <rol>] [--want <qué>] [--so <beneficio>]
+                      | plan <ID> [--apply] | check [<ID>] [--run] | status <ID> <estado>  [--path <servicio o sistema>]
+                                                 Historias (spec-driven): reglas y escenarios, el plan del modelo, las
+                                                 tareas que quedan y la verificación de cada escenario con sus tests
           stratum --version
 
         Opciones:
@@ -255,6 +259,7 @@ internal static partial class Cli
             "type" => Types(args[1..], output),
             "valueobject" or "value-object" or "vo" => Types(args[1..], output, valueObjects: true),
             "spec" => Spec(args[1..], output),
+            "story" or "stories" => Story(args[1..], output),
             "relation" => RelationCommand(args[1..], output),
             "rule" => RuleCommand(args[1..], output),
             "replica" => ReplicaCommand(args[1..], output),
@@ -4395,6 +4400,378 @@ internal static partial class Cli
     /// "stratum spec": the documentation of a service (docs/especificacion.g.md, contexto.md, historias/) or, in the
     /// system folder, of every service plus docs/sistema.g.md. From then on every change keeps it up to date.
     /// </summary>
+    /// <summary>One model command of a story and what it does to the model now: nothing (already there), a plan, or an error.</summary>
+    /// <param name="Applied">True when the model already has it.</param>
+    public sealed record StoryPlanStep(string Command, bool Applied, bool Failed, string Output);
+
+    /// <summary>
+    /// "stratum story": spec-driven development (0.85). Each story (docs/historias of a service) goes through four steps:
+    /// its rules and scenarios (yours), the model it needs (its "## Modelo" commands → the plan), the tasks (the files of
+    /// yours it names, the "## Tareas") and the check (each scenario with its test).
+    /// </summary>
+    private static int Story(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum story list | show <ID> | new \"<título>\" [--as <rol>] [--want <qué>] [--so <beneficio>] | plan <ID> [--apply] | check [<ID>] [--run] | status <ID> <estado>  [--path <servicio o sistema>]";
+        if (args.Length == 0)
+        {
+            throw new StratumException(usage);
+        }
+
+        var path = ".";
+        string? role = null, want = null, benefit = null;
+        var apply = false;
+        var run = false;
+        var positional = new List<string>();
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path":
+                    path = Value(args, ref i, args[i]);
+                    break;
+                case "--as":
+                    role = Value(args, ref i, args[i]);
+                    break;
+                case "--want":
+                    want = Value(args, ref i, args[i]);
+                    break;
+                case "--so":
+                    benefit = Value(args, ref i, args[i]);
+                    break;
+                case "--apply":
+                    apply = true;
+                    break;
+                case "--run":
+                    run = true;
+                    break;
+                case var flag when flag.StartsWith("--", StringComparison.Ordinal):
+                    throw new StratumException($"Argumento inesperado '{flag}'. {usage}");
+                default:
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        switch (args[0])
+        {
+            case "list":
+            {
+                var stories = UserStories.List(path);
+                if (stories.Count == 0)
+                {
+                    output.WriteLine("Ninguna historia todavía. Crea una con stratum story new \"<título>\" --path <servicio> (o stratum spec, que escribe una por entidad, operación y suscripción).");
+                    return 0;
+                }
+
+                foreach (var group in stories.GroupBy(s => s.Status).OrderBy(g => g.Key))
+                {
+                    output.WriteLine($"{UserStories.Name(group.Key).ToUpperInvariant()} ({group.Count()})");
+                    foreach (var story in group)
+                    {
+                        var holes = story.Holes.Count > 0 ? $" · {story.Holes.Count} hueco(s)" : string.Empty;
+                        var suggested = story.Suggested != story.Status ? $" · Stratum sugiere: {UserStories.Name(story.Suggested)}" : string.Empty;
+                        output.WriteLine($"  {story.Id,-8} {story.Title}  [{story.Service} · tareas {story.TasksDone}/{story.Tasks.Count} · escenarios {story.ScenariosCovered}/{story.Scenarios.Count}{holes}{suggested}]");
+                    }
+                }
+
+                return 0;
+            }
+
+            case "show":
+                PrintStory(output, UserStories.Find(path, One(positional, "show <ID>")));
+                return 0;
+
+            case "new":
+            {
+                var title = One(positional, "new \"<título>\"");
+                var full = Path.GetFullPath(path);
+                if (ServiceGenerator.FindDefinition(full) is null)
+                {
+                    throw new StratumException("Una historia es de un servicio: indica cuál con --path <servicio>.");
+                }
+
+                var file = UserStories.Create(full, ServicePlanner.Load(full), title, role, want, benefit);
+                output.WriteLine($"✔ {file}");
+                output.WriteLine("  Complétala (reglas, escenarios, el modelo que necesita) y mira lo que queda con: stratum story show " + string.Join('-', Path.GetFileName(file).Split('-').Take(2)));
+                return 0;
+            }
+
+            case "plan":
+            {
+                var story = UserStories.Find(path, One(positional, "plan <ID>"));
+                var steps = PlanStory(story, apply);
+                PrintPlanSteps(output, story, steps, apply);
+                return steps.Any(s => s.Failed) ? 1 : 0;
+            }
+
+            case "check":
+            {
+                var stories = positional.Count == 0 ? UserStories.List(path) : [UserStories.Find(path, positional[0])];
+                var failed = 0;
+                foreach (var story in stories)
+                {
+                    if (!run)
+                    {
+                        PrintCoverage(output, story);
+                        continue;
+                    }
+
+                    var check = UserStories.Check(story);
+                    output.WriteLine($"{story.Id} · {story.Title}");
+                    foreach (var result in check.Results)
+                    {
+                        output.WriteLine($"  {(result.Passed switch { true => "✔", false => "✕", null => "○" })} {result.Title}{(result.Detail is null ? string.Empty : $"  ({result.Detail})")}");
+                    }
+
+                    if (check.Verified)
+                    {
+                        if (story.Status != StoryStatus.Verified)
+                        {
+                            UserStories.SetStatus(story, StoryStatus.Verified);
+                        }
+
+                        output.WriteLine("  ✔ Verificada: cada escenario comprobado y en verde.");
+                    }
+                    else
+                    {
+                        failed++;
+                        if (story.Status == StoryStatus.Verified)
+                        {
+                            UserStories.SetStatus(story, StoryStatus.Implemented);
+                            output.WriteLine("  ✕ Estaba verificada y ya no: vuelve a implementada.");
+                        }
+                        else if (check.Results.Any(r => r.Passed is false) && check.Output.Length > 0)
+                        {
+                            output.WriteLine("  Salida de dotnet test (lo último):");
+                            foreach (var line in check.Output.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).Distinct().TakeLast(8))
+                            {
+                                output.WriteLine("    " + line.TrimEnd());
+                            }
+                        }
+                    }
+
+                    output.WriteLine();
+                }
+
+                return run && failed > 0 ? 1 : 0;
+            }
+
+            case "status":
+            {
+                if (positional.Count != 2 || UserStories.ParseStatus(positional[1]) is not { } status)
+                {
+                    throw new StratumException("Uso: stratum story status <ID> borrador|planificada|en-curso|implementada|verificada");
+                }
+
+                var story = UserStories.Find(path, positional[0]);
+                if (status == StoryStatus.Verified)
+                {
+                    throw new StratumException($"Una historia se verifica ejecutando sus escenarios: stratum story check {story.Id} --run (la marca verificada si todos pasan).");
+                }
+
+                UserStories.SetStatus(story, status);
+                output.WriteLine($"✔ {story.Id}: {UserStories.Name(status)}");
+                return 0;
+            }
+
+            default:
+                throw new StratumException(usage);
+        }
+
+        static string One(List<string> positional, string what) =>
+            positional.Count == 1 ? positional[0] : throw new StratumException($"Uso: stratum story {what}");
+    }
+
+    /// <summary>
+    /// The plan of a story: each command of its "## Modelo", run on its service with --dry-run (or for real with
+    /// <paramref name="apply"/>, only the ones the model doesn't have yet). The same commands as typing them.
+    /// </summary>
+    public static IReadOnlyList<StoryPlanStep> PlanStory(UserStory story, bool apply)
+    {
+        ArgumentNullException.ThrowIfNull(story);
+        var steps = new List<StoryPlanStep>();
+        foreach (var command in story.ModelCommands)
+        {
+            var words = SplitCommand(command).Skip(1).ToList();   // without "stratum"
+            if (!words.Contains("--path"))
+            {
+                words.AddRange(["--path", story.ServiceDirectory]);
+            }
+
+            var preview = Attempt([.. words, "--dry-run"]);
+            var applied = preview.Ok && preview.Text.Contains("Nada que cambiar", StringComparison.Ordinal)
+                          || !preview.Ok && (preview.Text.Contains("ya existe", StringComparison.OrdinalIgnoreCase) || preview.Text.Contains("ya tiene", StringComparison.OrdinalIgnoreCase));
+            if (apply && preview.Ok && !applied)
+            {
+                var done = Attempt([.. words]);
+                steps.Add(new StoryPlanStep(command, done.Ok, !done.Ok, done.Text));
+            }
+            else
+            {
+                steps.Add(new StoryPlanStep(command, applied, !preview.Ok && !applied, preview.Text));
+            }
+        }
+
+        return steps;
+
+        static (bool Ok, string Text) Attempt(string[] words)
+        {
+            var text = new StringWriter();
+            try
+            {
+                return (Run(words, text) == 0, text.ToString().Trim());
+            }
+            catch (StratumException ex)
+            {
+                return (false, (text + ex.Message).Trim());
+            }
+        }
+    }
+
+    /// <summary>A command line as typed: words, with "…" or '…' keeping their spaces.</summary>
+    private static IEnumerable<string> SplitCommand(string line)
+    {
+        var word = new System.Text.StringBuilder();
+        char? quote = null;
+        var started = false;
+        foreach (var c in line)
+        {
+            if (quote is not null)
+            {
+                if (c == quote)
+                {
+                    quote = null;
+                }
+                else
+                {
+                    word.Append(c);
+                }
+            }
+            else if (c is '"' or '\'')
+            {
+                quote = c;
+                started = true;
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                if (started)
+                {
+                    yield return word.ToString();
+                    word.Clear();
+                    started = false;
+                }
+            }
+            else
+            {
+                word.Append(c);
+                started = true;
+            }
+        }
+
+        if (started)
+        {
+            yield return word.ToString();
+        }
+    }
+
+    private static void PrintPlanSteps(TextWriter output, UserStory story, IReadOnlyList<StoryPlanStep> steps, bool apply)
+    {
+        output.WriteLine($"{story.Id} · {story.Title}: el modelo que necesita");
+        if (steps.Count == 0)
+        {
+            output.WriteLine("  La historia no pide cambios en el modelo (sección ## Modelo vacía). Si necesita un dato, una operación o un evento, añade allí su comando de stratum.");
+            return;
+        }
+
+        foreach (var step in steps)
+        {
+            output.WriteLine($"  {(step.Failed ? "✕" : step.Applied ? "✔" : "+")} {step.Command}");
+            if (!step.Applied || step.Failed)
+            {
+                foreach (var line in step.Output.Split('\n').Where(l => l.Trim().Length > 0).Take(14))
+                {
+                    output.WriteLine("      " + line.TrimEnd());
+                }
+            }
+        }
+
+        var pending = steps.Count(s => !s.Applied && !s.Failed);
+        output.WriteLine();
+        output.WriteLine(apply
+            ? steps.Any(s => s.Failed) ? "✕ Algún comando falló: arréglalo en la historia y repite." : "✔ El modelo tiene lo que pide la historia. Si cambian tablas, crea la migración (stratum migration review después)."
+            : pending == 0 ? "✔ El modelo ya tiene todo lo que pide la historia."
+            : $"{pending} cambio(s) por aplicar: stratum story plan {story.Id} --apply");
+        if (apply && !steps.Any(s => s.Failed) && story.Status == StoryStatus.Draft && story.Holes.Count == 0)
+        {
+            UserStories.SetStatus(story, StoryStatus.Planned);   // the model has what it asks for: ready to write
+        }
+    }
+
+    private static void PrintStory(TextWriter output, UserStory story)
+    {
+        output.WriteLine($"{story.Id} · {story.Title}   ({story.Service} · {Path.GetRelativePath(story.ServiceDirectory, story.File).Replace('\\', '/')})");
+        output.WriteLine($"Estado: {UserStories.Name(story.Status)}{(story.Suggested != story.Status ? $"   (Stratum sugiere: {UserStories.Name(story.Suggested)})" : string.Empty)}");
+        if (story.Narrative is not null)
+        {
+            output.WriteLine(story.Narrative.Replace("**", string.Empty, StringComparison.Ordinal));
+        }
+
+        if (story.Holes.Count > 0)
+        {
+            output.WriteLine();
+            output.WriteLine($"1 · Huecos por completar: {story.Holes.Count}");
+            foreach (var hole in story.Holes.Take(8))
+            {
+                output.WriteLine($"  · {hole}");
+            }
+        }
+
+        output.WriteLine();
+        output.WriteLine($"1 · Reglas: {story.Rules.Count(r => r.Done)} de {story.Rules.Count} hechas");
+        foreach (var rule in story.Rules)
+        {
+            output.WriteLine($"  {(rule.Done ? "✔" : "○")} {rule.Text}");
+        }
+
+        output.WriteLine();
+        output.WriteLine(story.ModelCommands.Count == 0
+            ? "2 · Modelo: no pide cambios (o los hizo Stratum al crearla desde el modelo)"
+            : $"2 · Modelo: {story.ModelCommands.Count} comando(s) → stratum story plan {story.Id}");
+        foreach (var command in story.ModelCommands)
+        {
+            output.WriteLine($"  · {command}");
+        }
+
+        output.WriteLine();
+        output.WriteLine($"3 · Tareas: {story.TasksDone} de {story.Tasks.Count} hechas");
+        foreach (var task in story.Tasks)
+        {
+            output.WriteLine($"  {(task.Done ? "✔" : "○")} {task.Text}{(task.Path is null ? string.Empty : $"  ({task.Path})")}");
+        }
+
+        output.WriteLine();
+        PrintCoverage(output, story, heading: "4 · ");
+    }
+
+    private static void PrintCoverage(TextWriter output, UserStory story, string heading = "")
+    {
+        output.WriteLine($"{heading}{(heading.Length == 0 ? $"{story.Id} · {story.Title}: e" : "E")}scenarios comprobados: {story.ScenariosCovered} de {story.Scenarios.Count}");
+        foreach (var scenario in story.Scenarios)
+        {
+            output.WriteLine(scenario.Coverage switch
+            {
+                ScenarioCoverage.Test => $"  ✔ {scenario.Title}  (test {scenario.Test!.Class}.{scenario.Test.Method})",
+                ScenarioCoverage.Generated => $"  ✔ {scenario.Title}  (tests del código generado)",
+                _ => $"  ○ {scenario.Title}  (sin test: [Trait(\"Escenario\", \"{story.Id} · {scenario.Title}\")])",
+            });
+        }
+
+        if (heading.Length > 0 && story.Scenarios.Count > 0)
+        {
+            output.WriteLine($"  Ejecútalos: stratum story check {story.Id} --run");
+        }
+    }
+
     private static int Spec(string[] args, TextWriter output)
     {
         var path = ".";
