@@ -58,16 +58,42 @@
         </section>
 
         <section class="stack" aria-labelledby="h-routes">
-            <h2 class="section" id="h-routes">@L("Eventos", "Events") <small class="hint">(@routes.Count)</small></h2>
+            @{ var shown = Filter(routes); }
+            <div class="row" style="justify-content: space-between; gap: 10px">
+                <h2 class="section" id="h-routes">@L("Eventos", "Events") <small class="hint">(@(shown.Count == routes.Count ? $"{routes.Count}" : L($"{shown.Count} de {routes.Count}", $"{shown.Count} of {routes.Count}")))</small></h2>
+                @if (routes.Count > 0)
+                {
+                    <div class="table-tools">
+                        <label class="search">
+                            <Icon Name="search" Size="15" />
+                            <input type="search" placeholder="@L("Filtrar eventos o topics…", "Filter events or topics…")" aria-label="@L("Filtrar eventos", "Filter events")"
+                                   @bind="query" @bind:event="oninput" />
+                        </label>
+                        <select aria-label="@L("Filtrar por servicio", "Filter by service")" @bind="service">
+                            <option value="">@L("Todos los servicios", "Every service")</option>
+                            @foreach (var name in routes.SelectMany(r => r.Consumers.Append(r.Publisher ?? string.Empty)).Where(n => n.Length > 0).Distinct().Order(StringComparer.Ordinal))
+                            {
+                                <option value="@name">@name</option>
+                            }
+                        </select>
+                        <label class="check"><input type="checkbox" @bind="onlyAttention" />@L("Solo problemas o sin oyentes", "Only problems or no listeners")</label>
+                    </div>
+                }
+            </div>
             @if (routes.Count == 0)
             {
                 <div class="card hint">@L("Ningún servicio publica ni escucha eventos todavía. Ábrelo en el diseñador y arrastra un evento de un servicio a otro.", "No service publishes or listens to events yet. Open the designer and drag an event from one service to another.")</div>
             }
+            else if (shown.Count == 0)
+            {
+                <div class="card hint">@L("Ningún evento cumple el filtro.", "No event matches the filter.")</div>
+            }
             else
             {
-                <div class="table">
+                @* About 10 rows in sight; the rest scroll inside the table, with its header fixed. *@
+                <div class="table scroll-rows" tabindex="0" aria-label="@L("Tabla de eventos", "Events table")">
                     <div class="tr head" style="@Columns"><span>@L("Evento", "Event")</span><span>@L("Publica", "Published by")</span><span>@L("Lo escuchan", "Listened to by")</span><span>@L("Estado", "Status")</span></div>
-                    @foreach (var route in routes.OrderBy(r => r.Problem is null).ThenBy(r => r.Consumers.Count == 0).ThenBy(r => r.Publisher).ThenBy(r => r.EventClass, StringComparer.Ordinal))
+                    @foreach (var route in shown)
                     {
                         <div class="tr" style="@Columns">
                             <span><span class="mono">@route.EventClass</span><br /><small class="hint mono">@route.Topic</small></span>
@@ -93,6 +119,10 @@
                         </div>
                     }
                 </div>
+                @if (shown.Count > VisibleRows)
+                {
+                    <span class="hint">@L($"Se ven {VisibleRows} de {shown.Count}: desplaza la tabla para ver el resto.", $"{VisibleRows} of {shown.Count} in sight: scroll the table to see the rest.")</span>
+                }
                 <span class="hint">@L(@<text>Las suscripciones nuevas necesitan regenerar el AppHost en <a href="run">Ejecutar</a>.</text>, @<text>New subscriptions need the AppHost regenerated in <a href="run">Run</a>.</text>)</span>
             }
         </section>
@@ -118,6 +148,25 @@
 
 @code {
     private const string Columns = "grid-template-columns: 1.6fr 1fr 1.4fr 1.6fr";
+
+    /// <summary>The rows in sight before the table scrolls (.table.scroll-rows).</summary>
+    private const int VisibleRows = 10;
+
+    private string query = string.Empty;
+    private string service = string.Empty;
+    private bool onlyAttention;
+
+    // Problems first, then the ones nobody listens to; within those, by publisher and event.
+    private List<EventRoute> Filter(IReadOnlyList<EventRoute> routes) =>
+    [
+        .. routes
+            .Where(r => query.Length == 0
+                        || r.EventClass.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
+                        || r.Topic.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
+            .Where(r => service.Length == 0 || r.Publisher == service || r.Consumers.Contains(service))
+            .Where(r => !onlyAttention || r.Problem is not null || r.Consumers.Count == 0)
+            .OrderBy(r => r.Problem is null).ThenBy(r => r.Consumers.Count == 0).ThenBy(r => r.Publisher).ThenBy(r => r.EventClass, StringComparer.Ordinal),
+    ];
 
     private bool showSpec;
     private string? exported;

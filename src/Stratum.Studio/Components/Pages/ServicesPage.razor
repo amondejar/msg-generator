@@ -6,116 +6,165 @@
 <PageTitle>@L("Servicios", "Services") · Stratum Studio</PageTitle>
 
 <main class="content">
-    <div>
-        <h1>@L("Servicios", "Services")</h1>
-        <p class="lead">@L(@<text>Los servicios del sistema <span class="mono">@State.Workspace</span>, incluidos los de otras carpetas (<span class="mono">stratum.workspace.json</span>). Abre uno para configurarlo o crea uno nuevo donde quieras.</text>, @<text>The services of the system <span class="mono">@State.Workspace</span>, including those in other folders (<span class="mono">stratum.workspace.json</span>). Open one to configure it or create a new one wherever you want.</text>)</p>
+    <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 16px">
+        <div>
+            <h1>@L("Servicios", "Services")</h1>
+            <p class="lead">@L(@<text>Los servicios del sistema <span class="mono">@State.Workspace</span>, incluidos los de otras carpetas (<span class="mono">stratum.workspace.json</span>). Abre uno para configurarlo o añade uno nuevo.</text>, @<text>The services of the system <span class="mono">@State.Workspace</span>, including those in other folders (<span class="mono">stratum.workspace.json</span>). Open one to configure it or add a new one.</text>)</p>
+        </div>
+        <button type="button" class="btn btn-primary" @onclick="@(() => tab = "create")"><Icon Name="plus" Size="16" /> @L("Nuevo servicio", "New service")</button>
     </div>
     @if (State.LastMessage is { } message)
     {
         <div class="msg ok" role="status">@message</div>
     }
     <PackagesBehind />
-    <section class="stack" aria-labelledby="h-services">
-        <h2 class="section" id="h-services">@L("En el sistema", "In the system") · @State.Services.Count</h2>
-        @if (State.Services.Count == 0)
-        {
-            <span class="hint">@L("Todavía no hay servicios.", "No services yet.")</span>
-        }
-        <div class="grid" style="align-items: start">
-            @foreach (var service in State.Services)
+
+    <PageTabs Tabs="@Tabs" @bind-Selected="tab" Label="@L("Secciones de Servicios", "Services sections")" />
+
+    @if (tab == "list")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-list" aria-labelledby="tab-btn-list">
+            @if (State.Services.Count == 0)
             {
-                var d = service.Definition;
-                <button type="button" class="card" @onclick="() => Open(service)">
-                    <span class="row" style="justify-content: space-between; gap: 8px">
-                        <b style="font-size: 15px">@d.Service.Name</b>
-                        <span class="layer-tag">@(d.IsWorker ? "Worker" : d.Architecture == Architectures.CleanDdd ? "Clean + DDD" : "Vertical slice")</span>
-                    </span>
-                    <small class="mono" title="@State.FullPath(service.Directory)">@(State.IsExternal(service) ? State.FullPath(service.Directory) : service.Directory)</small>
-                    <small>
-                        @(d.Persistence?.Provider ?? L("sin base de datos", "no database")) · @(d.IsWorker ? L($"{(d.Subscriptions ?? []).Count} evento(s), {(d.Jobs ?? []).Count} tarea(s)", $"{(d.Subscriptions ?? []).Count} event(s), {(d.Jobs ?? []).Count} job(s)") : L($"{d.Entities.Count} entidad(es)", $"{d.Entities.Count} entity(ies)"))@(d.Messaging is null ? "" : $" · {d.Messaging.Broker}")
-                    </small>
-                    @if (State.IsExternal(service))
-                    {
-                        <small class="hint">@L("Fuera de la carpeta del sistema", "Outside the system folder")</small>
-                    }
-                </button>
+                <div class="card stack">
+                    <b>@L("Todavía no hay servicios.", "No services yet.")</b>
+                    <span class="hint">@L("Crea el primero, impórtalo de una especificación OpenAPI o añade uno de otra carpeta.", "Create the first one, import it from an OpenAPI specification or add one from another folder.")</span>
+                </div>
             }
-        </div>
-    </section>
-
-    <section class="stack" aria-labelledby="h-new">
-        <h2 class="section" id="h-new">@L("Crear un servicio", "Create a service")</h2>
-        <div class="card stack" style="gap: 14px">
-            <div class="form-grid">
-                <label class="field">
-                    @L("Nombre", "Name")
-                    <input type="text" placeholder="Orders" @bind="newName" @bind:event="oninput" @onkeydown="OnKey" aria-describedby="new-hint" />
-                </label>
-            </div>
-            <div class="field">
-                @L("Carpeta", "Folder")
-                <SystemFolderPicker @bind-Value="newLocation" Root="@State.Workspace" />
-            </div>
-            <div class="row" style="justify-content: space-between">
-                <span class="hint" id="new-hint">
-                    @L("Se creará en", "It will be created in") <span class="mono">@NewFolder</span>@if (!WorkspaceFile.IsInside(State.Workspace, newLocation)) {<span> · @L(@<text>fuera de la carpeta del sistema: Stratum lo apunta en <span class="mono">stratum.workspace.json</span>.</text>, @<text>outside the system folder: Stratum records it in <span class="mono">stratum.workspace.json</span>.</text>)</span>}
-                </span>
-                <button type="button" class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(newName)" @onclick="Create"><Icon Name="plus" Size="16" /> @L("Crear y configurar", "Create and configure")</button>
-            </div>
-        </div>
-        @if (error is not null)
-        {
-            <div class="msg err" role="alert">@error</div>
-        }
-    </section>
-
-    <section class="stack" aria-labelledby="h-import">
-        <h2 class="section" id="h-import">@L("Crear un servicio desde OpenAPI", "Create a service from OpenAPI")</h2>
-        <div class="card stack" style="gap: 14px">
-            <div class="form-grid">
-                <label class="field">
-                    @L("Especificación (fichero .yaml/.json o URL)", "Specification (.yaml/.json file or URL)")
-                    <input type="text" placeholder="@L("specs/orders.yaml o https://…/openapi.json", "specs/orders.yaml or https://…/openapi.json")" @bind="importSource" @bind:event="oninput" />
-                </label>
-                <label class="field">
-                    @L("Arquitectura", "Architecture")
-                    <select @bind="importArchitecture">
-                        <option value="@Architectures.VerticalSlice">Vertical slice</option>
-                        <option value="@Architectures.CleanDdd">@L("Clean + DDD (las acciones POST /x/{id}/acción pasan a operaciones)", "Clean + DDD (POST /x/{id}/action becomes an operation)")</option>
-                    </select>
-                </label>
-            </div>
-            <div class="row" style="justify-content: space-between">
-                <span class="hint">@L(@<text>Recursos CRUD → entidades; propiedades que apuntan a otro recurso → referencias. Se crea en la carpeta elegida arriba (<span class="mono">@NewFolder</span>) y lo revisas antes de aplicar.</text>, @<text>CRUD resources → entities; properties pointing to another resource → references. It's created in the folder chosen above (<span class="mono">@NewFolder</span>) and you review it before applying.</text>)</span>
-                <button type="button" class="btn" disabled="@string.IsNullOrWhiteSpace(importSource)" @onclick="Import">@L("Importar y revisar", "Import and review")</button>
-            </div>
-            @if (importReport is not null)
+            else
             {
-                <pre class="code" style="max-height: 320px; overflow: auto; margin: 0">@importReport</pre>
-                <div class="row" style="gap: 8px">
-                    <a class="btn btn-primary" href="entities">@L("Revisar entidades →", "Review entities →")</a>
-                    <a class="btn" href="apply">@L("Revisar y aplicar →", "Review and apply →")</a>
+                <div class="table">
+                    <div class="tr head" style="@Columns"><span>@L("Servicio", "Service")</span><span>@L("Arquitectura", "Architecture")</span><span>@L("Base de datos", "Database")</span><span>@L("Mensajería", "Messaging")</span><span>@L("Contenido", "Content")</span><span></span></div>
+                    @foreach (var service in State.Services.OrderBy(s => s.Definition.Service.Name, StringComparer.Ordinal))
+                    {
+                        var d = service.Definition;
+                        var external = State.IsExternal(service);
+                        <div class="tr" style="@Columns">
+                            <span class="stack" style="gap: 0; min-width: 0">
+                                <b>@d.Service.Name</b>
+                                <small class="hint mono" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap" title="@State.FullPath(service.Directory)">@(external ? State.FullPath(service.Directory) : service.Directory)@(external ? L(" · fuera del sistema", " · outside the system") : string.Empty)</small>
+                            </span>
+                            <span><span class="layer-tag">@(d.IsWorker ? "Worker" : d.Architecture == Architectures.CleanDdd ? "Clean + DDD" : "Vertical slice")</span></span>
+                            <span class="hint">@(d.Persistence?.Provider ?? "—")</span>
+                            <span class="hint">@(d.Messaging?.Broker switch { MessagingSettings.AzureServiceBus => "Service Bus", null => "—", var b => b })</span>
+                            <span class="hint">@(d.IsWorker ? L($"{(d.Subscriptions ?? []).Count} evento(s), {(d.Jobs ?? []).Count} tarea(s)", $"{(d.Subscriptions ?? []).Count} event(s), {(d.Jobs ?? []).Count} job(s)") : L($"{d.Entities.Count} entidad(es)", $"{d.Entities.Count} entity(ies)"))</span>
+                            <button type="button" class="btn" style="min-height: 34px; justify-self: end" @onclick="() => Open(service)">@L("Abrir →", "Open →")</button>
+                        </div>
+                    }
                 </div>
             }
         </div>
-    </section>
+    }
 
-    <section class="stack" aria-labelledby="h-external">
-        <h2 class="section" id="h-external">@L("Añadir un servicio de otra carpeta", "Add a service from another folder")</h2>
-        <div class="card stack" style="gap: 14px">
-            <div class="field">
-                @L("Carpeta del servicio (la que tiene stratum.json)", "Folder of the service (the one with stratum.json)")
-                <FolderPicker @bind-Value="externalPath" Label="@L("Carpeta del servicio", "Folder of the service")" />
-            </div>
-            <div class="row" style="justify-content: space-between">
-                <span class="hint">@L(@<text>Otro disco u otro repositorio. No se mueve ni se copia: se apunta en <span class="mono">stratum.workspace.json</span>.</text>, @<text>Another drive or repository. It isn't moved or copied: it's recorded in <span class="mono">stratum.workspace.json</span>.</text>)</span>
-                <button type="button" class="btn" disabled="@string.IsNullOrWhiteSpace(externalPath)" @onclick="AddExternal">@L("Añadir al sistema", "Add to the system")</button>
+    @if (tab == "create")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-create" aria-labelledby="tab-btn-create">
+            <div class="card stack" style="gap: 14px">
+                <div class="form-grid">
+                    <label class="field">
+                        @L("Nombre", "Name")
+                        <input type="text" placeholder="Orders" @bind="newName" @bind:event="oninput" @onkeydown="OnKey" aria-describedby="new-hint" />
+                    </label>
+                </div>
+                <div class="field">
+                    @L("Carpeta", "Folder")
+                    <SystemFolderPicker @bind-Value="newLocation" Root="@State.Workspace" />
+                </div>
+                <div class="row" style="justify-content: space-between">
+                    <span class="hint" id="new-hint">
+                        @L("Se creará en", "It will be created in") <span class="mono">@NewFolder</span>@if (!WorkspaceFile.IsInside(State.Workspace, newLocation)) {<span> · @L(@<text>fuera de la carpeta del sistema: Stratum lo apunta en <span class="mono">stratum.workspace.json</span>.</text>, @<text>outside the system folder: Stratum records it in <span class="mono">stratum.workspace.json</span>.</text>)</span>}
+                        · @L("La arquitectura y las features se eligen en el paso siguiente; nada se crea hasta Revisar y aplicar.", "The architecture and the features are chosen in the next step; nothing is created until Review and apply.")
+                    </span>
+                    <button type="button" class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(newName)" @onclick="Create"><Icon Name="plus" Size="16" /> @L("Crear y configurar", "Create and configure")</button>
+                </div>
             </div>
         </div>
-    </section>
+    }
+
+    @if (tab == "openapi")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-openapi" aria-labelledby="tab-btn-openapi">
+            <div class="card stack" style="gap: 14px">
+                <div class="form-grid">
+                    <label class="field">
+                        @L("Especificación (fichero .yaml/.json o URL)", "Specification (.yaml/.json file or URL)")
+                        <input type="text" placeholder="@L("specs/orders.yaml o https://…/openapi.json", "specs/orders.yaml or https://…/openapi.json")" @bind="importSource" @bind:event="oninput" />
+                    </label>
+                    <label class="field">
+                        @L("Arquitectura", "Architecture")
+                        <select @bind="importArchitecture">
+                            <option value="@Architectures.VerticalSlice">Vertical slice</option>
+                            <option value="@Architectures.CleanDdd">@L("Clean + DDD (las acciones POST /x/{id}/acción pasan a operaciones)", "Clean + DDD (POST /x/{id}/action becomes an operation)")</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="field">
+                    @L("Carpeta", "Folder")
+                    <SystemFolderPicker @bind-Value="newLocation" Root="@State.Workspace" />
+                </div>
+                <div class="row" style="justify-content: space-between">
+                    <span class="hint">@L(@<text>Recursos CRUD → entidades; propiedades que apuntan a otro recurso → referencias. Se crea en <span class="mono">@NewFolder</span> y lo revisas antes de aplicar.</text>, @<text>CRUD resources → entities; properties pointing to another resource → references. It's created in <span class="mono">@NewFolder</span> and you review it before applying.</text>)</span>
+                    <button type="button" class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(importSource)" @onclick="Import">@L("Importar y revisar", "Import and review")</button>
+                </div>
+                @if (importReport is not null)
+                {
+                    <pre class="code" style="max-height: 320px; overflow: auto; margin: 0">@importReport</pre>
+                    <div class="row" style="gap: 8px">
+                        <a class="btn btn-primary" href="entities">@L("Revisar entidades →", "Review entities →")</a>
+                        <a class="btn" href="apply">@L("Revisar y aplicar →", "Review and apply →")</a>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+
+    @if (tab == "external")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-external" aria-labelledby="tab-btn-external">
+            <div class="card stack" style="gap: 14px">
+                <div class="field">
+                    @L("Carpeta del servicio (la que tiene stratum.json)", "Folder of the service (the one with stratum.json)")
+                    <FolderPicker @bind-Value="externalPath" Label="@L("Carpeta del servicio", "Folder of the service")" />
+                </div>
+                <div class="row" style="justify-content: space-between">
+                    <span class="hint">@L(@<text>Otro disco u otro repositorio. No se mueve ni se copia: se apunta en <span class="mono">stratum.workspace.json</span>.</text>, @<text>Another drive or repository. It isn't moved or copied: it's recorded in <span class="mono">stratum.workspace.json</span>.</text>)</span>
+                    <button type="button" class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(externalPath)" @onclick="AddExternal">@L("Añadir al sistema", "Add to the system")</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (error is not null)
+    {
+        <div class="msg err" role="alert">@error</div>
+    }
 </main>
 
 @code {
+    private const string Columns = "grid-template-columns: 1.6fr 1fr .9fr .9fr 1.1fr 110px";
+
+    private string tab = "list";
+
+    /// <summary>"?tab=…" opens that tab (links from other pages, or to come back to one).</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabQuery { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (TabQuery is { } wanted && new[] { "list", "create", "openapi", "external" }.Contains(wanted))
+        {
+            tab = wanted;
+        }
+    }
+
+    private IReadOnlyList<PageTabs.Tab> Tabs =>
+    [
+        new("list", L("En el sistema", "In the system"), State.Services.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("create", L("Crear servicio", "Create a service")),
+        new("openapi", L("Desde OpenAPI", "From OpenAPI")),
+        new("external", L("De otra carpeta", "From another folder")),
+    ];
+
     private string newName = string.Empty;
     private string newLocation = string.Empty;
     private string externalPath = string.Empty;
@@ -142,6 +191,10 @@
         State.Initialize();
         newLocation = State.Workspace;
         externalPath = Path.GetDirectoryName(State.Workspace) ?? State.Workspace;
+        if (State.Services.Count == 0)
+        {
+            tab = "create";   // nothing to list yet
+        }
         State.Changed += OnChanged;
     }
 
@@ -193,6 +246,7 @@
             error = null;
             State.AddExternalService(externalPath);
             State.LastMessage = L($"✔ Servicio de {externalPath} añadido al sistema.", $"✔ Service in {externalPath} added to the system.");
+            tab = "list";
         }
         catch (StratumException ex)
         {

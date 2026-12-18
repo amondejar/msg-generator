@@ -198,7 +198,18 @@ Abre el editor visual en `http://localhost:5150`. Usa el mismo motor que la CLI,
 - **Migraciones** (en Servicio): lista las migraciones y crea la siguiente con un nombre sugerido (`Initial`, `AddProduct`…),
   con los proyectos correctos según la arquitectura. Si falta `dotnet-ef`, ofrece instalarlo.
 
-**Idioma**: español o inglés, abajo a la izquierda (**Idioma / Language**). Cambia al momento sin perder lo que tengas sin
+**El menú (0.84)**: arriba, un buscador (**Ctrl K**) que salta a cualquier pantalla o abre un servicio por su nombre (Intro
+va al primero, Esc lo limpia), y la tarjeta del sistema con su estado. Las secciones del sistema (**Sistema**, **Ejecutar y
+entregar**, **Código**) se pliegan; la de la pantalla abierta siempre se ve. El servicio abierto va en su propio bloque, con
+el selector y **Revisar y aplicar** a la vista. El botón junto al logo pliega el menú a solo iconos.
+
+**Pestañas (0.84)**: **Ejecutar** tiene arriba, fijos al hacer scroll, el estado del sistema y sus acciones (ejecutar,
+detener, dashboard, trazas), y debajo las pestañas Ejecución, Gateway y acceso, Topología, Despliegue, Compilar y tests y
+Asistentes de IA. **Servicios**: En el sistema (una tabla), Crear servicio, Desde OpenAPI y De otra carpeta. Un enlace abre
+una pestaña: `run?tab=gateway`, `services?tab=create`. En el **Mapa de eventos**, la tabla muestra unas 10 filas y el resto
+se desplaza dentro, con la cabecera fija, y se filtra por texto, por servicio o por los que tienen problemas o no tienen oyentes.
+
+**Idioma**: español o inglés, en **Ajustes**, abajo a la izquierda (**Idioma / Language**). Cambia al momento sin perder lo que tengas sin
 aplicar y se recuerda para la próxima vez; la primera vez se usa el idioma del sistema. `STRATUM_STUDIO_LANGUAGE=es|en`
 lo fija (útil en scripts). Se traduce el Studio y el diseñador de eventos; los mensajes del motor (errores del modelo,
 avisos de los planes y de las migraciones), la CLI y la documentación generada (`stratum spec`) siguen en español.
@@ -2135,4 +2146,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 79. ✅ Sesión del gateway en el servidor (0.81.1): la cookie solo lleva la clave, con el nombre del sistema, y los inicios de sesión a medias no se acumulan. Arregla el 431 del proveedor de identidad con varios sistemas en `localhost`.
 80. ✅ Compatibilidad entre versiones (0.82): `stratum events check --against` (los mensajes que aún están en el broker y los servicios de la versión desplegada) y `stratum migration check --against` (la versión desplegada sobre la base de datos migrada: volver atrás), en el CI de cada pull request. Siguiente: el test de vuelta atrás en CI (la versión anterior arrancada sobre la base de datos migrada) y la ventana de compatibilidad (46).
 81. ✅ Hooks de git (0.83): tras un merge, pull o rebase, lo generado que no casa con el modelo se regenera; un push que el CI rechazaría se para (`stratum github hooks`; los añade `publish` y los activa `clone`).
+82. ✅ Studio más ordenado (0.84): menú con buscador (Ctrl K), grupos plegables, el servicio en su bloque y modo solo iconos; Ejecutar con barra de estado fija y pestañas; Servicios en pestañas; el mapa de eventos con filtros y una tabla de 10 filas con scroll.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

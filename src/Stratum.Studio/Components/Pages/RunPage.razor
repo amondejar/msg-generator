@@ -13,463 +13,511 @@
         <h1>@L("Ejecutar el sistema", "Run the system")</h1>
         <p class="lead">@L("Todos los servicios a la vez con .NET Aspire: sus bases de datos, Kafka o el emulador de Service Bus si los usan, el dashboard de telemetría y el service discovery.", "All the services at once with .NET Aspire: their databases, Kafka or the Service Bus emulator if they use them, the telemetry dashboard and service discovery.")</p>
     </div>
-    <section class="stack" aria-labelledby="h-aspire">
-        <h2 class="section" id="h-aspire">Aspire</h2>
-        <div class="card stack">
-            @{ var job = Runner.Get(ServiceCommands.DashboardJob); var running = job?.Status == JobStatus.Running; }
-            <div class="row">
-                @if (running)
-                {
-                    <button type="button" class="btn" style="color: var(--err)" @onclick="StopSystem">@L("■ Detener sistema", "■ Stop system")</button>
-                    @if (job!.DetectedUrl is { } dashboard)
-                    {
-                        <a class="btn btn-primary" href="@dashboard" target="_blank" rel="noopener">@L("Abrir dashboard de Aspire ↗", "Open the Aspire dashboard ↗")</a>
-                    }
-                    else
-                    {
-                        <span class="hint">@L("Arrancando… la primera vez compila y descarga las imágenes de las bases de datos, puede tardar unos minutos.", "Starting… the first time it builds and pulls the database images, it can take a few minutes.")</span>
-                    }
-                }
-                else
-                {
-                    <button type="button" class="btn btn-primary" disabled="@(State.Services.Count == 0 || dockerMissing || preparing is not null)" @onclick="RunSystem">@L("▶ Ejecutar sistema", "▶ Run system")</button>
-                    @if (preparing is not null)
-                    {
-                        <span class="hint">@preparing</span>
-                    }
-                    <span class="hint">@L("Genera o actualiza el AppHost y arranca todos los servicios con sus bases de datos.", "Generates or updates the AppHost and starts every service with its databases.")</span>
-                }
-            </div>
-            @if (pendingModel is { Count: > 0 } ahead)
-            {
-                <div class="msg warn" role="alert">
-                    <b>@L($"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: sus entidades han cambiado y no hay migración que lo recoja.", $"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: their entities changed and no migration covers it.")</b>
-                    @L(" Así no arrancarían (EF se para con «pending changes»).", " They wouldn't start like this (EF stops with \"pending changes\").")
-                    <div class="row" style="margin-top: 8px; gap: 8px; flex-wrap: wrap">
-                        <button type="button" class="btn btn-primary" disabled="@(preparing is not null)" @onclick="MigrateAndRun">@L("Crear las migraciones y ejecutar", "Create the migrations and run")</button>
-                        <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="RunAnyway">@L("Ejecutar igualmente", "Run anyway")</button>
-                        <button type="button" class="btn" @onclick="() => pendingModel = null">@L("Cancelar", "Cancel")</button>
-                    </div>
-                    <span class="hint">@L("Las migraciones se revisan como en Datos y migraciones (los renombrados no borran datos); si alguna borra datos, se para para que la revises.", "The migrations are reviewed as in Data and migrations (renames don't delete data); if one deletes data, it stops so you can review it.")</span>
-                </div>
-            }
-            @if (clashes is { Count: > 0 })
-            {
-                <div class="msg err" role="alert">
-                    @foreach (var clash in clashes)
-                    {
-                        <div>@L(@<text>La base de datos de <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, en <span class="mono">@clash.Container.Name</span>) se creó <b>sin migraciones</b> en una ejecución anterior. Ahora el servicio tiene migraciones: al arrancar intentaría crear tablas que ya existen y no arrancaría.</text>,
-                                    @<text>The database of <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, in <span class="mono">@clash.Container.Name</span>) was created <b>without migrations</b> in an earlier run. Now the service has migrations: on start it would try to create tables that already exist and wouldn't start.</text>)</div>
-                    }
-                    <div style="margin-top: 6px">@L("Si son datos de prueba, bórrala: al ejecutar se crea de nuevo con sus migraciones y, a partir de ahí, cada cambio de las entidades llega con su migración. Si quieres conservar los datos, no ejecutes todavía.",
-                                                   "If it's test data, delete it: on run it is created again with its migrations and, from then on, every change of the entities arrives with its migration. To keep the data, don't run yet.")</div>
-                    <div class="row" style="margin-top: 8px; gap: 8px">
-                        <button type="button" class="btn" style="color: var(--err)" disabled="@(preparing is not null)" @onclick="DropAndRun">@L($"Borrar {string.Join(", ", clashes.Select(c => c.Name))} y ejecutar", $"Delete {string.Join(", ", clashes.Select(c => c.Name))} and run")</button>
-                        <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="() => clashes = null">@L("Cancelar", "Cancel")</button>
-                    </div>
-                </div>
-            }
-            @if (State.WithoutMigrations is { Count: > 0 } unmigrated)
-            {
-                <div class="msg warn" role="status">
-                    @L("Sin migraciones:", "No migrations:")
-                    @foreach (var service in unmigrated)
-                    {
-                        <b style="margin-left: 6px">@service.Definition.Service.Name@(Migrations.IsCreating(State.FullPath(service.Directory)) ? L(" (creándose…)", " (being created…)") : string.Empty)</b>
-                    }.
-                    @L(@<text> <b>Ejecutar sistema</b> crea antes su migración <span class="mono">Initial</span>, para que sus tablas nazcan con migraciones y los cambios posteriores de sus entidades lleguen a la base de datos (también puedes crearla tú en <b>Datos y migraciones</b>).</text>,
-                       @<text> <b>Run system</b> first creates their <span class="mono">Initial</span> migration, so their tables are born with migrations and later changes of their entities reach the database (you can also create it yourself in <b>Data and migrations</b>).</text>)
-                </div>
-            }
-            @if (dockerMissing)
-            {
-                <div class="msg warn" role="alert">@L("Hay servicios con base de datos o broker (Kafka, emulador de Service Bus) y no se encuentra Docker. Arranca Docker Desktop (o Podman) y", "There are services with a database or broker (Kafka, Service Bus emulator) and Docker isn't found. Start Docker Desktop (or Podman) and") <button type="button" class="btn" style="min-height: 30px; padding: 0 10px" @onclick="RecheckDocker">@L("vuelve a comprobar", "check again")</button>.</div>
-            }
-            @if (running)
-            {
-                <div class="grid">
-                    @foreach (var service in State.Services)
-                    {
-                        var port = ServiceName.DevPort(service.Definition.Service.Name);
-                        <div class="card" style="padding: 10px 14px">
-                            <b>@service.Definition.Service.Name</b>
-                            <small class="row" style="gap: 10px">
-                                @if (service.Definition.Features.OpenApi)
-                                {
-                                    <a href="http://localhost:@port/scalar" target="_blank" rel="noopener">Scalar ↗</a>
-                                }
-                                <a href="http://localhost:@port/health/ready" target="_blank" rel="noopener">Health ↗</a>
-                                <span class="mono">:@port</span>
-                            </small>
-                        </div>
-                    }
-                </div>
-            }
-            <JobOutput Key="@ServiceCommands.DashboardJob" Lines="12" />
-        </div>
-        <div class="card stack">
-            <p style="margin: 0">
-                @L("Un AppHost que arranca todos los servicios con sus bases de datos, el dashboard de telemetría y el service discovery.", "An AppHost that starts every service with its databases, the telemetry dashboard and service discovery.")
-                @if (State.ExistingAppHost is { } appHost)
-                {
-                    <span> @L(@<text>Ya existe <b class="mono">@appHost</b>: al regenerarlo se incorporan los servicios nuevos sin tocar tu <span class="mono">AppHost.cs</span>.</text>, @<text><b class="mono">@appHost</b> already exists: regenerating it adds the new services without touching your <span class="mono">AppHost.cs</span>.</text>)</span>
-                }
-            </p>
-            <div class="row">
-                <label class="field" style="flex: 0 1 260px">
-                    @L("Nombre del sistema", "System name")
-                    <input type="text" @bind="systemName" />
-                </label>
-                <button type="button" class="btn" style="align-self: flex-end" disabled="@(State.Services.Count == 0)" @onclick="GenerateAppHost">
-                    @(State.ExistingAppHost is null ? L("Generar AppHost", "Generate AppHost") : L("Actualizar AppHost", "Update AppHost"))
-                </button>
-            </div>
-            @if (aspire is not null)
-            {
-                <div class="msg ok" role="status">
-                    ✔ @aspire.AppHostName @L($"con {aspire.Services.Count} servicio(s).", $"with {aspire.Services.Count} service(s).")
-                    @(aspire.Created.Count + aspire.Updated.Count == 0 ? L("Ya estaba al día.", "It was already up to date.") : L($"{aspire.Created.Count} archivo(s) nuevos, {aspire.Updated.Count} actualizados.", $"{aspire.Created.Count} new file(s), {aspire.Updated.Count} updated."))
-                    @L(@<text>Arráncalo con <span class="mono">aspire run</span> (necesita Docker o Podman).</text>, @<text>Start it with <span class="mono">aspire run</span> (needs Docker or Podman).</text>)
-                </div>
-            }
-        </div>
-    </section>
-
-    <section class="stack" aria-labelledby="h-deploy">
-        <h2 class="section" id="h-deploy">@L("Despliegue", "Deployment")</h2>
-        <span class="hint">@L("Opcional. Elige dónde puede desplegarse el sistema: Stratum prepara el AppHost para que aspire deploy lo lleve allí (las mismas bases de datos, broker y servicios que en local). Puedes marcar los dos.", "Optional. Choose where the system can be deployed: Stratum prepares the AppHost so that aspire deploy takes it there (the same databases, broker and services as locally). You can tick both.")</span>
-        @{ var targets = State.DeployTargets; var all = State.Services.ToList(); var aspireServices = all.Select(s => new AspireService(s.Directory, s.Definition)).ToList(); }
-        <div class="grid">
-            @foreach (var (target, title, description) in new[]
-            {
-                (AspireGenerator.DeployDocker, "Docker Compose", L("En cualquier servidor o VM con Docker: un docker-compose.yaml con los servicios, sus bases de datos y Kafka.", "On any server or VM with Docker: a docker-compose.yaml with the services, their databases and Kafka.")),
-                (AspireGenerator.DeployAzure, "Azure Container Apps", L("En tu suscripción de Azure: Container Apps, Azure Database for PostgreSQL o Azure SQL, y Service Bus o Kafka.", "In your Azure subscription: Container Apps, Azure Database for PostgreSQL or Azure SQL, and Service Bus or Kafka.")),
-            })
-            {
-                var on = targets.Contains(target);
-                var problem = on ? null : AspireGenerator.DeployProblem(target, aspireServices);
-                <div class="card stack" style="gap: 8px">
-                    <label class="row" style="gap: 8px; align-items: center">
-                        <input type="checkbox" checked="@on" disabled="@(all.Count == 0 || problem is not null)" @onchange="e => SetDeploy(target, e.Value is true)" />
-                        <b>@title</b>
-                    </label>
-                    <span class="hint">@description</span>
-                    @if (problem is not null)
-                    {
-                        <span class="hint" style="color: var(--warn)">⚠ @problem</span>
-                    }
-                    @if (on && target == AspireGenerator.DeployDocker)
-                    {
-                        <label class="stack" style="gap: 4px">
-                            <span>@L("Dirección pública del servidor (opcional)", "Public address of the server (optional)")</span>
-                            <span class="row" style="gap: 8px">
-                                <input class="mono" style="flex: 1" placeholder="https://1-2-3-4.sslip.io" @bind="publicUrlDraft" aria-describedby="public-url-hint" />
-                                <button type="button" class="btn" @onclick="SavePublicUrl">@L("Guardar", "Save")</button>
-                            </span>
-                            <span class="hint" id="public-url-hint">@L("En un servidor tuyo con Docker: Caddy pone el HTTPS (Let's Encrypt) delante del gateway, Keycloak va en /auth y el resto de puertos quedan cerrados. Sin dominio, https://<tu-ip-con-guiones>.sslip.io. Vacío: sin servidor.", "On a server of yours with Docker: Caddy puts HTTPS (Let's Encrypt) in front of the gateway, Keycloak goes at /auth and the other ports stay closed. Without a domain, https://<your-ip-with-dashes>.sslip.io. Empty: no server.")</span>
-                        </label>
-                        @if (State.PublicUrl is not null)
-                        {
-                            <label class="row" style="gap: 8px">
-                                <input type="checkbox" checked="@State.Monitoring" @onchange="e => SetMonitoring(e.Value is true)" aria-describedby="monitoring-hint" />
-                                <span>@L("Monitorización con Grafana", "Monitoring with Grafana")</span>
-                            </label>
-                            <span class="hint" id="monitoring-hint">@L($"Grafana en {State.PublicUrl}/grafana: métricas, logs y trazas de todos los servicios, guardados 15 días (usuario admin; contraseña grafana-admin en .deploy/secrets.json del servidor).", $"Grafana at {State.PublicUrl}/grafana: metrics, logs and traces of every service, kept 15 days (user admin; password grafana-admin in the server's .deploy/secrets.json).")</span>
-                        }
-                    }
-                    @if (on)
-                    {
-                        <pre class="mono" style="margin: 0; white-space: pre-wrap">@DeployCommands(target, targets.Count > 1)</pre>
-                    }
-                </div>
-            }
-        </div>
-    </section>
-
-    <section class="stack" aria-labelledby="h-gateway">
-        <h2 class="section" id="h-gateway">@L("Gateway (BFF)", "Gateway (BFF)")</h2>
-        <span class="hint">@L("Opcional. Un único punto de entrada (YARP) delante de los servicios: el frontend habla solo con él. /api/v1/<entidades> llega al servicio que las tiene, /services/<servicio>/… a cualquiera, y el resto es el frontend (wwwroot o su servidor de desarrollo). Desplegado, es la única dirección pública.", "Optional. A single entry point (YARP) in front of the services: the frontend only talks to it. /api/v1/<entities> reaches the service that has them, /services/<service>/… any of them, and the rest is the frontend (wwwroot or its dev server). Deployed, it's the only public address.")</span>
-        @{ var gatewayMode = State.GatewayMode; var gatewayServices = GatewayGenerator.Behind(State.Services.Select(s => new AspireService(s.Directory, s.Definition))).ToList(); }
-        <div class="grid">
-            @foreach (var (mode, title, description) in new[]
-            {
-                ("none", L("Sin gateway", "No gateway"), L("El frontend llama a cada servicio (CORS en cada uno).", "The frontend calls each service (CORS on each one).")),
-                (GatewayGenerator.Proxy, L("Proxy", "Proxy"), L("El frontend inicia sesión por su cuenta (MSAL, oidc-client…) y manda su token; el gateway lo pasa a los servicios.", "The frontend signs in on its own (MSAL, oidc-client…) and sends its token; the gateway passes it on to the services.")),
-                (GatewayGenerator.Bff, L("BFF", "BFF"), L("El gateway inicia la sesión (OpenID Connect) y guarda los tokens en una cookie cifrada: el navegador nunca los ve. El frontend usa /bff/login, /bff/logout, /bff/user y la cabecera X-CSRF.", "The gateway signs the user in (OpenID Connect) and keeps the tokens in an encrypted cookie: the browser never sees them. The frontend uses /bff/login, /bff/logout, /bff/user and the X-CSRF header.")),
-            })
-            {
-                var on = (gatewayMode ?? "none") == mode;
-                <div class="card stack" style="gap: 8px">
-                    <label class="row" style="gap: 8px; align-items: center">
-                        <input type="radio" name="gateway" checked="@on" disabled="@(gatewayServices.Count == 0 || (mode == "none" && State.HasBackoffice))" @onchange="() => SetGateway(mode)"
-                               title="@(mode == "none" && State.HasBackoffice ? L("El backoffice se sirve por el gateway: quita antes el backoffice", "The backoffice is served by the gateway: remove the backoffice first") : null)" />
-                        <b>@title</b>
-                    </label>
-                    <span class="hint">@description</span>
-                </div>
-            }
-        </div>
-        @if (gatewayMode is not null)
+    @{
+        var job = Runner.Get(ServiceCommands.DashboardJob);
+        var running = job?.Status == JobStatus.Running;
+        var gatewayMode = State.GatewayMode;
+        var gatewayServices = GatewayGenerator.Behind(State.Services.Select(s => new AspireService(s.Directory, s.Definition))).ToList();
+        var anyMessaging = State.Services.Any(s => s.Definition.Messaging is not null);
+    }
+    @* The status and the main actions: always in sight (sticky), whatever the tab. *@
+    <section class="run-bar" aria-label="@L("Estado y acciones", "Status and actions")">
+        @if (running)
         {
-            var (routes, conflicts) = GatewayGenerator.Routes(gatewayServices);
-            var project = GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length]);
-            <div class="table">
-                <div class="tr head" style="grid-template-columns: 1.4fr 1fr"><span>@L("Ruta del gateway", "Gateway route")</span><span>@L("Llega a", "Goes to")</span></div>
-                @foreach (var route in routes)
-                {
-                    <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/api/v1/@route.Route</span><span>@route.Service.ResourceName</span></div>
-                }
-                @foreach (var service in gatewayServices.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
-                {
-                    <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/services/@service.ResourceName/…</span><span>@service.ResourceName @L("(cualquier endpoint)", "(any endpoint)")</span></div>
-                }
-                <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/*</span><span>@L("el frontend: wwwroot o Gateway:Frontend:Url", "the frontend: wwwroot or Gateway:Frontend:Url")</span></div>
-            </div>
-            @foreach (var conflict in conflicts)
+            <span class="status-pill @(job!.DetectedUrl is null ? "starting" : "on")">● @(job.DetectedUrl is null ? L("Arrancando", "Starting") : L("En marcha", "Running"))</span>
+        }
+        else
+        {
+            <span class="status-pill">○ @L("Detenido", "Stopped")</span>
+        }
+        <span class="hint">@L($"{State.Services.Count} servicio(s)", $"{State.Services.Count} service(s)")@(State.ExistingAppHost is { } runHost ? $" · {runHost}" : string.Empty)</span>
+        <span class="spacer"></span>
+        @if (running)
+        {
+            @if (job!.DetectedUrl is { } dashboard)
             {
-                <span class="hint" style="color: var(--warn)">⚠ @conflict</span>
+                <button type="button" class="btn danger" @onclick="StopSystem">@L("■ Detener sistema", "■ Stop system")</button>
+                <a class="btn btn-primary" href="@dashboard" target="_blank" rel="noopener">@L("Abrir dashboard de Aspire ↗", "Open the Aspire dashboard ↗")</a>
             }
-            <span class="hint">
-                @L(@<text>El proyecto <span class="mono">@project</span> está junto al AppHost; <span class="mono">Program.cs</span> y <span class="mono">appsettings.json</span> son tuyos. Las rutas se regeneran con el AppHost.</text>,
-                   @<text>The <span class="mono">@project</span> project sits next to the AppHost; <span class="mono">Program.cs</span> and <span class="mono">appsettings.json</span> are yours. The routes are regenerated with the AppHost.</text>)
-                @if (gatewayMode == GatewayGenerator.Bff && State.IdentityMode is null)
+            else
+            {
+                <span class="hint">@L("La primera vez compila y descarga las imágenes de las bases de datos: puede tardar unos minutos.", "The first time it builds and pulls the database images: it can take a few minutes.")</span>
+                <button type="button" class="btn danger" @onclick="StopSystem">@L("■ Detener sistema", "■ Stop system")</button>
+            }
+        }
+        else
+        {
+            @if (preparing is not null)
+            {
+                <span class="hint">@preparing</span>
+            }
+            <button type="button" class="btn btn-primary" disabled="@(State.Services.Count == 0 || dockerMissing || preparing is not null)" @onclick="RunSystem"
+                    title="@L("Genera o actualiza el AppHost y arranca todos los servicios con sus bases de datos.", "Generates or updates the AppHost and starts every service with its databases.")">@L("▶ Ejecutar sistema", "▶ Run system")</button>
+        }
+        @if (anyMessaging)
+        {
+            <a class="btn" href="/traces" target="stratum-traces" style="text-decoration: none"
+               title="@L("Con los servicios arrancados, sigue cada evento del outbox al broker y a cada servicio que lo escucha.", "With the services running, follow each event from the outbox to the broker and to every service that listens to it.")"
+               onclick="window.open(this.href, 'stratum-traces', 'popup,width=1440,height=900'); return false;">@L("Trazas de eventos ↗", "Event traces ↗")</a>
+        }
+    </section>
+
+        @if (pendingModel is { Count: > 0 } ahead)
+        {
+            <div class="msg warn" role="alert">
+                <b>@L($"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: sus entidades han cambiado y no hay migración que lo recoja.", $"{string.Join(", ", ahead.Select(s => s.Definition.Service.Name))}: their entities changed and no migration covers it.")</b>
+                @L(" Así no arrancarían (EF se para con «pending changes»).", " They wouldn't start like this (EF stops with \"pending changes\").")
+                <div class="row" style="margin-top: 8px; gap: 8px; flex-wrap: wrap">
+                    <button type="button" class="btn btn-primary" disabled="@(preparing is not null)" @onclick="MigrateAndRun">@L("Crear las migraciones y ejecutar", "Create the migrations and run")</button>
+                    <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="RunAnyway">@L("Ejecutar igualmente", "Run anyway")</button>
+                    <button type="button" class="btn" @onclick="() => pendingModel = null">@L("Cancelar", "Cancel")</button>
+                </div>
+                <span class="hint">@L("Las migraciones se revisan como en Datos y migraciones (los renombrados no borran datos); si alguna borra datos, se para para que la revises.", "The migrations are reviewed as in Data and migrations (renames don't delete data); if one deletes data, it stops so you can review it.")</span>
+            </div>
+        }
+        @if (clashes is { Count: > 0 })
+        {
+            <div class="msg err" role="alert">
+                @foreach (var clash in clashes)
                 {
-                    @L(@<text> Para iniciar sesión hace falta un proveedor: activa el de abajo, o configura <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) en <a href="system/files">Código del sistema</a>. Sin él, <span class="mono">/bff/login</span> responde 503.</text>,
-                       @<text> Signing in needs a provider: turn on the one below, or set <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) in <a href="system/files">System code</a>. Without one, <span class="mono">/bff/login</span> answers 503.</text>)
+                    <div>@L(@<text>La base de datos de <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, en <span class="mono">@clash.Container.Name</span>) se creó <b>sin migraciones</b> en una ejecución anterior. Ahora el servicio tiene migraciones: al arrancar intentaría crear tablas que ya existen y no arrancaría.</text>,
+                                @<text>The database of <b>@clash.Service</b> (<span class="mono">@clash.Name</span>, in <span class="mono">@clash.Container.Name</span>) was created <b>without migrations</b> in an earlier run. Now the service has migrations: on start it would try to create tables that already exist and wouldn't start.</text>)</div>
                 }
-            </span>
+                <div style="margin-top: 6px">@L("Si son datos de prueba, bórrala: al ejecutar se crea de nuevo con sus migraciones y, a partir de ahí, cada cambio de las entidades llega con su migración. Si quieres conservar los datos, no ejecutes todavía.",
+                                               "If it's test data, delete it: on run it is created again with its migrations and, from then on, every change of the entities arrives with its migration. To keep the data, don't run yet.")</div>
+                <div class="row" style="margin-top: 8px; gap: 8px">
+                    <button type="button" class="btn" style="color: var(--err)" disabled="@(preparing is not null)" @onclick="DropAndRun">@L($"Borrar {string.Join(", ", clashes.Select(c => c.Name))} y ejecutar", $"Delete {string.Join(", ", clashes.Select(c => c.Name))} and run")</button>
+                    <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="() => clashes = null">@L("Cancelar", "Cancel")</button>
+                </div>
+            </div>
+        }
+        @if (State.WithoutMigrations is { Count: > 0 } unmigrated)
+        {
+            <div class="msg warn" role="status">
+                @L("Sin migraciones:", "No migrations:")
+                @foreach (var service in unmigrated)
+                {
+                    <b style="margin-left: 6px">@service.Definition.Service.Name@(Migrations.IsCreating(State.FullPath(service.Directory)) ? L(" (creándose…)", " (being created…)") : string.Empty)</b>
+                }.
+                @L(@<text> <b>Ejecutar sistema</b> crea antes su migración <span class="mono">Initial</span>, para que sus tablas nazcan con migraciones y los cambios posteriores de sus entidades lleguen a la base de datos (también puedes crearla tú en <b>Datos y migraciones</b>).</text>,
+                   @<text> <b>Run system</b> first creates their <span class="mono">Initial</span> migration, so their tables are born with migrations and later changes of their entities reach the database (you can also create it yourself in <b>Data and migrations</b>).</text>)
+            </div>
+        }
+        @if (dockerMissing)
+        {
+            <div class="msg warn" role="alert">@L("Hay servicios con base de datos o broker (Kafka, emulador de Service Bus) y no se encuentra Docker. Arranca Docker Desktop (o Podman) y", "There are services with a database or broker (Kafka, Service Bus emulator) and Docker isn't found. Start Docker Desktop (or Podman) and") <button type="button" class="btn" style="min-height: 30px; padding: 0 10px" @onclick="RecheckDocker">@L("vuelve a comprobar", "check again")</button>.</div>
         }
 
-        @{ var monolith = State.IsMonolith; }
-        <div class="card stack" style="gap: 8px">
-            <label class="row" style="gap: 8px; align-items: center">
-                <input type="checkbox" checked="@monolith" disabled="@(gatewayServices.Count == 0 || pendingMonolith is not null)" @onchange="ToggleMonolith" />
-                <b>@L("Monolito modular: todos los servicios en un solo proceso", "Modular monolith: every service in one process")</b>
-            </label>
-            <span class="hint">
-                @L(@<text>El gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio <span class="mono">Program</span> (tu código, sus migraciones) y su base de datos, y sus eventos van de uno a otro dentro del proceso, sin Kafka (con el outbox y el inbox de cada uno: no se pierden). Un solo despliegue; los servicios no cambian, así que puedes volver a microservicios cuando quieras. Ajustes de un módulo: <span class="mono">Modules:&lt;nombre&gt;:&lt;clave&gt;</span>.</text>,
-                   @<text>The gateway runs each service as a module of its process: each one with its own <span class="mono">Program</span> (your code, its migrations) and its database, and their events go from one to another inside the process, without Kafka (with each one's outbox and inbox: nothing is lost). One deployment; the services don't change, so you can go back to microservices whenever you want. A module's settings: <span class="mono">Modules:&lt;name&gt;:&lt;key&gt;</span>.</text>)
-                @if (pendingMonolith is { } monolithTarget && pendingTransfer is { } transfer)
+    <PageTabs Tabs="@RunTabs(gatewayMode)" @bind-Selected="tab" Label="@L("Secciones de Ejecutar", "Run sections")" />
+
+    @if (tab == "run")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-run" aria-labelledby="tab-btn-run">
+        @if (running || Runner.Get(ServiceCommands.DashboardJob) is not null)
+        {
+        <section class="stack" aria-label="@L("Servicios en marcha", "Running services")">
+                @if (running)
                 {
-                    <div class="msg warn" role="alert" style="margin-top: 8px">
-                        <b>@(monolithTarget ? L("Pasar a monolito modular: ¿llevar los datos?", "Switch to the modular monolith: take the data?") : L("Volver a microservicios: ¿llevar los datos?", "Back to microservices: take the data?"))</b>
-                        <ul style="margin: 6px 0">
-                            @foreach (var move in transfer.Moves)
-                            {
-                                <li><b>@move.Service</b>: @L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span>@(move.Migrations.Count > 0 ? L($" (y el historial de sus {move.Migrations.Count} migración(es))", $" (and the history of its {move.Migrations.Count} migration(s))") : "")</li>
-                            }
-                            @foreach (var skipped in transfer.Skipped)
-                            {
-                                <li class="hint">@skipped</li>
-                            }
-                        </ul>
-                        <span class="hint">@L("Lo que el destino tuviera en ese esquema se sustituye; en el origen se borra después de copiarlo. Sin llevarlos, cada módulo arranca con lo que haya en su destino (vacío la primera vez) y los datos se quedan donde están.", "Whatever the destination had in that schema is replaced; the origin's is deleted after copying it. Without taking them, each module starts with what its destination has (empty the first time) and the data stays where it is.")</span>
-                        @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                    <div class="grid">
+                        @foreach (var service in State.Services)
                         {
-                            <div style="margin-top: 6px"><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
-                        }
-                        <div class="row" style="margin-top: 8px; gap: 8px">
-                            <button type="button" class="btn btn-primary" disabled="@(moving || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyMonolith(monolithTarget, moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
-                            <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyMonolith(monolithTarget, moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
-                            <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingMonolith = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
-                            @if (moving)
-                            {
-                                <span class="hint">@L("Moviendo datos…", "Moving data…")</span>
-                            }
-                        </div>
-                    </div>
-                }
-                @if (monolith)
-                {
-                    var outsideNow = State.MonolithExtracted;
-                    <div class="table" style="margin-top: 8px">
-                        @foreach (var service in gatewayServices.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
-                        {
-                            var isOutside = outsideNow.Contains(service.ResourceName);
-                            <div class="tr" style="grid-template-columns: 1fr 1.4fr auto; align-items: center">
-                                <b>@service.Name</b>
-                                <span class="hint">@(isOutside ? L($"Fuera: microservicio, con {service.ResourceName}-db", $"Outside: a microservice, with {service.ResourceName}-db") : L("Dentro: módulo del gateway", "Inside: a module of the gateway"))</span>
-                                <button type="button" class="btn" disabled="@(pendingMonolith is not null || pendingExtract is not null)" @onclick="() => AskExtract(service.ResourceName, !isOutside)">@(isOutside ? L("Volver a meter", "Bring back in") : L("Sacar a microservicio", "Take out"))</button>
+                            var port = ServiceName.DevPort(service.Definition.Service.Name);
+                            <div class="card" style="padding: 10px 14px">
+                                <b>@service.Definition.Service.Name</b>
+                                <small class="row" style="gap: 10px">
+                                    @if (service.Definition.Features.OpenApi)
+                                    {
+                                        <a href="http://localhost:@port/scalar" target="_blank" rel="noopener">Scalar ↗</a>
+                                    }
+                                    <a href="http://localhost:@port/health/ready" target="_blank" rel="noopener">Health ↗</a>
+                                    <span class="mono">:@port</span>
+                                </small>
                             </div>
                         }
                     </div>
-                    @if (pendingExtract is { } extractTarget && pendingTransfer is { } extractTransfer)
+                }
+                <JobOutput Key="@ServiceCommands.DashboardJob" Lines="12" />
+        </section>
+        }
+        <section class="stack" aria-labelledby="h-starts">
+            <h2 class="section" id="h-starts">@L("Qué arranca", "What starts")</h2>
+            @if (State.Services.Count == 0)
+            {
+                <span class="hint">@L("Todavía no hay servicios.", "No services yet.")</span>
+            }
+            else
+            {
+                var defs = State.Services.Select(x => x.Definition).ToList();
+                <div class="table">
+                    <div class="tr head" style="grid-template-columns: 1.2fr 1fr 1.2fr 1.6fr"><span>@L("Servicio", "Service")</span><span>@L("Base de datos", "Database")</span><span>@L("Mensajería", "Messaging")</span><span>@L("En local", "Locally")</span></div>
+                    @foreach (var d in defs.OrderBy(d => d.Service.Name, StringComparer.Ordinal))
+                    {
+                        <div class="tr" style="grid-template-columns: 1.2fr 1fr 1.2fr 1.6fr">
+                            <b>@d.Service.Name</b>
+                            <span class="hint">@(d.Persistence?.Provider is { } provider ? L($"{provider} (contenedor)", $"{provider} (container)") : "—")</span>
+                            <span class="hint">@(d.Messaging?.Broker switch { MessagingSettings.AzureServiceBus => "Service Bus", null => "—", var b => b })</span>
+                            <span class="hint mono">http://localhost:@ServiceName.DevPort(d.Service.Name)@(d.Features.IsEnabled("openApi") ? "/scalar" : "/api/v1/ping")</span>
+                        </div>
+                    }
+                </div>
+                <span class="hint">
+                    @L("Además: el dashboard de Aspire (logs, trazas y métricas de todo)", "Also: the Aspire dashboard (logs, traces and metrics of everything)")@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.Kafka) ? L(", Kafka con Kafka UI", ", Kafka with Kafka UI") : string.Empty)@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.AzureServiceBus) ? L(", el emulador de Service Bus con sus topics y suscripciones", ", the Service Bus emulator with its topics and subscriptions") : string.Empty)@(defs.Any(d => d.Features.Cache) ? L($", el servidor de caché ({State.CacheStore})", $", the cache server ({State.CacheStore})") : string.Empty).
+                    @L("Las migraciones de cada servicio se aplican al arrancar.", "Each service's migrations are applied on startup.")
+                </span>
+            }
+        </section>
+        <section class="stack" aria-labelledby="h-apphost">
+            <h2 class="section" id="h-apphost">AppHost</h2>
+            <div class="card stack">
+                <p style="margin: 0">
+                    @L("Un AppHost que arranca todos los servicios con sus bases de datos, el dashboard de telemetría y el service discovery.", "An AppHost that starts every service with its databases, the telemetry dashboard and service discovery.")
+                    @if (State.ExistingAppHost is { } appHost)
+                    {
+                        <span> @L(@<text>Ya existe <b class="mono">@appHost</b>: al regenerarlo se incorporan los servicios nuevos sin tocar tu <span class="mono">AppHost.cs</span>.</text>, @<text><b class="mono">@appHost</b> already exists: regenerating it adds the new services without touching your <span class="mono">AppHost.cs</span>.</text>)</span>
+                    }
+                </p>
+                <div class="row">
+                    <label class="field" style="flex: 0 1 260px">
+                        @L("Nombre del sistema", "System name")
+                        <input type="text" @bind="systemName" />
+                    </label>
+                    <button type="button" class="btn" style="align-self: flex-end" disabled="@(State.Services.Count == 0)" @onclick="GenerateAppHost">
+                        @(State.ExistingAppHost is null ? L("Generar AppHost", "Generate AppHost") : L("Actualizar AppHost", "Update AppHost"))
+                    </button>
+                </div>
+                @if (aspire is not null)
+                {
+                    <div class="msg ok" role="status">
+                        ✔ @aspire.AppHostName @L($"con {aspire.Services.Count} servicio(s).", $"with {aspire.Services.Count} service(s).")
+                        @(aspire.Created.Count + aspire.Updated.Count == 0 ? L("Ya estaba al día.", "It was already up to date.") : L($"{aspire.Created.Count} archivo(s) nuevos, {aspire.Updated.Count} actualizados.", $"{aspire.Created.Count} new file(s), {aspire.Updated.Count} updated."))
+                        @L(@<text>Arráncalo con <span class="mono">aspire run</span> (necesita Docker o Podman).</text>, @<text>Start it with <span class="mono">aspire run</span> (needs Docker or Podman).</text>)
+                    </div>
+                }
+            </div>
+        </section>
+        </div>
+    }
+    @if (tab == "gateway")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-gateway" aria-labelledby="tab-btn-gateway">
+        <section class="stack" aria-labelledby="h-gateway">
+            <h2 class="section" id="h-gateway">@L("Gateway (BFF)", "Gateway (BFF)")</h2>
+            <span class="hint">@L("Opcional. Un único punto de entrada (YARP) delante de los servicios: el frontend habla solo con él. /api/v1/<entidades> llega al servicio que las tiene, /services/<servicio>/… a cualquiera, y el resto es el frontend (wwwroot o su servidor de desarrollo). Desplegado, es la única dirección pública.", "Optional. A single entry point (YARP) in front of the services: the frontend only talks to it. /api/v1/<entities> reaches the service that has them, /services/<service>/… any of them, and the rest is the frontend (wwwroot or its dev server). Deployed, it's the only public address.")</span>
+            <div class="grid">
+                @foreach (var (mode, title, description) in new[]
+                {
+                    ("none", L("Sin gateway", "No gateway"), L("El frontend llama a cada servicio (CORS en cada uno).", "The frontend calls each service (CORS on each one).")),
+                    (GatewayGenerator.Proxy, L("Proxy", "Proxy"), L("El frontend inicia sesión por su cuenta (MSAL, oidc-client…) y manda su token; el gateway lo pasa a los servicios.", "The frontend signs in on its own (MSAL, oidc-client…) and sends its token; the gateway passes it on to the services.")),
+                    (GatewayGenerator.Bff, L("BFF", "BFF"), L("El gateway inicia la sesión (OpenID Connect) y guarda los tokens en su sesión: el navegador nunca los ve, su cookie solo lleva la clave. El frontend usa /bff/login, /bff/logout, /bff/user y la cabecera X-CSRF.", "The gateway signs the user in (OpenID Connect) and keeps the tokens in its session: the browser never sees them, its cookie only carries the key. The frontend uses /bff/login, /bff/logout, /bff/user and the X-CSRF header.")),
+                })
+                {
+                    var on = (gatewayMode ?? "none") == mode;
+                    <div class="card stack" style="gap: 8px">
+                        <label class="row" style="gap: 8px; align-items: center">
+                            <input type="radio" name="gateway" checked="@on" disabled="@(gatewayServices.Count == 0 || (mode == "none" && State.HasBackoffice))" @onchange="() => SetGateway(mode)"
+                                   title="@(mode == "none" && State.HasBackoffice ? L("El backoffice se sirve por el gateway: quita antes el backoffice", "The backoffice is served by the gateway: remove the backoffice first") : null)" />
+                            <b>@title</b>
+                        </label>
+                        <span class="hint">@description</span>
+                    </div>
+                }
+            </div>
+            @if (gatewayMode is not null)
+            {
+                var (routes, conflicts) = GatewayGenerator.Routes(gatewayServices);
+                var project = GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length]);
+                <div class="table">
+                    <div class="tr head" style="grid-template-columns: 1.4fr 1fr"><span>@L("Ruta del gateway", "Gateway route")</span><span>@L("Llega a", "Goes to")</span></div>
+                    @foreach (var route in routes)
+                    {
+                        <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/api/v1/@route.Route</span><span>@route.Service.ResourceName</span></div>
+                    }
+                    @foreach (var service in gatewayServices.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
+                    {
+                        <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/services/@service.ResourceName/…</span><span>@service.ResourceName @L("(cualquier endpoint)", "(any endpoint)")</span></div>
+                    }
+                    <div class="tr" style="grid-template-columns: 1.4fr 1fr"><span class="mono">/*</span><span>@L("el frontend: wwwroot o Gateway:Frontend:Url", "the frontend: wwwroot or Gateway:Frontend:Url")</span></div>
+                </div>
+                @foreach (var conflict in conflicts)
+                {
+                    <span class="hint" style="color: var(--warn)">⚠ @conflict</span>
+                }
+                <span class="hint">
+                    @L(@<text>El proyecto <span class="mono">@project</span> está junto al AppHost; <span class="mono">Program.cs</span> y <span class="mono">appsettings.json</span> son tuyos. Las rutas se regeneran con el AppHost.</text>,
+                       @<text>The <span class="mono">@project</span> project sits next to the AppHost; <span class="mono">Program.cs</span> and <span class="mono">appsettings.json</span> are yours. The routes are regenerated with the AppHost.</text>)
+                    @if (gatewayMode == GatewayGenerator.Bff && State.IdentityMode is null)
+                    {
+                        @L(@<text> Para iniciar sesión hace falta un proveedor: activa el de abajo, o configura <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) en <a href="system/files">Código del sistema</a>. Sin él, <span class="mono">/bff/login</span> responde 503.</text>,
+                           @<text> Signing in needs a provider: turn on the one below, or set <span class="mono">Gateway:Oidc</span> (Authority, ClientId, ClientSecret, Scopes) in <a href="system/files">System code</a>. Without one, <span class="mono">/bff/login</span> answers 503.</text>)
+                    }
+                </span>
+            }
+            @{ var identityMode = State.IdentityMode; var realmName = State.ExistingAppHost is { } identityHost ? identityHost[..^".AppHost".Length] : ServiceName.Normalize(systemName); }
+            <div class="card stack" style="gap: 8px">
+                <label class="row" style="gap: 8px; align-items: center">
+                    <input type="checkbox" checked="@(identityMode is not null)" disabled="@(gatewayServices.Count == 0)"
+                           @onchange="ToggleIdentity" />
+                    <b>@L("Proveedor de identidad local (Keycloak, solo en desarrollo)", "Local identity provider (Keycloak, development only)")</b>
+                </label>
+                <span class="hint">
+                    @L(@<text>Con <b>Ejecutar sistema</b> arranca Keycloak en <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> con un realm del sistema: el usuario <span class="mono">demo / demo</span>, el cliente del gateway BFF (ya configurado) y uno público para un frontend que inicie sesión por su cuenta. Los servicios con <b>Autenticación</b> aceptan sus tokens. Desplegado en tu servidor (Despliegue → dirección pública) va con el sistema, en /auth y con sus propias contraseñas; en otro sitio configuras tu proveedor real.</text>,
+                       @<text>With <b>Run system</b>, Keycloak starts on <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> with a realm of the system: the user <span class="mono">demo / demo</span>, the BFF gateway's client (already set up) and a public one for a frontend that signs in on its own. Services with <b>Authentication</b> accept its tokens. Deployed on your server (Deployment → public address) it goes with the system, at /auth and with its own passwords; elsewhere you set your real provider.</text>)
+                    @if (identityMode is not null)
+                    {
+                        @L(@<text> El realm es tuyo: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (añade usuarios o roles en <a href="system/files">Código del sistema</a>; Stratum solo mantiene las audiencias de los servicios).</text>,
+                           @<text> The realm is yours: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (add users or roles in <a href="system/files">System code</a>; Stratum only keeps the services' audiences).</text>)
+                    }
+                </span>
+            </div>
+
+            @{
+                var backoffice = State.HasBackoffice;
+                var shownServices = BackofficeGenerator.Shown(gatewayServices);
+                var shownEntities = shownServices.Sum(x => x.Definition.Entities.Count);
+                var backofficeUrl = (ServiceUrls.Gateway(State.Workspace) ?? string.Empty).TrimEnd('/') + BackofficeGenerator.BasePath;
+            }
+            <div class="card stack" style="gap: 8px">
+                <label class="row" style="gap: 8px; align-items: center">
+                    <input type="checkbox" checked="@backoffice" disabled="@(gatewayServices.Count == 0)" @onchange="ToggleBackoffice" />
+                    <b>@L("Backoffice (React + TypeScript + Vite)", "Backoffice (React + TypeScript + Vite)")</b>
+                    @if (backoffice)
+                    {
+                        <span class="badge live">@State.BackofficeProject</span>
+                    }
+                </label>
+                <span class="hint">
+                    @L(@<text>Una aplicación de administración generada de tus entidades y servida por el gateway en <span class="mono">/backoffice/</span>: listados con orden, búsqueda y filtros, detalle con lo relacionado, formularios con las mismas reglas que la API y un botón por operación. Si hay proveedor de identidad, inicia sesión por el gateway (BFF). Al aplicar cambios en un servicio se regenera sola; lo tuyo va en <span class="mono">src/custom</span>. Cómo se ve cada entidad: <b>Entidades → Backoffice</b>. Necesita Node.js 22 o posterior.</text>,
+                       @<text>An admin application generated from your entities and served by the gateway at <span class="mono">/backoffice/</span>: lists with sorting, search and filters, details with what's related, forms with the same rules as the API and a button per operation. With an identity provider, it signs in through the gateway (BFF). Applying changes to a service regenerates it; your own code goes in <span class="mono">src/custom</span>. How each entity looks: <b>Entities → Backoffice</b>. It needs Node.js 22 or later.</text>)
+                </span>
+                @if (backoffice)
+                {
+                    <span class="hint">
+                        @L($"{shownEntities} entidad(es) de {shownServices.Count} servicio(s).", $"{shownEntities} entity(ies) of {shownServices.Count} service(s).")
+                        @if (Runner.IsRunning(ServiceCommands.DashboardJob) && backofficeUrl.StartsWith("http", StringComparison.Ordinal))
+                        {
+                            <a href="@backofficeUrl" target="_blank" rel="noopener">@L("Abrir el backoffice ↗", "Open the backoffice ↗")</a>
+                        }
+                        else
+                        {
+                            @L(" Con Ejecutar sistema, Aspire instala sus paquetes (npm) y arranca Vite: ", " With Run system, Aspire installs its packages (npm) and starts Vite: ")<span class="mono">@backofficeUrl</span>@(".")
+                        }
+                        @L(@<text> Desplegado, <span class="mono">aspire deploy</span> lo compila (<span class="mono">npm run build</span> en @State.BackofficeProject) y va en la imagen del gateway.</text>,
+                           @<text> Deployed, <span class="mono">aspire deploy</span> builds it (<span class="mono">npm run build</span> in @State.BackofficeProject) and it goes in the gateway's image.</text>)
+                    </span>
+                }
+                else if (gatewayServices.Count == 0)
+                {
+                    <span class="hint">@L("Hace falta al menos un servicio con API.", "It needs at least one service with an API.")</span>
+                }
+            </div>
+
+            @{ var cached = State.Services.Where(x => x.Definition.Features.Cache).Select(x => x.Definition.Service.Name).ToList(); var cacheStore = State.CacheStore; }
+            <div class="card stack" style="gap: 8px">
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <b>@L("Servidor de caché", "Cache server")</b>
+                    @foreach (var store in AspireGenerator.CacheStores)
+                    {
+                        <label class="row" style="gap: 4px; align-items: center">
+                            <input type="radio" name="cache-store" checked="@(store == cacheStore)" @onchange="() => SetCacheStore(store)" />
+                            @(store switch { AspireGenerator.CacheValkey => "Valkey", AspireGenerator.CacheGarnet => "Garnet", _ => "Redis" })
+                        </label>
+                    }
+                </div>
+                <span class="hint">
+                    @if (cached.Count == 0)
+                    {
+                        @L(@<text>Ningún servicio usa caché. Actívala en un servicio (<b>Servicio → Features → Caché</b>) y con <b>Ejecutar sistema</b> arranca este servidor, compartido por todos (cada servicio con sus claves).</text>,
+                           @<text>No service uses a cache. Turn it on in a service (<b>Service → Features → Cache</b>) and <b>Run system</b> starts this server, shared by all of them (each service with its own keys).</text>)
+                    }
+                    else
+                    {
+                        @L(@<text>Con <b>Ejecutar sistema</b> arranca en un contenedor para <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey y Garnet hablan el mismo protocolo: cambiar de uno a otro no toca los servicios. Sus datos duran lo que dura la ejecución.</text>,
+                           @<text>With <b>Run system</b> it starts in a container for <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey and Garnet speak the same protocol: switching doesn't touch the services. Its data lasts as long as the run.</text>)
+                    }
+                </span>
+            </div>
+        </section>
+        </div>
+    }
+    @if (tab == "topology")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-topology" aria-labelledby="tab-btn-topology">
+        <section class="stack" aria-labelledby="h-topology">
+            <h2 class="section" id="h-topology">@L("Topología", "Topology")</h2>
+            @{ var monolith = State.IsMonolith; }
+            <div class="card stack" style="gap: 8px">
+                <label class="row" style="gap: 8px; align-items: center">
+                    <input type="checkbox" checked="@monolith" disabled="@(gatewayServices.Count == 0 || pendingMonolith is not null)" @onchange="ToggleMonolith" />
+                    <b>@L("Monolito modular: todos los servicios en un solo proceso", "Modular monolith: every service in one process")</b>
+                </label>
+                <span class="hint">
+                    @L(@<text>El gateway ejecuta cada servicio como un módulo de su proceso: cada uno con su propio <span class="mono">Program</span> (tu código, sus migraciones) y su base de datos, y sus eventos van de uno a otro dentro del proceso, sin Kafka (con el outbox y el inbox de cada uno: no se pierden). Un solo despliegue; los servicios no cambian, así que puedes volver a microservicios cuando quieras. Ajustes de un módulo: <span class="mono">Modules:&lt;nombre&gt;:&lt;clave&gt;</span>.</text>,
+                       @<text>The gateway runs each service as a module of its process: each one with its own <span class="mono">Program</span> (your code, its migrations) and its database, and their events go from one to another inside the process, without Kafka (with each one's outbox and inbox: nothing is lost). One deployment; the services don't change, so you can go back to microservices whenever you want. A module's settings: <span class="mono">Modules:&lt;name&gt;:&lt;key&gt;</span>.</text>)
+                    @if (pendingMonolith is { } monolithTarget && pendingTransfer is { } transfer)
                     {
                         <div class="msg warn" role="alert" style="margin-top: 8px">
-                            <b>@(extractTarget.Outside ? L($"Sacar {extractTarget.Service} del monolito: ¿llevar sus datos?", $"Take {extractTarget.Service} out of the monolith: take its data?") : L($"Meter {extractTarget.Service} en el monolito: ¿llevar sus datos?", $"Bring {extractTarget.Service} into the monolith: take its data?"))</b>
+                            <b>@(monolithTarget ? L("Pasar a monolito modular: ¿llevar los datos?", "Switch to the modular monolith: take the data?") : L("Volver a microservicios: ¿llevar los datos?", "Back to microservices: take the data?"))</b>
                             <ul style="margin: 6px 0">
-                                @foreach (var move in extractTransfer.Moves)
+                                @foreach (var move in transfer.Moves)
                                 {
-                                    <li>@L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span></li>
+                                    <li><b>@move.Service</b>: @L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span>@(move.Migrations.Count > 0 ? L($" (y el historial de sus {move.Migrations.Count} migración(es))", $" (and the history of its {move.Migrations.Count} migration(s))") : "")</li>
                                 }
-                                @foreach (var skipped in extractTransfer.Skipped)
+                                @foreach (var skipped in transfer.Skipped)
                                 {
                                     <li class="hint">@skipped</li>
                                 }
                             </ul>
+                            <span class="hint">@L("Lo que el destino tuviera en ese esquema se sustituye; en el origen se borra después de copiarlo. Sin llevarlos, cada módulo arranca con lo que haya en su destino (vacío la primera vez) y los datos se quedan donde están.", "Whatever the destination had in that schema is replaced; the origin's is deleted after copying it. Without taking them, each module starts with what its destination has (empty the first time) and the data stays where it is.")</span>
                             @if (Runner.IsRunning(ServiceCommands.DashboardJob))
                             {
-                                <div><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
+                                <div style="margin-top: 6px"><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
                             }
                             <div class="row" style="margin-top: 8px; gap: 8px">
-                                <button type="button" class="btn btn-primary" disabled="@(moving || extractTransfer.Moves.Count == 0 || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyExtract(moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
-                                <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyExtract(moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
-                                <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingExtract = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
+                                <button type="button" class="btn btn-primary" disabled="@(moving || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyMonolith(monolithTarget, moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
+                                <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyMonolith(monolithTarget, moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
+                                <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingMonolith = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
+                                @if (moving)
+                                {
+                                    <span class="hint">@L("Moviendo datos…", "Moving data…")</span>
+                                }
                             </div>
                         </div>
                     }
-                    @L(@<text> <b>Ahora mismo:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> corren dentro de <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>,
-                       @<text> <b>Right now:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> run inside <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>)
-                }
-            </span>
-        </div>
-
-        @{ var identityMode = State.IdentityMode; var realmName = State.ExistingAppHost is { } identityHost ? identityHost[..^".AppHost".Length] : ServiceName.Normalize(systemName); }
-        <div class="card stack" style="gap: 8px">
-            <label class="row" style="gap: 8px; align-items: center">
-                <input type="checkbox" checked="@(identityMode is not null)" disabled="@(gatewayServices.Count == 0)"
-                       @onchange="ToggleIdentity" />
-                <b>@L("Proveedor de identidad local (Keycloak, solo en desarrollo)", "Local identity provider (Keycloak, development only)")</b>
-            </label>
-            <span class="hint">
-                @L(@<text>Con <b>Ejecutar sistema</b> arranca Keycloak en <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> con un realm del sistema: el usuario <span class="mono">demo / demo</span>, el cliente del gateway BFF (ya configurado) y uno público para un frontend que inicie sesión por su cuenta. Los servicios con <b>Autenticación</b> aceptan sus tokens. Desplegado en tu servidor (Despliegue → dirección pública) va con el sistema, en /auth y con sus propias contraseñas; en otro sitio configuras tu proveedor real.</text>,
-                   @<text>With <b>Run system</b>, Keycloak starts on <span class="mono">http://localhost:@IdentityGenerator.KeycloakPort</span> with a realm of the system: the user <span class="mono">demo / demo</span>, the BFF gateway's client (already set up) and a public one for a frontend that signs in on its own. Services with <b>Authentication</b> accept its tokens. Deployed on your server (Deployment → public address) it goes with the system, at /auth and with its own passwords; elsewhere you set your real provider.</text>)
-                @if (identityMode is not null)
-                {
-                    @L(@<text> El realm es tuyo: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (añade usuarios o roles en <a href="system/files">Código del sistema</a>; Stratum solo mantiene las audiencias de los servicios).</text>,
-                       @<text> The realm is yours: <span class="mono">@IdentityGenerator.RealmFile(realmName)</span> (add users or roles in <a href="system/files">System code</a>; Stratum only keeps the services' audiences).</text>)
-                }
-            </span>
-        </div>
-
-        @{
-            var backoffice = State.HasBackoffice;
-            var shownServices = BackofficeGenerator.Shown(gatewayServices);
-            var shownEntities = shownServices.Sum(x => x.Definition.Entities.Count);
-            var backofficeUrl = (ServiceUrls.Gateway(State.Workspace) ?? string.Empty).TrimEnd('/') + BackofficeGenerator.BasePath;
-        }
-        <div class="card stack" style="gap: 8px">
-            <label class="row" style="gap: 8px; align-items: center">
-                <input type="checkbox" checked="@backoffice" disabled="@(gatewayServices.Count == 0)" @onchange="ToggleBackoffice" />
-                <b>@L("Backoffice (React + TypeScript + Vite)", "Backoffice (React + TypeScript + Vite)")</b>
-                @if (backoffice)
-                {
-                    <span class="badge live">@State.BackofficeProject</span>
-                }
-            </label>
-            <span class="hint">
-                @L(@<text>Una aplicación de administración generada de tus entidades y servida por el gateway en <span class="mono">/backoffice/</span>: listados con orden, búsqueda y filtros, detalle con lo relacionado, formularios con las mismas reglas que la API y un botón por operación. Si hay proveedor de identidad, inicia sesión por el gateway (BFF). Al aplicar cambios en un servicio se regenera sola; lo tuyo va en <span class="mono">src/custom</span>. Cómo se ve cada entidad: <b>Entidades → Backoffice</b>. Necesita Node.js 22 o posterior.</text>,
-                   @<text>An admin application generated from your entities and served by the gateway at <span class="mono">/backoffice/</span>: lists with sorting, search and filters, details with what's related, forms with the same rules as the API and a button per operation. With an identity provider, it signs in through the gateway (BFF). Applying changes to a service regenerates it; your own code goes in <span class="mono">src/custom</span>. How each entity looks: <b>Entities → Backoffice</b>. It needs Node.js 22 or later.</text>)
-            </span>
-            @if (backoffice)
-            {
-                <span class="hint">
-                    @L($"{shownEntities} entidad(es) de {shownServices.Count} servicio(s).", $"{shownEntities} entity(ies) of {shownServices.Count} service(s).")
-                    @if (Runner.IsRunning(ServiceCommands.DashboardJob) && backofficeUrl.StartsWith("http", StringComparison.Ordinal))
+                    @if (monolith)
                     {
-                        <a href="@backofficeUrl" target="_blank" rel="noopener">@L("Abrir el backoffice ↗", "Open the backoffice ↗")</a>
+                        var outsideNow = State.MonolithExtracted;
+                        <div class="table" style="margin-top: 8px">
+                            @foreach (var service in gatewayServices.OrderBy(s => s.ResourceName, StringComparer.Ordinal))
+                            {
+                                var isOutside = outsideNow.Contains(service.ResourceName);
+                                <div class="tr" style="grid-template-columns: 1fr 1.4fr auto; align-items: center">
+                                    <b>@service.Name</b>
+                                    <span class="hint">@(isOutside ? L($"Fuera: microservicio, con {service.ResourceName}-db", $"Outside: a microservice, with {service.ResourceName}-db") : L("Dentro: módulo del gateway", "Inside: a module of the gateway"))</span>
+                                    <button type="button" class="btn" disabled="@(pendingMonolith is not null || pendingExtract is not null)" @onclick="() => AskExtract(service.ResourceName, !isOutside)">@(isOutside ? L("Volver a meter", "Bring back in") : L("Sacar a microservicio", "Take out"))</button>
+                                </div>
+                            }
+                        </div>
+                        @if (pendingExtract is { } extractTarget && pendingTransfer is { } extractTransfer)
+                        {
+                            <div class="msg warn" role="alert" style="margin-top: 8px">
+                                <b>@(extractTarget.Outside ? L($"Sacar {extractTarget.Service} del monolito: ¿llevar sus datos?", $"Take {extractTarget.Service} out of the monolith: take its data?") : L($"Meter {extractTarget.Service} en el monolito: ¿llevar sus datos?", $"Bring {extractTarget.Service} into the monolith: take its data?"))</b>
+                                <ul style="margin: 6px 0">
+                                    @foreach (var move in extractTransfer.Moves)
+                                    {
+                                        <li>@L("esquema", "schema") <span class="mono">@move.Schema</span>, <span class="mono">@move.From</span> → <span class="mono">@move.To</span></li>
+                                    }
+                                    @foreach (var skipped in extractTransfer.Skipped)
+                                    {
+                                        <li class="hint">@skipped</li>
+                                    }
+                                </ul>
+                                @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                                {
+                                    <div><b>@L("Detén el sistema antes de mover los datos.", "Stop the system before moving the data.")</b></div>
+                                }
+                                <div class="row" style="margin-top: 8px; gap: 8px">
+                                    <button type="button" class="btn btn-primary" disabled="@(moving || extractTransfer.Moves.Count == 0 || Runner.IsRunning(ServiceCommands.DashboardJob))" @onclick="() => ApplyExtract(moveData: true)">@L("Cambiar y llevar los datos", "Switch and take the data")</button>
+                                    <button type="button" class="btn" disabled="@moving" @onclick="() => ApplyExtract(moveData: false)">@L("Cambiar sin datos", "Switch without the data")</button>
+                                    <button type="button" class="btn" disabled="@moving" @onclick="() => { pendingExtract = null; pendingTransfer = null; }">@L("Cancelar", "Cancel")</button>
+                                </div>
+                            </div>
+                        }
+                        @L(@<text> <b>Ahora mismo:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> corren dentro de <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>,
+                           @<text> <b>Right now:</b> <span class="mono">@string.Join(", ", gatewayServices.Select(s => s.ResourceName))</span> run inside <span class="mono">@GatewayGenerator.ProjectName(State.ExistingAppHost![..^".AppHost".Length])</span>.</text>)
                     }
-                    else
-                    {
-                        @L(" Con Ejecutar sistema, Aspire instala sus paquetes (npm) y arranca Vite: ", " With Run system, Aspire installs its packages (npm) and starts Vite: ")<span class="mono">@backofficeUrl</span>@(".")
-                    }
-                    @L(@<text> Desplegado, <span class="mono">aspire deploy</span> lo compila (<span class="mono">npm run build</span> en @State.BackofficeProject) y va en la imagen del gateway.</text>,
-                       @<text> Deployed, <span class="mono">aspire deploy</span> builds it (<span class="mono">npm run build</span> in @State.BackofficeProject) and it goes in the gateway's image.</text>)
                 </span>
-            }
-            else if (gatewayServices.Count == 0)
-            {
-                <span class="hint">@L("Hace falta al menos un servicio con API.", "It needs at least one service with an API.")</span>
-            }
-        </div>
-
-        @{ var cached = State.Services.Where(x => x.Definition.Features.Cache).Select(x => x.Definition.Service.Name).ToList(); var cacheStore = State.CacheStore; }
-        <div class="card stack" style="gap: 8px">
-            <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
-                <b>@L("Servidor de caché", "Cache server")</b>
-                @foreach (var store in AspireGenerator.CacheStores)
-                {
-                    <label class="row" style="gap: 4px; align-items: center">
-                        <input type="radio" name="cache-store" checked="@(store == cacheStore)" @onchange="() => SetCacheStore(store)" />
-                        @(store switch { AspireGenerator.CacheValkey => "Valkey", AspireGenerator.CacheGarnet => "Garnet", _ => "Redis" })
-                    </label>
-                }
             </div>
-            <span class="hint">
-                @if (cached.Count == 0)
-                {
-                    @L(@<text>Ningún servicio usa caché. Actívala en un servicio (<b>Servicio → Features → Caché</b>) y con <b>Ejecutar sistema</b> arranca este servidor, compartido por todos (cada servicio con sus claves).</text>,
-                       @<text>No service uses a cache. Turn it on in a service (<b>Service → Features → Cache</b>) and <b>Run system</b> starts this server, shared by all of them (each service with its own keys).</text>)
-                }
-                else
-                {
-                    @L(@<text>Con <b>Ejecutar sistema</b> arranca en un contenedor para <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey y Garnet hablan el mismo protocolo: cambiar de uno a otro no toca los servicios. Sus datos duran lo que dura la ejecución.</text>,
-                       @<text>With <b>Run system</b> it starts in a container for <span class="mono">@string.Join(", ", cached)</span> (<span class="mono">ConnectionStrings:cache</span>). Redis, Valkey and Garnet speak the same protocol: switching doesn't touch the services. Its data lasts as long as the run.</text>)
-                }
-            </span>
+        </section>
         </div>
-    </section>
-
-    <section class="stack" aria-labelledby="h-starts">
-        <h2 class="section" id="h-starts">@L("Qué arranca", "What starts")</h2>
-        @if (State.Services.Count == 0)
-        {
-            <span class="hint">@L("Todavía no hay servicios.", "No services yet.")</span>
-        }
-        else
-        {
-            var defs = State.Services.Select(x => x.Definition).ToList();
-            <div class="table">
-                <div class="tr head" style="grid-template-columns: 1.2fr 1fr 1.2fr 1.6fr"><span>@L("Servicio", "Service")</span><span>@L("Base de datos", "Database")</span><span>@L("Mensajería", "Messaging")</span><span>@L("En local", "Locally")</span></div>
-                @foreach (var d in defs.OrderBy(d => d.Service.Name, StringComparer.Ordinal))
+    }
+    @if (tab == "deploy")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-deploy" aria-labelledby="tab-btn-deploy">
+        <section class="stack" aria-labelledby="h-deploy">
+            <h2 class="section" id="h-deploy">@L("Despliegue", "Deployment")</h2>
+            <span class="hint">@L("Opcional. Elige dónde puede desplegarse el sistema: Stratum prepara el AppHost para que aspire deploy lo lleve allí (las mismas bases de datos, broker y servicios que en local). Puedes marcar los dos.", "Optional. Choose where the system can be deployed: Stratum prepares the AppHost so that aspire deploy takes it there (the same databases, broker and services as locally). You can tick both.")</span>
+            @{ var targets = State.DeployTargets; var all = State.Services.ToList(); var aspireServices = all.Select(s => new AspireService(s.Directory, s.Definition)).ToList(); }
+            <div class="grid">
+                @foreach (var (target, title, description) in new[]
                 {
-                    <div class="tr" style="grid-template-columns: 1.2fr 1fr 1.2fr 1.6fr">
-                        <b>@d.Service.Name</b>
-                        <span class="hint">@(d.Persistence?.Provider is { } provider ? L($"{provider} (contenedor)", $"{provider} (container)") : "—")</span>
-                        <span class="hint">@(d.Messaging?.Broker switch { MessagingSettings.AzureServiceBus => "Service Bus", null => "—", var b => b })</span>
-                        <span class="hint mono">http://localhost:@ServiceName.DevPort(d.Service.Name)@(d.Features.IsEnabled("openApi") ? "/scalar" : "/api/v1/ping")</span>
+                    (AspireGenerator.DeployDocker, "Docker Compose", L("En cualquier servidor o VM con Docker: un docker-compose.yaml con los servicios, sus bases de datos y Kafka.", "On any server or VM with Docker: a docker-compose.yaml with the services, their databases and Kafka.")),
+                    (AspireGenerator.DeployAzure, "Azure Container Apps", L("En tu suscripción de Azure: Container Apps, Azure Database for PostgreSQL o Azure SQL, y Service Bus o Kafka.", "In your Azure subscription: Container Apps, Azure Database for PostgreSQL or Azure SQL, and Service Bus or Kafka.")),
+                })
+                {
+                    var on = targets.Contains(target);
+                    var problem = on ? null : AspireGenerator.DeployProblem(target, aspireServices);
+                    <div class="card stack" style="gap: 8px">
+                        <label class="row" style="gap: 8px; align-items: center">
+                            <input type="checkbox" checked="@on" disabled="@(all.Count == 0 || problem is not null)" @onchange="e => SetDeploy(target, e.Value is true)" />
+                            <b>@title</b>
+                        </label>
+                        <span class="hint">@description</span>
+                        @if (problem is not null)
+                        {
+                            <span class="hint" style="color: var(--warn)">⚠ @problem</span>
+                        }
+                        @if (on && target == AspireGenerator.DeployDocker)
+                        {
+                            <label class="stack" style="gap: 4px">
+                                <span>@L("Dirección pública del servidor (opcional)", "Public address of the server (optional)")</span>
+                                <span class="row" style="gap: 8px">
+                                    <input class="mono" style="flex: 1" placeholder="https://1-2-3-4.sslip.io" @bind="publicUrlDraft" aria-describedby="public-url-hint" />
+                                    <button type="button" class="btn" @onclick="SavePublicUrl">@L("Guardar", "Save")</button>
+                                </span>
+                                <span class="hint" id="public-url-hint">@L("En un servidor tuyo con Docker: Caddy pone el HTTPS (Let's Encrypt) delante del gateway, Keycloak va en /auth y el resto de puertos quedan cerrados. Sin dominio, https://<tu-ip-con-guiones>.sslip.io. Vacío: sin servidor.", "On a server of yours with Docker: Caddy puts HTTPS (Let's Encrypt) in front of the gateway, Keycloak goes at /auth and the other ports stay closed. Without a domain, https://<your-ip-with-dashes>.sslip.io. Empty: no server.")</span>
+                            </label>
+                            @if (State.PublicUrl is not null)
+                            {
+                                <label class="row" style="gap: 8px">
+                                    <input type="checkbox" checked="@State.Monitoring" @onchange="e => SetMonitoring(e.Value is true)" aria-describedby="monitoring-hint" />
+                                    <span>@L("Monitorización con Grafana", "Monitoring with Grafana")</span>
+                                </label>
+                                <span class="hint" id="monitoring-hint">@L($"Grafana en {State.PublicUrl}/grafana: métricas, logs y trazas de todos los servicios, guardados 15 días (usuario admin; contraseña grafana-admin en .deploy/secrets.json del servidor).", $"Grafana at {State.PublicUrl}/grafana: metrics, logs and traces of every service, kept 15 days (user admin; password grafana-admin in the server's .deploy/secrets.json).")</span>
+                            }
+                        }
+                        @if (on)
+                        {
+                            <pre class="mono" style="margin: 0; white-space: pre-wrap">@DeployCommands(target, targets.Count > 1)</pre>
+                        }
                     </div>
                 }
             </div>
-            <span class="hint">
-                @L("Además: el dashboard de Aspire (logs, trazas y métricas de todo)", "Also: the Aspire dashboard (logs, traces and metrics of everything)")@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.Kafka) ? L(", Kafka con Kafka UI", ", Kafka with Kafka UI") : string.Empty)@(defs.Any(d => d.Messaging?.Broker == MessagingSettings.AzureServiceBus) ? L(", el emulador de Service Bus con sus topics y suscripciones", ", the Service Bus emulator with its topics and subscriptions") : string.Empty)@(defs.Any(d => d.Features.Cache) ? L($", el servidor de caché ({State.CacheStore})", $", the cache server ({State.CacheStore})") : string.Empty).
-                @L("Las migraciones de cada servicio se aplican al arrancar.", "Each service's migrations are applied on startup.")
-            </span>
-            @if (defs.Any(d => d.Messaging is not null))
+        </section>
+        </div>
+    }
+    @if (tab == "build")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-build" aria-labelledby="tab-btn-build">
+        <section class="stack" aria-labelledby="h-system-code">
+            <h2 class="section" id="h-system-code">@L("Código de todo el sistema", "Code of the whole system")</h2>
+            <PackagesBehind />
+            @if (EditorLauncher.SystemSolution(State.Workspace) is { } systemSolution)
             {
-                <div class="row" style="gap: 10px; align-items: center">
-                    <a class="btn" href="/traces" target="stratum-traces" style="text-decoration: none"
-                       onclick="window.open(this.href, 'stratum-traces', 'popup,width=1440,height=900'); return false;">@L("Trazas de eventos", "Event traces")</a>
-                    <span class="hint">@L("Con los servicios arrancados, sigue cada evento del outbox al broker y a cada servicio que lo escucha.", "With the services running, follow each event from the outbox to the broker and to every service that listens to it.")</span>
+                <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: center">
+                    <OpenInEditor Path="@systemSolution" Label="@L($"Abrir {Path.GetFileName(systemSolution)}", $"Open {Path.GetFileName(systemSolution)}")" />
+                    <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Build, systemSolution)"><Icon Name="build" Size="15" /> @L("Compilar todo", "Build all")</button>
+                    <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Test, systemSolution)">@L("▶ Tests de todos", "▶ Test all")</button>
                 </div>
+                <span class="hint">@L("Una solución con el AppHost y todos los servicios: ábrela en tu editor para trabajar con todo a la vez.", "A solution with the AppHost and every service: open it in your editor to work with everything at once.")</span>
+                <BuildResults Directory="@State.Workspace" />
             }
-        }
-    </section>
-
-    <section class="stack" aria-labelledby="h-system-code">
-        <h2 class="section" id="h-system-code">@L("Código de todo el sistema", "Code of the whole system")</h2>
-        <PackagesBehind />
-        @if (EditorLauncher.SystemSolution(State.Workspace) is { } systemSolution)
-        {
-            <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: center">
-                <OpenInEditor Path="@systemSolution" Label="@L($"Abrir {Path.GetFileName(systemSolution)}", $"Open {Path.GetFileName(systemSolution)}")" />
-                <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Build, systemSolution)"><Icon Name="build" Size="15" /> @L("Compilar todo", "Build all")</button>
-                <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Test, systemSolution)">@L("▶ Tests de todos", "▶ Test all")</button>
-            </div>
-            <span class="hint">@L("Una solución con el AppHost y todos los servicios: ábrela en tu editor para trabajar con todo a la vez.", "A solution with the AppHost and every service: open it in your editor to work with everything at once.")</span>
-            <BuildResults Directory="@State.Workspace" />
-        }
-        else
-        {
-            <span class="hint">@L(@<text>Genera el AppHost (arriba): crea una solución con todos los servicios para abrirlos juntos en tu editor y compilarlos o probarlos de una vez. Mientras, cada servicio tiene su <b>Compilar y probar</b>.</text>, @<text>Generate the AppHost (above): it creates a solution with every service to open them together in your editor and build or test them at once. Meanwhile, each service has its own <b>Build and test</b>.</text>)</span>
-        }
-    </section>
-
-    <section class="stack" aria-labelledby="h-ai">
-        <h2 class="section" id="h-ai">@L("Asistentes de IA", "AI assistants")</h2>
-        <span class="hint">@L(@<text>Conecta Claude, Copilot o Cursor con Stratum (<span class="mono">stratum mcp</span>): podrán ver el sistema y proponer cambios (entidades, eventos, migraciones…) que tú apruebas antes de aplicarlos. Cada servicio trae además un <span class="mono">AGENTS.md</span> con sus convenciones.</text>, @<text>Connect Claude, Copilot or Cursor with Stratum (<span class="mono">stratum mcp</span>): they can see the system and propose changes (entities, events, migrations…) that you approve before they are applied. Each service also has an <span class="mono">AGENTS.md</span> with its conventions.</text>)</span>
-        <pre class="code" style="margin: 0; white-space: pre-wrap">@McpClientConfig.Text(State.Workspace)</pre>
-    </section>
+            else
+            {
+                <span class="hint">@L(@<text>Genera el AppHost (pestaña <b>Ejecución</b>): crea una solución con todos los servicios para abrirlos juntos en tu editor y compilarlos o probarlos de una vez. Mientras, cada servicio tiene su <b>Compilar y probar</b>.</text>, @<text>Generate the AppHost (<b>Run</b> tab): it creates a solution with every service to open them together in your editor and build or test them at once. Meanwhile, each service has its own <b>Build and test</b>.</text>)</span>
+            }
+        </section>
+        </div>
+    }
+    @if (tab == "ai")
+    {
+        <div class="tab-panel" role="tabpanel" id="tab-ai" aria-labelledby="tab-btn-ai">
+        <section class="stack" aria-labelledby="h-ai">
+            <h2 class="section" id="h-ai">@L("Asistentes de IA", "AI assistants")</h2>
+            <span class="hint">@L(@<text>Conecta Claude, Copilot o Cursor con Stratum (<span class="mono">stratum mcp</span>): podrán ver el sistema y proponer cambios (entidades, eventos, migraciones…) que tú apruebas antes de aplicarlos. Cada servicio trae además un <span class="mono">AGENTS.md</span> con sus convenciones.</text>, @<text>Connect Claude, Copilot or Cursor with Stratum (<span class="mono">stratum mcp</span>): they can see the system and propose changes (entities, events, migrations…) that you approve before they are applied. Each service also has an <span class="mono">AGENTS.md</span> with its conventions.</text>)</span>
+            <pre class="code" style="margin: 0; white-space: pre-wrap">@McpClientConfig.Text(State.Workspace)</pre>
+        </section>
+        </div>
+    }
     @if (error is not null)
     {
         <div class="msg err" role="alert">@error</div>
@@ -479,6 +527,31 @@
 @code {
     private void BuildSystem(string kind, string solution) =>
         Builds.Start(kind, State.Workspace, kind == BuildRunner.Test ? L("Tests del sistema", "System tests") : L("Compilar el sistema", "Build the system"), solution);
+
+    private string tab = "run";
+
+    /// <summary>"?tab=…" opens that tab (links from other pages, or to come back to one).</summary>
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabQuery { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (TabQuery is { } wanted && new[] { "run", "gateway", "topology", "deploy", "build", "ai" }.Contains(wanted))
+        {
+            tab = wanted;
+        }
+    }
+
+    // The tabs of the page; the badges say what's on without opening them.
+    private IReadOnlyList<PageTabs.Tab> RunTabs(string? gatewayMode) =>
+    [
+        new("run", L("Ejecución", "Run"), State.Services.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("gateway", L("Gateway y acceso", "Gateway and access"), gatewayMode == GatewayGenerator.Bff ? "BFF" : gatewayMode == GatewayGenerator.Proxy ? "proxy" : null),
+        new("topology", L("Topología", "Topology"), State.IsMonolith ? L("monolito", "monolith") : null),
+        new("deploy", L("Despliegue", "Deployment"), State.DeployTargets.Count > 0 ? State.DeployTargets.Count.ToString(System.Globalization.CultureInfo.InvariantCulture) : null),
+        new("build", L("Compilar y tests", "Build and tests")),
+        new("ai", L("Asistentes de IA", "AI assistants")),
+    ];
 
     private string? error;
     private string? preparing;

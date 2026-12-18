@@ -1799,7 +1799,11 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         if ($watch.Elapsed.TotalSeconds -gt 10) { Write-Host "  (studio /$p took $([int]$watch.Elapsed.TotalSeconds) s)" -ForegroundColor Yellow }
     }
     $eventsHtml = $studioHttp.GetStringAsync("$studioBase/events").GetAwaiter().GetResult()
-    $runHtml = $studioHttp.GetStringAsync("$studioBase/run").GetAwaiter().GetResult()
+    $runHtml = $studioHttp.GetStringAsync("$studioBase/run?tab=gateway").GetAwaiter().GetResult()   # 0.84: Run in tabs; the gateway's, by link
+    $runTabs = $studioHttp.GetStringAsync("$studioBase/run").GetAwaiter().GetResult()
+    $servicesHtml = $studioHttp.GetStringAsync("$studioBase/services").GetAwaiter().GetResult()
+    $eventsHtml = $studioHttp.GetStringAsync("$studioBase/events").GetAwaiter().GetResult()
+    if ($runTabs.Contains('class="run-bar"') -and $runTabs.Contains('role="tablist"') -and $runTabs.Contains('id="tab-run"') -and -not $runTabs.Contains('id="tab-gateway"') -and $runHtml.Contains('id="tab-gateway"') -and $servicesHtml.Contains('id="tab-list"') -and $eventsHtml.Contains('table scroll-rows') -and $runTabs.Contains('id="nav-search"') -and $runTabs.Contains('class="group-toggle"')) { Pass 'studio: Run and Services in tabs (?tab= opens one), the event map scrolls, the menu searches and folds' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: tabs, scrolling table or menu' }
     if ($runHtml.Contains('Servidor de cach') -and $runHtml.Contains('Valkey') -and $runHtml.Contains('arranca en un contenedor para')) { Pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: cache server' }
     if ($runHtml -like '*Gateway (BFF)*' -and $runHtml -like '*/api/v1/orders*' -and $runHtml -like '*Shop.Gateway*') { Pass 'studio: gateway section (mode and routes)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: gateway section' }
     if ($runHtml.Contains('Sin migraciones:') -and $runHtml.Contains('Orders') -and $runHtml.Contains('Initial</span>, para que sus tablas')) { Pass 'studio: run warns about services without migrations (and creates their Initial first)' } else { $studioHttp.Dispose(); Stop-Process -Id $studio.Id -Force; Fail 'studio: no-migrations warning' }

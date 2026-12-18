@@ -1798,12 +1798,19 @@ for p in services events spec run system/files system/databases templates servic
 done
 pass "studio pages render"
 CW="$(curl -s "http://127.0.0.1:$STUDIO_PORT/window/code")"
-RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
+RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run?tab=gateway")"   # 0.84: Run in tabs; the gateway's, by link
 [[ "$CW" == *'data-stratum-files'* && "$CW" == *'data-fill="true"'* && "$CW" == *'class="cw-bar"'* && "$CW" == *'data-code-window="'* && "$CW" == *'stratumCodeWindow'* && "$CW" != *'class="sidebar"'* ]] \
   || { grep -o 'data-stratum-files[^>]*\|class="cw-bar"\|class="sidebar"\|<title>[^<]*' <<<"$CW" | head -5; tail -5 "$WORK/studio.log"; fail "studio: the code window"; }
 [[ "$RUN_HTML" == *'Backoffice (React '* && "$RUN_HTML" == *'Shop.Backoffice'* ]] \
   || { grep -o 'Backoffice[^<]\{0,60\}' <<<"$RUN_HTML" | head -5; fail "studio: the backoffice in Run"; }
 pass "studio: the code in a window of its own (no menu) and the backoffice in Run"
+# 0.84: Run and Services in tabs, the status bar of Run, the event map's table scrolling, the menu's search.
+RUN_TABS="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"; SERVICES_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/services")"; EVENTS_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/events")"
+[[ "$RUN_TABS" == *'class="run-bar"'* && "$RUN_TABS" == *'role="tablist"'* && "$RUN_TABS" == *'id="tab-run"'* && "$RUN_TABS" != *'id="tab-gateway"'* \
+   && "$RUN_HTML" == *'id="tab-gateway"'* && "$SERVICES_HTML" == *'id="tab-list"'* && "$EVENTS_HTML" == *'table scroll-rows'* \
+   && "$HOME_HTML" == *'id="nav-search"'* && "$HOME_HTML" == *'class="group-toggle"'* ]] \
+  && pass "studio: Run and Services in tabs (?tab= opens one), the event map scrolls, the menu searches and folds" \
+  || fail "studio: tabs, scrolling table or menu"
 for p in vs/loader.js vs/editor/editor.main.js vs/editor/editor.main.css vs/basic-languages/csharp/csharp.js worker.js; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/_studio/monaco/$p")" == 200 ]] || fail "studio: code editor file $p"
 done

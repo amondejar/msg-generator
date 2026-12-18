@@ -1,0 +1,47 @@
+@* Tabs of a page (Run, Services…): the page keeps which one is open and shows its panel. Each tab can carry a badge
+   (a count, a mode). The panels are the page's own markup: <div class="tab-panel" role="tabpanel" id="tab-<id>">. *@
+<div class="page-tabs" role="tablist" aria-label="@Label">
+    @foreach (var tab in Tabs)
+    {
+        var on = tab.Id == Selected;
+        <button type="button" role="tab" id="@($"tab-btn-{tab.Id}")" aria-selected="@(on ? "true" : "false")" aria-controls="@($"tab-{tab.Id}")"
+                tabindex="@(on ? 0 : -1)" @onclick="() => Pick(tab.Id)" @onkeydown="e => Key(e, tab.Id)">
+            @tab.Title
+            @if (!string.IsNullOrEmpty(tab.Badge))
+            {
+                <span class="badge @tab.BadgeClass">@tab.Badge</span>
+            }
+        </button>
+    }
+</div>
+
+@code {
+    /// <summary>One tab: its id (also in the panel's id, tab-&lt;id&gt;), its title and an optional badge.</summary>
+    public sealed record Tab(string Id, string Title, string? Badge = null, string? BadgeClass = null);
+
+    [Parameter, EditorRequired] public IReadOnlyList<Tab> Tabs { get; set; } = [];
+
+    [Parameter, EditorRequired] public string Selected { get; set; } = string.Empty;
+
+    [Parameter] public EventCallback<string> SelectedChanged { get; set; }
+
+    /// <summary>What the tabs are about, for screen readers.</summary>
+    [Parameter] public string? Label { get; set; }
+
+    private Task Pick(string id) => id == Selected ? Task.CompletedTask : SelectedChanged.InvokeAsync(id);
+
+    // Arrow keys move between tabs, as in any tab list.
+    private Task Key(KeyboardEventArgs e, string id)
+    {
+        var index = Tabs.ToList().FindIndex(t => t.Id == id);
+        var next = e.Key switch
+        {
+            "ArrowRight" => (index + 1) % Tabs.Count,
+            "ArrowLeft" => (index - 1 + Tabs.Count) % Tabs.Count,
+            "Home" => 0,
+            "End" => Tabs.Count - 1,
+            _ => -1,
+        };
+        return next < 0 ? Task.CompletedTask : Pick(Tabs[next].Id);
+    }
+}

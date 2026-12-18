@@ -157,6 +157,82 @@
         .tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
         .tabs button { min-height: 34px; padding: 0 10px; border-radius: 6px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; cursor: pointer; }
         .tabs button[aria-pressed="true"] { background: var(--panel-2); color: var(--text); font-weight: 600; }
+
+        /* Tabs of a page (Shared/PageTabs.razor): Run, Services… The panel below shows the open one. */
+        .page-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); }
+        .page-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px; margin-bottom: -1px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-weight: 500; cursor: pointer; }
+        .page-tabs button:hover { color: var(--text); }
+        .page-tabs button[aria-selected="true"] { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+        .tab-panel { display: flex; flex-direction: column; gap: 24px; }
+
+        /* Run: the status and the main actions stay in sight while scrolling (under the top bar). */
+        .run-bar { position: sticky; top: 66px; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 12px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--line); box-shadow: 0 10px 24px rgba(0, 0, 0, .35); }
+        .status-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 12px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 13px; font-weight: 600; white-space: nowrap; }
+        .status-pill.on { background: #0D3326; color: var(--ok); }
+        .status-pill.starting { background: #3A2A08; color: var(--warn); }
+        .btn.danger { color: var(--err); }
+
+        /* A long table that shows about 10 rows and scrolls inside, with its header fixed (Event map). */
+        .table.scroll-rows { max-height: 642px; overflow-y: auto; }   /* the header and 10 rows of ~60px */
+        .table.scroll-rows .tr.head { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+        .table.scroll-rows .tr:not(.head) { min-height: 60px; }
+        .table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+        .table-tools .search { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line-2); color: var(--muted); }
+        .table-tools .search:focus-within { border-color: var(--accent); }
+        .table-tools .search input { min-height: 0; height: 100%; width: 220px; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
+        .table-tools select { min-height: 38px; }
+        .table-tools label.check { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-2); color: var(--text-2); }
+
+        /* The menu: search (Ctrl K), the system, groups that fold, the open service in a box of its own, the settings
+           at the bottom. "Fold the menu" leaves only the icons (.app.slim). */
+        .sidebar > * { flex-shrink: 0; }   /* a long menu scrolls; nothing in it gets squeezed */
+        .brand-row { display: flex; align-items: center; gap: 6px; padding: 0 2px 10px; }
+        .brand-row .brand { flex: 1 1 auto; min-width: 0; padding: 4px 8px; }
+        .menu-btn { width: 32px; height: 32px; flex: 0 0 32px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; }
+        .menu-btn:hover { color: var(--text); border-color: var(--muted); }
+        .nav-search { display: flex; align-items: center; gap: 8px; margin: 0 2px 8px; height: 38px; padding: 0 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+        .nav-search:focus-within { border-color: var(--accent); }
+        .nav-search input { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; outline: none; }
+        .nav-search kbd { font-family: inherit; font-size: 11px; padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line-2); color: var(--muted); white-space: nowrap; }
+        .system-card { display: flex; align-items: center; gap: 10px; margin: 0 2px 4px; padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--text); text-decoration: none; min-width: 0; }
+        .system-card:hover { border-color: var(--line-2); color: var(--text); }
+        .system-card .initial { width: 32px; height: 32px; flex: 0 0 32px; border-radius: 8px; background: var(--accent-bg); color: var(--accent); display: flex; align-items: center; justify-content: center; font-weight: 700; }
+        .system-card .who { display: flex; flex-direction: column; line-height: 1.3; min-width: 0; }
+        .system-card .who b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .system-card .who small { font-size: 12px; color: var(--muted); }
+        .system-card .who small.on { color: var(--ok); }
+        .group-toggle { display: flex; align-items: center; justify-content: space-between; width: 100%; margin: 12px 0 2px; padding: 4px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; cursor: pointer; }
+        .group-toggle:hover { color: var(--text); }
+        .group-toggle svg { transition: transform .15s; }
+        .group-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+        .service-box { margin: 14px 2px 4px; padding: 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column; gap: 2px; }
+        .service-box .service-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 4px 6px; }
+        .service-box .service-head > span { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+        .service-box select { flex: 0 1 150px; min-width: 0; min-height: 30px; padding: 0 8px; border-radius: 999px; border: 1px solid transparent; background: var(--accent-bg); color: var(--text); font-weight: 600; }
+        .service-box a.nav { min-height: 34px; }
+        .service-box .apply { margin-top: 8px; justify-content: center; white-space: nowrap; }
+        .badge.ink { background: var(--accent-ink); color: var(--accent); }
+        .nav-results { display: flex; flex-direction: column; gap: 2px; }
+        .nav-results .hint { padding: 6px 12px; }
+        .nav-results button.nav { width: 100%; border: 0; background: transparent; font: inherit; cursor: pointer; text-align: left; }
+        .sidebar button.nav { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px; border-radius: 8px; color: var(--text-2); }
+        .sidebar button.nav:hover { background: var(--panel); color: var(--text); }
+        details.settings { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); }
+        details.settings summary { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 0 12px; border-radius: 8px; color: var(--text-2); cursor: pointer; list-style: none; }
+        details.settings summary::-webkit-details-marker { display: none; }
+        details.settings summary:hover { background: var(--panel); color: var(--text); }
+        details.settings summary small { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+        details.settings .sidebar-foot { margin-top: 0; padding-top: 8px; }
+        .app.slim { grid-template-columns: 68px minmax(0, 1fr); }
+        .app.slim .sidebar { padding: 14px 8px; }
+        .app.slim .sidebar .label, .app.slim .sidebar .badge, .app.slim .nav-search, .app.slim .group-toggle, .app.slim .system-card .who,
+        .app.slim .service-box .service-head, .app.slim .brand b, .app.slim .brand small, .app.slim details.settings summary small, .app.slim details.settings .sidebar-foot { display: none; }
+        .app.slim .brand-row { flex-direction: column; }
+        .app.slim .sidebar a.nav, .app.slim details.settings summary, .app.slim .system-card { justify-content: center; padding: 0; }
+        .app.slim .system-card { padding: 8px 0; }
+        .app.slim .service-box { padding: 6px 0; margin-top: 10px; }
+        .app.slim .sidebar a.nav.active { box-shadow: inset 0 -2px 0 var(--accent); }
+        body.assistant-open .app.slim { grid-template-columns: 68px minmax(0, 1fr) min(460px, 40vw); }
         pre.code { margin: 0; padding: 16px 20px; overflow: auto; font-size: 12.5px; line-height: 1.65; color: #D5D9E2; white-space: pre; flex: 1 1 auto; max-height: 72vh; }
         .tok-c { color: #7D8799; } .tok-s { color: #FCD34D; } .tok-k { color: #93C5FD; } .tok-t { color: #5EEAD4; }
         .d-add { background: #10301F; color: #A7F3D0; display: block; } .d-del { background: #3A1A1F; color: #FECACA; display: block; } .d-same { display: block; }
@@ -564,6 +640,16 @@
                     editor.dispatchEvent(new Event("change", { bubbles: true }));
                     setTimeout(() => document.querySelector("button[data-save]")?.click(), 0);
                 }
+            });
+            // Ctrl K (Cmd K): the menu's search. Not inside a code editor, where Ctrl K starts its own shortcuts.
+            document.addEventListener("keydown", (e) => {
+                if (!(e.ctrlKey || e.metaKey) || e.altKey || e.key.toLowerCase() !== "k") return;
+                if (e.target.closest?.(".monaco-editor, textarea.code-editor")) return;
+                const search = document.getElementById("nav-search");
+                if (!search) return;
+                e.preventDefault();
+                search.focus();
+                search.select();
             });
             document.addEventListener("keydown", (e) => {
                 if (e.key !== "Escape") return;

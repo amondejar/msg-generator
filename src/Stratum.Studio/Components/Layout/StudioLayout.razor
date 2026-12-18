@@ -5,98 +5,126 @@
 @inject NavigationManager Nav
 @inject EditorLauncher Editors
 
-<div class="app">
+<div class="app @(slim ? "slim" : null)">
     <aside class="sidebar" aria-label="@L("Menú", "Menu")">
-        <a class="brand" href="/"><Logo /> <b>Stratum</b> <small>Studio</small></a>
-        <a class="ws" href="services" title="@L("Sistema", "System"): @State.Workspace" style="text-decoration: none"><Icon Name="folder" Size="15" /><span><b>@(Path.GetFileName(State.Workspace.TrimEnd('/', '\\')))</b></span></a>
+        <div class="brand-row">
+            <a class="brand" href="/"><Logo /> <b>Stratum</b> <small>Studio</small></a>
+            <button type="button" class="menu-btn" @onclick="() => slim = !slim" aria-pressed="@(slim ? "true" : "false")"
+                    title="@(slim ? L("Desplegar el menú", "Expand the menu") : L("Plegar el menú (solo iconos)", "Fold the menu (icons only)"))"
+                    aria-label="@(slim ? L("Desplegar el menú", "Expand the menu") : L("Plegar el menú", "Fold the menu"))"><Icon Name="panel" Size="16" /></button>
+        </div>
 
-        <nav class="stack" style="gap: 2px">
-            <div class="nav-group">@L("Sistema", "System")</div>
-            <NavLink class="nav" href="/" Match="NavLinkMatch.All" ActiveClass="active"><Icon Name="home" /> @L("Resumen", "Overview")</NavLink>
-            <NavLink class="nav" href="services" ActiveClass="active"><Icon Name="services" /> @L("Servicios", "Services") <span class="badge">@State.Services.Count</span></NavLink>
-            <NavLink class="nav" href="events" ActiveClass="active"><Icon Name="events" /> @L("Mapa de eventos", "Event map")</NavLink>
-            <NavLink class="nav" href="spec" ActiveClass="active" Match="NavLinkMatch.All"><Icon Name="spec" /> @L("Especificación", "Specification")</NavLink>
-            <NavLink class="nav" href="run" ActiveClass="active">
-                <Icon Name="run" /> @L("Ejecutar", "Run")
-                @if (Runner.IsRunning(ServiceCommands.DashboardJob))
-                {
-                    <span class="badge live">● @L("en marcha", "running")</span>
-                }
-            </NavLink>
-            <NavLink class="nav" href="system/scenarios" ActiveClass="active"><Icon Name="scenarios" /> @L("Escenarios", "Scenarios")</NavLink>
-            <NavLink class="nav" href="system/files" ActiveClass="active"><Icon Name="edit" /> @L("Código del sistema", "System code")</NavLink>
-            <a class="nav" href="@(State.Current is { IsNew: false } coded ? $"/window/code?folder={Uri.EscapeDataString(coded.Directory)}" : "/window/code")" target="_blank" title="@L("Tu código y el del sistema en una ventana aparte, a todo su tamaño", "Your code and the system's in a separate window, at its full size")"
-               onclick="return window.stratumCodeWindow.fromLink(this)"><Icon Name="code" /> @L("Código en ventana", "Code in a window") <span class="badge">⧉</span></a>
-            <NavLink class="nav" href="system/databases" ActiveClass="active"><Icon Name="database" /> @L("Bases de datos", "Databases")</NavLink>
-            <NavLink class="nav" href="system/github" ActiveClass="active"><Icon Name="github" /> GitHub</NavLink>
-            <NavLink class="nav" href="templates" ActiveClass="active">
-                <Icon Name="templates" /> @L("Plantillas", "Templates")
-                @if (State.Team is not null)
-                {
-                    <span class="badge">@L("equipo", "team")</span>
-                }
-            </NavLink>
+        <label class="nav-search">
+            <Icon Name="search" Size="15" />
+            <input id="nav-search" type="search" placeholder="@L("Buscar o ir a…", "Search or go to…")" aria-label="@L("Buscar en el Studio", "Search the Studio")"
+                   @bind="query" @bind:event="oninput" @onkeydown="SearchKey" autocomplete="off" />
+            <kbd>Ctrl K</kbd>
+        </label>
 
-            @if (State.Current is { } current)
-            {
-                <div class="nav-group">@L("Servicio", "Service")</div>
-                <div class="switcher">
-                    <select aria-label="@L("Servicio abierto", "Open service")" value="@SelectedKey" @onchange="Switch">
-                        @if (current.IsNew)
+        @{ var systemRunning = Runner.IsRunning(ServiceCommands.DashboardJob); var systemName = Path.GetFileName(State.Workspace.TrimEnd('/', '\\')); }
+        <a class="system-card" href="services" title="@L("Sistema", "System"): @State.Workspace">
+            <span class="initial" aria-hidden="true">@(systemName.Length > 0 ? char.ToUpperInvariant(systemName[0]) : 'S')</span>
+            <span class="who">
+                <b>@systemName</b>
+                <small class="@(systemRunning ? "on" : null)">@(systemRunning ? "● " + L("en marcha", "running") + " · " : string.Empty)@L($"{State.Services.Count} servicio(s)", $"{State.Services.Count} service(s)")</small>
+            </span>
+        </a>
+
+        @if (query.Trim().Length > 0)
+        {
+            var results = Search();
+            <nav class="nav-results" aria-label="@L("Resultados de la búsqueda", "Search results")">
+                @if (results.Count == 0)
+                {
+                    <span class="hint">@L("Nada coincide.", "Nothing matches.")</span>
+                }
+                @foreach (var result in results)
+                {
+                    @if (result.Service is { } found)
+                    {
+                        <button type="button" class="nav" @onclick="() => OpenService(found)"><Icon Name="services" /> <span class="label">@L($"Abrir {found.Definition.Service.Name}", $"Open {found.Definition.Service.Name}")</span></button>
+                    }
+                    else
+                    {
+                        @Link(result.Item!)
+                    }
+                }
+            </nav>
+        }
+        else
+        {
+            <nav class="stack" style="gap: 2px" aria-label="@L("Secciones", "Sections")">
+                @foreach (var (group, es, en) in Groups)
+                {
+                    var groupOpen = IsOpen(group);
+                    <button type="button" class="group-toggle" aria-expanded="@(groupOpen ? "true" : "false")" @onclick="() => Toggle(group)">
+                        @L(es, en) <Icon Name="chevron" Size="14" />
+                    </button>
+                    @if (groupOpen)
+                    {
+                        @foreach (var item in Items.Where(i => i.Group == group))
                         {
-                            <option value="@NewKey">@(string.IsNullOrWhiteSpace(current.Name) ? L("Servicio nuevo", "New service") : current.Name) (@L("nuevo", "new"))</option>
+                            @Link(item)
                         }
-                        @foreach (var service in State.Services)
+                    }
+                }
+
+                @if (State.Current is { } current)
+                {
+                    <div class="service-box">
+                        <div class="service-head">
+                            <span>@L("Servicio", "Service")</span>
+                            <select aria-label="@L("Servicio abierto", "Open service")" value="@SelectedKey" @onchange="Switch">
+                                @if (current.IsNew)
+                                {
+                                    <option value="@NewKey">@(string.IsNullOrWhiteSpace(current.Name) ? L("Servicio nuevo", "New service") : current.Name) (@L("nuevo", "new"))</option>
+                                }
+                                @foreach (var service in State.Services)
+                                {
+                                    <option value="@service.Directory">@service.Definition.Service.Name</option>
+                                }
+                            </select>
+                        </div>
+                        @foreach (var item in Items.Where(i => i.Group == ServiceGroup))
                         {
-                            <option value="@service.Directory">@service.Definition.Service.Name</option>
+                            @Link(item)
+                        }
+                        <a class="btn apply @(State.Plan is { Changes.Count: > 0 } ? "btn-primary" : null)" href="apply" title="@L("Revisar y aplicar", "Review and apply")">
+                            <Icon Name="review" Size="16" /> <span class="label">@L("Revisar y aplicar", "Review and apply")</span>
+                            @if (State.Plan is { Changes.Count: > 0 } plan)
+                            {
+                                <span class="badge ink">@plan.Changes.Count</span>
+                            }
+                        </a>
+                    </div>
+                }
+            </nav>
+        }
+
+        <details class="settings">
+            <summary title="@L("Ajustes", "Settings")"><Icon Name="general" /> <span class="label">@L("Ajustes", "Settings")</span> <small>@(I18n.Current == I18n.English ? "EN" : "ES") · @Editors.Current.Name</small></summary>
+            <div class="sidebar-foot">
+                <label class="stack" style="gap: 4px; margin-bottom: 8px">
+                    <span>@L("Idioma", "Language")</span>
+                    <select aria-label="@L("Idioma del Studio", "Studio language")" value="@I18n.Current" @onchange="e => I18n.Set(e.Value?.ToString() ?? I18n.Spanish)">
+                        <option value="@I18n.Spanish">Español</option>
+                        <option value="@I18n.English">English</option>
+                    </select>
+                </label>
+                <label class="stack" style="gap: 4px; margin-bottom: 8px">
+                    <span>@L("Abrir el código con", "Open the code with")</span>
+                    <select aria-label="@L("Editor para abrir el código", "Editor to open the code")" value="@Editors.Current.Id" @onchange="e => Editors.Choose(e.Value?.ToString() ?? EditorLauncher.SystemDefault)">
+                        @foreach (var editor in Editors.Available)
+                        {
+                            <option value="@editor.Id">@editor.Name</option>
                         }
                     </select>
-                </div>
-                <NavLink class="nav" href="service" Match="NavLinkMatch.All" ActiveClass="active"><Icon Name="general" /> General</NavLink>
-                <NavLink class="nav" href="entities" ActiveClass="active"><Icon Name="entities" /> @L("Entidades", "Entities") <span class="badge">@current.Entities.Count</span></NavLink>
-                <NavLink class="nav" href="service/data" ActiveClass="active"><Icon Name="data" /> @L("Datos y migraciones", "Data and migrations")</NavLink>
-                <NavLink class="nav" href="service/messaging" ActiveClass="active">
-                    <Icon Name="messaging" /> @L("Mensajería", "Messaging")
-                    @if (current.Broker is not null)
-                    {
-                        <span class="badge">@(current.Broker switch { MessagingSettings.Kafka => "kafka", MessagingSettings.AzureServiceBus => "service bus", _ => L("memoria", "memory") })</span>
-                    }
-                </NavLink>
-                <NavLink class="nav" href="service/files" ActiveClass="active"><Icon Name="edit" /> @L("Tu código", "Your code")</NavLink>
-                <NavLink class="nav" href="service/code" ActiveClass="active"><Icon Name="code" /> @L("Código generado", "Generated code")</NavLink>
-                <NavLink class="nav" href="service/build" ActiveClass="active"><Icon Name="build" /> @L("Compilar y probar", "Build and test")</NavLink>
-                <NavLink class="nav" href="service/spec" ActiveClass="active"><Icon Name="spec" /> @L("Especificación", "Specification")</NavLink>
-                <NavLink class="nav" href="apply" ActiveClass="active">
-                    <Icon Name="review" /> @L("Revisar y aplicar", "Review and apply")
-                    @if (State.Plan is { Changes.Count: > 0 } plan)
-                    {
-                        <span class="badge warn">@plan.Changes.Count</span>
-                    }
-                </NavLink>
-            }
-        </nav>
-
-        <div class="sidebar-foot">
-            <label class="stack" style="gap: 4px; margin-bottom: 8px">
-                <span>@L("Idioma", "Language")</span>
-                <select aria-label="@L("Idioma del Studio", "Studio language")" value="@I18n.Current" @onchange="e => I18n.Set(e.Value?.ToString() ?? I18n.Spanish)">
-                    <option value="@I18n.Spanish">Español</option>
-                    <option value="@I18n.English">English</option>
-                </select>
-            </label>
-            <label class="stack" style="gap: 4px; margin-bottom: 8px">
-                <span>@L("Abrir el código con", "Open the code with")</span>
-                <select aria-label="@L("Editor para abrir el código", "Editor to open the code")" value="@Editors.Current.Id" @onchange="e => Editors.Choose(e.Value?.ToString() ?? EditorLauncher.SystemDefault)">
-                    @foreach (var editor in Editors.Available)
-                    {
-                        <option value="@editor.Id">@editor.Name</option>
-                    }
-                </select>
-            </label>
-            <span>Stratum @StratumInfo.Version</span>
-            <UpdateNotice />
-            <span class="mono">@L("Fuente: stratum.json de cada servicio", "Source: each service's stratum.json")</span>
-        </div>
+                </label>
+                <span>Stratum @StratumInfo.Version</span>
+                <span class="mono">@L("Fuente: stratum.json de cada servicio", "Source: each service's stratum.json")</span>
+            </div>
+        </details>
+        <UpdateNotice />
     </aside>
 
     <div class="main">
@@ -170,6 +198,141 @@
 
 @code {
     private const string NewKey = "::new";
+    private const string ServiceGroup = "service";
+    private const string CodeWindow = "::code-window";
+
+    /// <summary>An entry of the menu: its group, where it goes, its icon and its name (es, en).</summary>
+    private sealed record NavItem(string Group, string Href, string Icon, string Es, string En, bool Exact = false);
+
+    private sealed record SearchResult(NavItem? Item, WorkspaceService? Service);
+
+    // The groups of the system, in order; the open service has a box of its own below them.
+    private static readonly (string Group, string Es, string En)[] Groups =
+    [
+        ("system", "Sistema", "System"),
+        ("run", "Ejecutar y entregar", "Run and deliver"),
+        ("code", "Código", "Code"),
+    ];
+
+    private static readonly NavItem[] Items =
+    [
+        new("system", "/", "home", "Resumen", "Overview", Exact: true),
+        new("system", "services", "services", "Servicios", "Services"),
+        new("system", "events", "events", "Mapa de eventos", "Event map"),
+        new("system", "system/scenarios", "scenarios", "Escenarios", "Scenarios"),
+        new("system", "spec", "spec", "Especificación", "Specification", Exact: true),
+        new("run", "run", "run", "Ejecutar", "Run"),
+        new("run", "system/databases", "database", "Bases de datos", "Databases"),
+        new("run", "system/github", "github", "GitHub", "GitHub"),
+        new("code", "system/files", "edit", "Código del sistema", "System code"),
+        new("code", CodeWindow, "code", "Código en ventana", "Code in a window"),
+        new("code", "templates", "templates", "Plantillas", "Templates"),
+        new(ServiceGroup, "service", "general", "General", "General", Exact: true),
+        new(ServiceGroup, "entities", "entities", "Entidades", "Entities"),
+        new(ServiceGroup, "service/data", "data", "Datos y migraciones", "Data and migrations"),
+        new(ServiceGroup, "service/messaging", "messaging", "Mensajería", "Messaging"),
+        new(ServiceGroup, "service/files", "edit", "Tu código", "Your code"),
+        new(ServiceGroup, "service/code", "code", "Código generado", "Generated code"),
+        new(ServiceGroup, "service/build", "build", "Compilar y probar", "Build and test"),
+        new(ServiceGroup, "service/spec", "spec", "Especificación", "Specification"),
+    ];
+
+    private bool slim;
+    private string query = string.Empty;
+
+    // Folded groups ("code" starts folded). The group of the page that's open always shows.
+    private readonly HashSet<string> folded = ["code"];
+
+    private bool IsOpen(string group) => !folded.Contains(group) || Items.Any(i => i.Group == group && IsActive(i));
+
+    private void Toggle(string group)
+    {
+        if (!folded.Remove(group))
+        {
+            folded.Add(group);
+        }
+    }
+
+    private bool IsActive(NavItem item)
+    {
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].TrimEnd('/');
+        var href = item.Href.TrimStart('/');
+        return item.Exact ? path == href : path == href || path.StartsWith(href + "/", StringComparison.Ordinal);
+    }
+
+    private RenderFragment Link(NavItem item) => item.Href == CodeWindow
+        ? @<a class="nav" href="@(State.Current is { IsNew: false } coded ? $"/window/code?folder={Uri.EscapeDataString(coded.Directory)}" : "/window/code")" target="_blank"
+              title="@L("Tu código y el del sistema en una ventana aparte, a todo su tamaño", "Your code and the system's in a separate window, at its full size")"
+              onclick="return window.stratumCodeWindow.fromLink(this)"><Icon Name="code" /> <span class="label">@L(item.Es, item.En)</span> <span class="badge">⧉</span></a>
+        : @<NavLink class="nav" href="@item.Href" Match="@(item.Exact ? NavLinkMatch.All : NavLinkMatch.Prefix)" ActiveClass="active" title="@L(item.Es, item.En)">
+              <Icon Name="@item.Icon" /> <span class="label">@L(item.Es, item.En)</span>
+              @Badge(item)
+          </NavLink>;
+
+    // What an entry says without opening it: counts, the broker, the system running.
+    private RenderFragment? Badge(NavItem item) => item.Href switch
+    {
+        "services" => @<span class="badge">@State.Services.Count</span>,
+        "events" when State.Services.Count > 0 => @<span class="badge">@State.EventRoutes().Count</span>,
+        "run" when Runner.IsRunning(ServiceCommands.DashboardJob) => @<span class="badge live">● @L("en marcha", "running")</span>,
+        "templates" when State.Team is not null => @<span class="badge">@L("equipo", "team")</span>,
+        "entities" when State.Current is { } c => @<span class="badge">@c.Entities.Count</span>,
+        "service/messaging" when State.Current is { Broker: { } broker } => @<span class="badge">@(broker switch { MessagingSettings.Kafka => "kafka", MessagingSettings.AzureServiceBus => "service bus", _ => L("memoria", "memory") })</span>,
+        _ => null,
+    };
+
+    // The menu's search: its entries (by name, in the language shown) and the services (to open one).
+    private List<SearchResult> Search()
+    {
+        var wanted = Fold(query.Trim());
+        var services = State.Services
+            .Where(s => Fold(s.Definition.Service.Name).Contains(wanted, StringComparison.Ordinal))
+            .Select(s => new SearchResult(null, s));
+        var entries = Items
+            .Where(i => (i.Group != ServiceGroup || State.Current is not null) && Fold(L(i.Es, i.En)).Contains(wanted, StringComparison.Ordinal))
+            .Select(i => new SearchResult(i, null));
+        return [.. entries.Concat(services).Take(12)];
+
+        static string Fold(string text) => string.Concat(text.Normalize(System.Text.NormalizationForm.FormD)
+            .Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.NonSpacingMark)).ToUpperInvariant();
+    }
+
+    // Enter goes to the first result; Escape clears the search.
+    private void SearchKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            query = string.Empty;
+            return;
+        }
+
+        if (e.Key != "Enter" || Search() is not [var first, ..])
+        {
+            return;
+        }
+
+        query = string.Empty;
+        if (first.Service is { } service)
+        {
+            OpenService(service);
+        }
+        else if (first.Item!.Href == CodeWindow)
+        {
+            Nav.NavigateTo(State.Current is { IsNew: false } coded ? $"/window/code?folder={Uri.EscapeDataString(coded.Directory)}" : "/window/code", forceLoad: true);
+        }
+        else
+        {
+            Nav.NavigateTo(first.Item.Href);
+        }
+    }
+
+    private void OpenService(WorkspaceService service)
+    {
+        query = string.Empty;
+        State.LastMessage = null;
+        State.Open(service);
+        Nav.NavigateTo("service");
+    }
 
     private string SelectedKey => State.Current is { IsNew: true } ? NewKey : State.Current?.Directory ?? string.Empty;
 
