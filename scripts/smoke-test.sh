@@ -1895,7 +1895,7 @@ FISSUES="$(curl -s "$F/issues?root=$CC")"
   && pass "studio explorer: delete a folder; build tells each file's errors (and keeps them for the page)" \
   || fail "studio explorer delete/build: $FDEL | ${FBUILD:0:500} | ${FISSUES:0:200}"
 rm -rf "$CC"
-RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run")"
+RUN_HTML="$(curl -s "http://127.0.0.1:$STUDIO_PORT/run?tab=gateway")"   # 0.84: the cache server and the gateway, in their tab
 [[ "$RUN_HTML" == *'Servidor de cach'*'Valkey'*'arranca en un contenedor para'*'Orders'* ]] \
   && pass "studio: the system's cache server (Redis, Valkey or Garnet) and who uses it" || fail "studio: cache server"
 [[ "$RUN_HTML" == *'Gateway (BFF)'* && "$RUN_HTML" == *'/api/v1/orders'* && "$RUN_HTML" == *'Shop.Gateway'* ]] \
