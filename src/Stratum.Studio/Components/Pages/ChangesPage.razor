@@ -1,0 +1,251 @@
+@page "/changes"
+@inject StudioState State
+@inject NavigationManager Nav
+
+<PageTitle>@L("Cambios", "Changes") · Stratum Studio</PageTitle>
+
+@* Spec-driven development (0.86, like OpenSpec): the changes of the system (docs/cambios), each with its proposal,
+   requirements, design and tasks; verified, it's archived and its requirements go to the living spec (docs/specs).
+   A change can touch several services or create one, so it works with an empty system too. See SpecChanges (Core). *@
+<main class="content wide">
+    <div class="row" style="justify-content: space-between; align-items: flex-end; gap: 16px">
+        <div>
+            <h1>@L("Cambios", "Changes")</h1>
+            <p class="lead">@L(@<text>Del qué al código verificado: cada cambio con su propuesta, sus requisitos con escenarios, el diseño (los comandos del modelo de cada servicio) y lo que queda por escribir. Son las carpetas de <span class="mono">docs/cambios</span>; al archivarlos, sus requisitos pasan a la spec viva (<span class="mono">docs/specs</span>).</text>, @<text>From the what to verified code: each change with its proposal, its requirements with scenarios, the design (each service's model commands) and what's left to write. They're the folders in <span class="mono">docs/cambios</span>; archived, their requirements go to the living spec (<span class="mono">docs/specs</span>).</text>)</p>
+        </div>
+        <div class="row" style="gap: 8px">
+            @if (Warnings > 0)
+            {
+                <span class="hint" style="color: var(--warn)">⚠ @L($"Coherencia: {Warnings} aviso(s)", $"Coherence: {Warnings} warning(s)")</span>
+            }
+            <a class="btn" href="stories" title="@L("Las historias de docs/historias (0.85)", "The stories in docs/historias (0.85)")">@L("Historias", "Stories")</a>
+            <button type="button" class="btn btn-primary" @onclick="() => creating = !creating"><Icon Name="plus" Size="16" /> @L("Nuevo cambio", "New change")</button>
+        </div>
+    </div>
+
+    @if (creating)
+    {
+        <div class="card stack" style="gap: 12px">
+            <div class="form-grid">
+                <label class="field">
+                    @L("Título", "Title")
+                    <input type="text" placeholder="@L("Reservar y pagar una pista", "Book and pay for a court")" @bind="newTitle" @bind:event="oninput" />
+                </label>
+                <label class="field">
+                    @L("Por qué", "Why")
+                    <input type="text" placeholder="@L("Una frase: el problema que resuelve", "One sentence: the problem it solves")" @bind="newWhy" />
+                </label>
+            </div>
+            <div class="stack" style="gap: 6px">
+                <span class="hint">@L("Servicios que toca", "Services it touches")</span>
+                <div class="row" style="gap: 10px">
+                    @foreach (var service in State.Services)
+                    {
+                        var name = ServiceKey(service.Directory);
+                        <label class="row" style="gap: 6px"><input type="checkbox" checked="@newServices.Contains(name)" @onchange="e => Toggle(name, e.Value is true)" /> @service.Definition.Service.Name</label>
+                    }
+                    <label class="row" style="gap: 6px">
+                        @L("Uno nuevo:", "A new one:")
+                        <input type="text" style="width: 160px" placeholder="@L("torneos", "tournaments")" @bind="newService" />
+                    </label>
+                </div>
+            </div>
+            <div class="row" style="justify-content: space-between">
+                <span class="hint">@(State.Services.Count == 0
+                    ? L("El sistema está vacío: el primer cambio crea su primer servicio (stratum new en el diseño).", "The system is empty: the first change creates its first service (stratum new in the design).")
+                    : L("Lo que dejes vacío queda «por completar»: es un borrador hasta que lo completes.", "What you leave empty stays «por completar»: it's a draft until you fill it in."))</span>
+                <button type="button" class="btn btn-primary" disabled="@string.IsNullOrWhiteSpace(newTitle)" @onclick="Create">@L("Crear cambio", "Create change")</button>
+            </div>
+        </div>
+    }
+
+    @if (error is not null)
+    {
+        <div class="msg err" role="alert">@error</div>
+    }
+
+    @if (changes.Count == 0)
+    {
+        <div class="card stack">
+            <b>@L("Todavía no hay cambios.", "No changes yet.")</b>
+            <span class="hint">@L(@<text>Crea el primero con <b>Nuevo cambio</b>: una propuesta, sus requisitos con escenarios, el diseño (los comandos de Stratum de cada servicio) y las tareas. Vale aunque el sistema esté vacío.</text>, @<text>Create the first one with <b>New change</b>: a proposal, its requirements with scenarios, the design (each service's Stratum commands) and the tasks. It works with an empty system too.</text>)</span>
+        </div>
+    }
+    else
+    {
+        <div class="stories">
+            <section class="story-list" aria-label="@L("Cambios por estado", "Changes by status")">
+                <label class="nav-search" style="margin: 0 0 6px">
+                    <Icon Name="search" Size="15" />
+                    <input type="search" placeholder="@L("Buscar cambios…", "Search changes…")" aria-label="@L("Buscar cambios", "Search changes")" @bind="query" @bind:event="oninput" />
+                </label>
+                @foreach (var group in Shown.Where(c => !c.Archived).GroupBy(c => c.Status).OrderBy(g => Order(g.Key)))
+                {
+                    <h2 class="story-group @GroupClass(group.Key)">@GroupName(group.Key) · @group.Count()</h2>
+                    @foreach (var change in group)
+                    {
+                        <button type="button" class="story-card @(change.Id == selectedId ? "selected" : null) @(change.Status == ChangeStatus.Draft ? "draft" : null)"
+                                aria-pressed="@(change.Id == selectedId ? "true" : "false")" @onclick="() => Select(change.Id)">
+                            <span class="row" style="justify-content: space-between; gap: 8px; flex-wrap: nowrap"><b>@change.Title</b><span class="mono hint" style="white-space: nowrap">@change.Id</span></span>
+                            <small class="hint">
+                                @(change.Services.Count == 0 ? L("sin servicios", "no services") : string.Join(", ", change.Services)) · @L($"{change.TasksDone}/{change.Tasks.Count} tareas", $"{change.TasksDone}/{change.Tasks.Count} tasks")
+                                @if (change.Holes.Count > 0)
+                                {
+                                    <span style="color: var(--warn)"> · @L($"{change.Holes.Count} hueco(s)", $"{change.Holes.Count} gap(s)")</span>
+                                }
+                            </small>
+                        </button>
+                    }
+                }
+                @if (Shown.Any(c => c.Archived))
+                {
+                    <details class="archived">
+                        <summary class="story-group ok">@L("Archivados", "Archived") · @Shown.Count(c => c.Archived)</summary>
+                        @foreach (var change in Shown.Where(c => c.Archived))
+                        {
+                            <button type="button" class="link-btn" style="display: block; text-align: left; padding: 6px 4px" @onclick="() => Select(change.Id)">✔ @change.Id · @change.Title</button>
+                        }
+                    </details>
+                }
+            </section>
+
+            @if (Selected is { } s)
+            {
+                <div class="story-detail">
+                    <ChangeDetail Change="s" Tab="@tab" TabChanged="t => tab = t" Changed="Reload" />
+                </div>
+            }
+        </div>
+    }
+</main>
+
+@code {
+    private List<SpecChange> changes = [];
+    private string? selectedId;
+    private string tab = "req";
+    private string query = string.Empty;
+    private bool creating;
+    private string newTitle = string.Empty, newWhy = string.Empty, newService = string.Empty;
+    private readonly HashSet<string> newServices = new(StringComparer.OrdinalIgnoreCase);
+    private string? error;
+
+    /// <summary>"?id=CAM-03" opens that change; "&amp;tab=design" on that tab.</summary>
+    [SupplyParameterFromQuery(Name = "id")]
+    public string? IdQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabQuery { get; set; }
+
+    private SpecChange? Selected => changes.FirstOrDefault(c => c.Id == selectedId);
+
+    private int Warnings => changes.Where(c => !c.Archived).Sum(c => SpecChanges.Analyze(c).Count(f => f.Warning));
+
+    private IEnumerable<SpecChange> Shown => query.Trim().Length == 0
+        ? changes
+        : changes.Where(c => c.Title.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase) || c.Id.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
+                             || c.Services.Any(s => s.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+    protected override void OnParametersSet()
+    {
+        Load();
+        if (IdQuery is { } id && changes.FirstOrDefault(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)) is { } wanted)
+        {
+            selectedId = wanted.Id;
+        }
+
+        if (TabQuery is { Length: > 0 } t)
+        {
+            tab = t;
+        }
+    }
+
+    private void Load()
+    {
+        try
+        {
+            changes = [.. SpecChanges.List(State.Workspace, archived: true)];
+            error = null;
+        }
+        catch (Exception ex) when (ex is StratumException or IOException)
+        {
+            changes = [];
+            error = ex.Message;
+        }
+
+        if (selectedId is null || changes.All(c => c.Id != selectedId))
+        {
+            selectedId = changes.Where(c => !c.Archived).OrderBy(c => Order(c.Status)).FirstOrDefault()?.Id ?? changes.FirstOrDefault()?.Id;
+        }
+    }
+
+    private void Reload() => Load();
+
+    private void Select(string id)
+    {
+        selectedId = id;
+        tab = "req";
+    }
+
+    private void Toggle(string name, bool on)
+    {
+        if (on)
+        {
+            newServices.Add(name);
+        }
+        else
+        {
+            newServices.Remove(name);
+        }
+    }
+
+    private string ServiceKey(string directory) =>
+        SpecChanges.Services(State.Workspace).FirstOrDefault(s => string.Equals(Path.GetFullPath(Path.Combine(State.Workspace, s.RelativeDirectory)), State.FullPath(directory), StringComparison.Ordinal)) is { } service
+            ? SpecChanges.ServiceName(service)
+            : Path.GetFileName(directory);
+
+    private void Create()
+    {
+        error = null;
+        try
+        {
+            var services = newServices.Concat(newService.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
+            var folder = SpecChanges.Create(State.Workspace, newTitle, services, string.IsNullOrWhiteSpace(newWhy) ? null : newWhy);
+            Load();
+            selectedId = changes.FirstOrDefault(c => c.RelativeFolder == folder)?.Id ?? selectedId;
+            tab = "proposal";
+            creating = false;
+            newTitle = newWhy = newService = string.Empty;
+            newServices.Clear();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private static int Order(ChangeStatus status) => status switch
+    {
+        ChangeStatus.InProgress => 0,
+        ChangeStatus.Planned => 1,
+        ChangeStatus.Draft => 2,
+        ChangeStatus.Implemented => 3,
+        _ => 4,
+    };
+
+    private static string GroupName(ChangeStatus status) => status switch
+    {
+        ChangeStatus.Draft => L("Borradores", "Drafts"),
+        ChangeStatus.Planned => L("Planificados", "Planned"),
+        ChangeStatus.InProgress => L("En curso", "In progress"),
+        ChangeStatus.Implemented => L("Implementados", "Implemented"),
+        _ => L("Verificados", "Verified"),
+    };
+
+    private static string? GroupClass(ChangeStatus status) => status switch
+    {
+        ChangeStatus.InProgress => "warn",
+        ChangeStatus.Planned => "link",
+        ChangeStatus.Verified => "ok",
+        _ => null,
+    };
+}

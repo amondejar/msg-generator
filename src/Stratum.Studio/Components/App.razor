@@ -209,6 +209,32 @@
         ul.checks li:last-child { border-bottom: 0; }
         ul.checks li.done > span:first-child { color: var(--ok); }
 
+        /* Changes (0.86): a tab per file with a big editor (editor, split with its preview, or preview), also in a
+           window of its own (/window/change). */
+        .change-detail { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+        .change-detail .steps { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+        .req-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+        .req-chip { display: inline-flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; max-width: 320px; }
+        .req-chip small { color: var(--muted); font-size: 11.5px; }
+        .req-chip.ok { border-color: #065F46; } .req-chip.ok small { color: var(--ok); }
+        .req-chip.warn { border-color: #6B4E12; } .req-chip.warn small { color: var(--warn); }
+        .editor-bar { gap: 8px; align-items: center; flex-wrap: wrap; }
+        .seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; }
+        .seg button { min-height: 32px; padding: 0 12px; border: 0; background: transparent; color: var(--muted); font: 500 13px inherit; font-family: inherit; cursor: pointer; }
+        .seg button[aria-pressed=true] { background: var(--panel-2); color: var(--text); font-weight: 600; }
+        .md-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; min-height: 62vh; }
+        .md-split.mode-edit, .md-split.mode-preview { grid-template-columns: 1fr; }
+        .md-editor { width: 100%; min-height: 62vh; height: 100%; resize: vertical; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: #0A0D12; color: #D5D9E2; font: 13px/1.7 var(--mono); tab-size: 2; white-space: pre-wrap; }
+        .md-editor:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+        .md-preview { min-height: 62vh; max-height: 78vh; overflow: auto; padding: 16px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+        .md-preview pre { white-space: pre-wrap; }
+        .md-raw { margin: 0; font-size: 12.5px; white-space: pre-wrap; color: var(--text-2); }
+        .plan-out { margin: 0; padding: 10px 12px; border-radius: 8px; background: #0A0D12; border: 1px solid var(--line); font-size: 12.5px; white-space: pre-wrap; max-height: 320px; overflow: auto; }
+        details.archived summary { cursor: pointer; list-style: revert; }
+        @@media (max-width: 900px) { .md-split { grid-template-columns: 1fr; } .change-detail .steps { grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); } }
+        .change-window-body { flex: 1; overflow: auto; padding: 16px 20px 24px; }
+        .change-detail.in-window .md-split, .change-detail.in-window .md-editor, .change-detail.in-window .md-preview { min-height: calc(100vh - 330px); max-height: none; }
+
         /* The menu: search (Ctrl K), the system, groups that fold, the open service in a box of its own, the settings
            at the bottom. "Fold the menu" leaves only the icons (.app.slim). */
         .sidebar > * { flex-shrink: 0; }   /* a long menu scrolls; nothing in it gets squeezed */
@@ -714,6 +740,18 @@
             if (own && own.dataset.codeWindow) window.name = nameOf(own.dataset.codeWindow);
             if (own && own.dataset.title) document.title = own.dataset.title;   // minimized, each window says its folder
             return { open, fromLink, nameOf };
+        })();
+
+        // A change in a window of its own (/window/change?id=…): one window per change, brought to the front if open.
+        window.stratumChangeWindow = (() => {
+            const open = (href) => {
+                const id = new URL(href, location.href).searchParams.get("id") || "";
+                const win = window.open(href, "stratum-change-" + id.replace(/[^A-Za-z0-9_-]/g, "_"), "popup,width=1500,height=980");
+                if (!win) { location.href = href; return false; }
+                win.focus();
+                return false;
+            };
+            return { fromLink: (link) => open(link.href) };
         })();
 
         // The assistant (Claude) in a side panel: plain DOM talking to /_studio/assistant (Assistant/AssistantApi.cs).

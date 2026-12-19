@@ -258,6 +258,54 @@ LIST="$("${MSG[@]}" story list --path "$WORK/clean-docs")"
    && "$LIST" == *"PLANIFICADA (1)"* && "$VERIFY_CODE" != 0 ]] \
   && pass "story: a story of yours (scenarios, rules, model), its plan applied, its tasks and the test of each scenario" \
   || { echo "$SHOW"; echo "$PLAN"; echo "$PLANNED"; echo "$DISC_BEFORE" | grep -A3 Tareas; echo "$DISC_AFTER" | grep -A3 Tareas; echo "$LIST"; fail "story"; }
+# Changes, spec-driven like OpenSpec (0.86): a change with its requirement and scenario, its design (a model command
+# under its service), the task the design adds when applied, the coherence check and the archive to the living spec.
+NEW_CHANGE="$("${MSG[@]}" change new "Destacar productos" --services Catalog --why "Vender mas lo que interesa." --path "$WORK/clean-docs")"
+CHANGE_DIR="$WORK/clean-docs/$(sed -n 's/^✔ \([^ ]*\)\/ .*/\1/p' <<<"$NEW_CHANGE" | head -1)"
+CHANGE_ID="$(basename "$CHANGE_DIR" | cut -d- -f1-2)"
+DRAFT_CODE=0; "${MSG[@]}" change analyze "$CHANGE_ID" --path "$WORK/clean-docs" >/dev/null 2>&1 || DRAFT_CODE=$?
+python3 - "$CHANGE_DIR" <<'PY'
+import sys, os
+d = sys.argv[1]
+def edit(name, old, new):
+    p = os.path.join(d, name); s = open(p).read(); assert old in s, (name, old); open(p, "w").write(s.replace(old, new))
+edit("propuesta.md", "- _(por completar)_", "- Una operacion para destacar un producto.")
+p = os.path.join(d, "requisitos.md"); s = open(p).read()
+s = s[:s.index("\n## R1") + 1] + """## R1 · Destacar un producto
+
+**Servicio:** Catalog
+
+CUANDO el gestor destaca un producto, EL SISTEMA DEBE marcarlo como destacado.
+
+```gherkin
+Escenario: Destacar un producto
+  Cuando destaco un producto
+  Entonces sale destacado
+```
+"""
+open(p, "w").write(s)
+edit("diseno.md", '# stratum add entity Club --props "Name:string, City:string"', "stratum entity operation add Product Promote")
+edit("tareas.md", "- [ ] …", "- [ ] R1 · Mostrar los destacados primero")
+PY
+mkdir -p "$WORK/clean-docs/tests/Catalog.Api.Tests/Changes"
+printf 'namespace Catalog.Api.Tests.Changes;\npublic sealed class PromoteTests\n{\n    [Fact]\n    [Trait("Escenario", "%s · Destacar un producto")]\n    public void PromoteMarksIt() { }\n}\n' "$CHANGE_ID" > "$WORK/clean-docs/tests/Catalog.Api.Tests/Changes/PromoteTests.cs"
+CPLAN="$("${MSG[@]}" change plan "$CHANGE_ID" --path "$WORK/clean-docs")"
+CAPPLY="$("${MSG[@]}" change plan "$CHANGE_ID" --apply --path "$WORK/clean-docs")"
+"${MSG[@]}" change task "$CHANGE_ID" "R1 · Mostrar los destacados primero" --path "$WORK/clean-docs" >/dev/null
+sed -i 's|// 1. Check the rule;.*|if (Title.Length == 0) throw new DomainException("Sin titulo.");|' "$WORK/clean-docs/src/Catalog.Domain/Products/Product.Promote.cs"
+CSHOW="$("${MSG[@]}" change show "$CHANGE_ID" --path "$WORK/clean-docs")"
+CANALYZE="$("${MSG[@]}" change analyze "$CHANGE_ID" --path "$WORK/clean-docs")"
+PLAN_TASKS="$(grep -c 'Product.Promote.cs' "$CHANGE_DIR/tareas.md")"
+ARCHIVE_CODE=0; "${MSG[@]}" change archive "$CHANGE_ID" --path "$WORK/clean-docs" >/dev/null 2>&1 || ARCHIVE_CODE=$?
+"${MSG[@]}" change archive "$CHANGE_ID" --force --path "$WORK/clean-docs" >/dev/null
+CLIST="$("${MSG[@]}" change list --all --path "$WORK/clean-docs")"
+[[ "$DRAFT_CODE" != 0 && "$CPLAN" == *"+ stratum entity operation add Product Promote"* && "$CAPPLY" == *"1 tarea(s) nueva(s)"* \
+   && "$PLAN_TASKS" == 1 && "$CSHOW" == *"Tareas: 2 de 2 hechas"* \
+   && "$CSHOW" == *"✔ Destacar un producto  (PromoteTests.PromoteMarksIt)"* && "$CANALYZE" == *"✔ coherente"* && "$ARCHIVE_CODE" != 0 \
+   && -f "$WORK/clean-docs/docs/specs/Catalog.md" && "$(grep -c '^## Destacar un producto' "$WORK/clean-docs/docs/specs/Catalog.md")" == 1 \
+   && ! -d "$CHANGE_DIR" && "$CLIST" == *"ARCHIVADOS (1)"* ]] \
+  && pass "change: proposal, requirement with its scenario and test, design applied (its task added), coherent, archived to the living spec" \
+  || { echo "$NEW_CHANGE"; echo "$CPLAN"; echo "$CAPPLY"; echo "$CSHOW"; echo "$CANALYZE"; echo "$CLIST"; fail "change"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
@@ -1826,7 +1874,7 @@ pass "studio lists the services of the system"
 # The layout's CSS doesn't leak into Monaco's widgets (a bare .main hid the names in the suggestions).
 grep -q '\.app > \.main {' <<<"$HOME_HTML" && ! grep -qE '^\s*\.main \{' <<<"$HOME_HTML" \
   && pass "studio: the layout's styles don't reach the editor's suggestions" || fail "studio: a bare .main rule (it hides the names in the editor's suggestions)"
-for p in services events stories spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
+for p in services events stories changes spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"

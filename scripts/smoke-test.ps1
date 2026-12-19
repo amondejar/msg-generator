@@ -363,6 +363,48 @@ public sealed partial class Product
         -and $list -like '*PLANIFICADA (1)*' -and $verifyCode -ne 0) {
         Pass 'story: a story of yours (scenarios, rules, model), its plan applied, its tasks and the test of each scenario'
     } else { $show; $plan; $planned; $discAfter; $list; Fail 'story' }
+    # Changes, spec-driven like OpenSpec (0.86): a change with its requirement and scenario, its design (a model command
+    # under its service), the task the design adds when applied, the coherence check and the archive to the living spec.
+    $dot = [char]0x00B7
+    $newChange = (Get-DotnetOutput $StratumDll change new 'Destacar productos' --services Catalog --why 'Vender mas lo que interesa.' --path $cleanDocs) -join "`n"
+    $changeRel = [regex]::Match($newChange, '(docs/cambios/[^/\s]+)/').Groups[1].Value
+    $changeDir = Join-Path $cleanDocs $changeRel
+    $changeId = ((Split-Path $changeDir -Leaf) -split '-')[0..1] -join '-'
+    $null = Get-DotnetOutput $StratumDll change analyze $changeId --path $cleanDocs   # a draft: warnings, exit 1
+    $draftCode = $LASTEXITCODE
+    $proposal = Join-Path $changeDir 'propuesta.md'
+    [System.IO.File]::WriteAllText($proposal, [System.IO.File]::ReadAllText($proposal).Replace('- _(por completar)_', '- Una operacion para destacar un producto.'))
+    $reqFile = Join-Path $changeDir 'requisitos.md'
+    $reqText = [System.IO.File]::ReadAllText($reqFile).Replace("`r`n", "`n")
+    $reqText = $reqText.Substring(0, $reqText.IndexOf("`n## R1") + 1) + "## R1 $dot Destacar un producto`n`n**Servicio:** Catalog`n`nCUANDO el gestor destaca un producto, EL SISTEMA DEBE marcarlo como destacado.`n`n``````gherkin`nEscenario: Destacar un producto`n  Cuando destaco un producto`n  Entonces sale destacado`n```````n"
+    [System.IO.File]::WriteAllText($reqFile, $reqText)
+    $designFile = Join-Path $changeDir 'diseno.md'
+    [System.IO.File]::WriteAllText($designFile, [System.IO.File]::ReadAllText($designFile).Replace('# stratum add entity Club --props "Name:string, City:string"', 'stratum entity operation add Product Promote'))
+    $tasksFile = Join-Path $changeDir 'tareas.md'
+    [System.IO.File]::WriteAllText($tasksFile, [System.IO.File]::ReadAllText($tasksFile).Replace('- [ ] ' + [char]0x2026, "- [ ] R1 $dot Mostrar los destacados primero"))
+    $changeTests = Join-Path $cleanDocs 'tests\Catalog.Api.Tests\Changes'
+    New-Item -ItemType Directory -Path $changeTests -Force | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $changeTests 'PromoteTests.cs'), "namespace Catalog.Api.Tests.Changes;`npublic sealed class PromoteTests`n{`n    [Fact]`n    [Trait(`"Escenario`", `"$changeId $dot Destacar un producto`")]`n    public void PromoteMarksIt() { }`n}`n")
+    $cPlan = (Get-DotnetOutput $StratumDll change plan $changeId --path $cleanDocs) -join "`n"
+    $cApply = (Get-DotnetOutput $StratumDll change plan $changeId --apply --path $cleanDocs) -join "`n"
+    Invoke-Dotnet $StratumDll change task $changeId "R1 $dot Mostrar los destacados primero" --path $cleanDocs
+    $promote = Join-Path $cleanDocs 'src\Catalog.Domain\Products\Product.Promote.cs'
+    [System.IO.File]::WriteAllText($promote, ([regex]'// 1\. Check the rule;[^\n]*').Replace([System.IO.File]::ReadAllText($promote), 'if (Title.Length == 0) throw new DomainException("Sin titulo.");', 1))
+    $cShow = (Get-DotnetOutput $StratumDll change show $changeId --path $cleanDocs) -join "`n"
+    $cAnalyze = (Get-DotnetOutput $StratumDll change analyze $changeId --path $cleanDocs) -join "`n"
+    $planTasks = ([regex]::Matches([System.IO.File]::ReadAllText($tasksFile), 'Product\.Promote\.cs')).Count
+    $null = Get-DotnetOutput $StratumDll change archive $changeId --path $cleanDocs   # not verified: refused
+    $archiveCode = $LASTEXITCODE
+    Invoke-Dotnet $StratumDll change archive $changeId --force --path $cleanDocs
+    $cList = (Get-DotnetOutput $StratumDll change list --all --path $cleanDocs) -join "`n"
+    $living = Join-Path $cleanDocs 'docs\specs\Catalog.md'
+    if ($draftCode -ne 0 -and $cPlan -like '*+ stratum entity operation add Product Promote*' -and $cApply -like '*1 tarea(s) nueva(s)*' `
+        -and $planTasks -eq 1 -and $cShow -like '*Tareas: 2 de 2 hechas*' -and $cShow -like '*Destacar un producto  (PromoteTests.PromoteMarksIt)*' `
+        -and $cAnalyze -like '*coherente*' -and $cAnalyze -notlike '*aviso(s)*' -and $archiveCode -ne 0 `
+        -and (Test-Path $living) -and ([System.IO.File]::ReadAllText($living)) -match '(?m)^## Destacar un producto' `
+        -and -not (Test-Path $changeDir) -and $cList -like '*ARCHIVADOS (1)*') {
+        Pass 'change: proposal, requirement with its scenario and test, design applied (its task added), coherent, archived to the living spec'
+    } else { $newChange; $cPlan; $cApply; $cShow; $cAnalyze; $cList; Fail 'change' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `
@@ -1824,7 +1866,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'stories', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
+    foreach ($p in 'services', 'events', 'stories', 'changes', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }

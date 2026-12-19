@@ -510,7 +510,7 @@ public static partial class UserStories
 
     private static bool Placeholder(string text) => text.Trim().Trim('_', '…', '.', ' ').Length == 0;
 
-    private static string Key(string id, string title) => $"{id.Trim()}·{title.Trim()}".ToUpperInvariant();
+    internal static string Key(string id, string title) => $"{id.Trim()}·{title.Trim()}".ToUpperInvariant();
 
     private static string TaskText(string relative)
     {
@@ -526,7 +526,7 @@ public static partial class UserStories
     /// (an operation's rule with only its guide, a handler that only logs, a job with its TODO). For the aggregate's
     /// rules, that it has its EnsureInvariants.
     /// </summary>
-    private static bool Implemented(string file, bool invariants)
+    internal static bool Implemented(string file, bool invariants)
     {
         if (!File.Exists(file))
         {
@@ -541,7 +541,7 @@ public static partial class UserStories
               && !EmptyHandler().IsMatch(text);
     }
 
-    private static string Fold(string text) =>
+    internal static string Fold(string text) =>
         string.Concat(text.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark));
 
     private static string Template(string id, string title, string? role, string? want, string? benefit) =>

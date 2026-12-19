@@ -219,7 +219,7 @@
         new("system", "/", "home", "Resumen", "Overview", Exact: true),
         new("system", "services", "services", "Servicios", "Services"),
         new("system", "events", "events", "Mapa de eventos", "Event map"),
-        new("system", "stories", "story", "Historias", "Stories"),
+        new("system", "changes", "story", "Cambios", "Changes"),
         new("system", "system/scenarios", "scenarios", "Escenarios", "Scenarios"),
         new("system", "spec", "spec", "Especificación", "Specification", Exact: true),
         new("run", "run", "run", "Ejecutar", "Run"),
@@ -275,12 +275,25 @@
     {
         "services" => @<span class="badge">@State.Services.Count</span>,
         "events" when State.Services.Count > 0 => @<span class="badge">@State.EventRoutes().Count</span>,
+        "changes" when OpenChanges() is > 0 and var open => @<span class="badge warn">@L($"{open} abiertos", $"{open} open")</span>,
         "run" when Runner.IsRunning(ServiceCommands.DashboardJob) => @<span class="badge live">● @L("en marcha", "running")</span>,
         "templates" when State.Team is not null => @<span class="badge">@L("equipo", "team")</span>,
         "entities" when State.Current is { } c => @<span class="badge">@c.Entities.Count</span>,
         "service/messaging" when State.Current is { Broker: { } broker } => @<span class="badge">@(broker switch { MessagingSettings.Kafka => "kafka", MessagingSettings.AzureServiceBus => "service bus", _ => L("memoria", "memory") })</span>,
         _ => null,
     };
+
+    private int OpenChanges()
+    {
+        try
+        {
+            return SpecChanges.List(State.Workspace).Count;
+        }
+        catch (Exception ex) when (ex is StratumException or IOException)
+        {
+            return 0;
+        }
+    }
 
     // The menu's search: its entries (by name, in the language shown) and the services (to open one).
     private List<SearchResult> Search()

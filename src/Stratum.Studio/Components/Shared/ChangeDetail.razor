@@ -1,0 +1,602 @@
+@using System.Text.Json.Nodes
+@using Stratum.Studio.Assistant
+@inject StudioState State
+@inject IEnumerable<IStratumTools> StratumTools
+@inject IJSRuntime JS
+
+@* One change of the system (0.86, spec-driven like OpenSpec): its header, its five steps and a tab per file, each with a
+   big editor (editor, split with its preview, or preview). Used by Cambios and by its window of its own
+   (/window/change), so the same change is edited the same way in both. See SpecChanges (Core). *@
+<section class="change-detail @(InWindow ? "in-window" : null)" aria-label="@Change.Id">
+    <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+        <div class="stack" style="gap: 4px; flex: 1 1 360px">
+            <span class="mono hint">@Change.Id · @Change.RelativeFolder</span>
+            <h2 style="margin: 0; font-size: 22px; letter-spacing: -0.02em">@Change.Title</h2>
+            <div class="row" style="gap: 6px">
+                @foreach (var service in Change.Services)
+                {
+                    <span class="badge">@service</span>
+                }
+                <span class="badge @StatusClass">● @StatusName</span>
+                @if (!Change.Archived && Change.Suggested != Change.Status)
+                {
+                    <span class="hint">@L("Stratum sugiere:", "Stratum suggests:") <b>@SpecChanges.Name(Change.Suggested)</b></span>
+                }
+            </div>
+        </div>
+        <div class="row" style="gap: 8px">
+            @if (!InWindow)
+            {
+                <a class="btn" href="@WindowUrl" onclick="return window.stratumChangeWindow.fromLink(this)">@L("Abrir en ventana", "Open in a window") ⧉</a>
+            }
+            <button type="button" class="btn" title="@L("Copia el prompt para tu Claude Code (o Copilot) con el MCP de Stratum", "Copies the prompt for your Claude Code (or Copilot) with Stratum's MCP")" @onclick="CopyPrompt">
+                @(copied ? L("✔ Copiado", "✔ Copied") : L("Copiar para Claude Code", "Copy for Claude Code"))
+            </button>
+            <button type="button" class="btn" @onclick="AskAssistant"><Icon Name="assistant" Size="15" /> @L("Asistente", "Assistant")</button>
+            @if (!Change.Archived)
+            {
+                <button type="button" class="btn @(Change.Status == ChangeStatus.Verified ? "btn-primary" : null)" disabled="@(Change.Status != ChangeStatus.Verified || busy)"
+                        title="@(Change.Status == ChangeStatus.Verified ? null : L("Se archiva cuando está verificado", "It's archived once verified"))" @onclick="Archive">
+                    @L("Archivar", "Archive")
+                </button>
+            }
+        </div>
+    </div>
+
+    <ol class="steps" aria-label="@L("Pasos del cambio", "Steps of the change")">
+        @foreach (var (title, detail, state) in Steps())
+        {
+            <li class="step @state"><b>@(state == "done" ? "✔ " : null)@title</b><span>@detail</span></li>
+        }
+    </ol>
+
+    @if (message is not null)
+    {
+        <div class="msg ok" role="status">@message</div>
+    }
+    @if (error is not null)
+    {
+        <div class="msg err" role="alert" style="white-space: pre-wrap">@error</div>
+    }
+
+    <PageTabs Tabs="Tabs" Selected="@Tab" SelectedChanged="PickTab" Label="@L("Partes del cambio", "Parts of the change")" />
+
+    @if (FileOf(Tab) is { } file)
+    {
+        <div class="tab-panel stack" role="tabpanel" id="tab-@Tab" style="gap: 10px">
+            @if (Tab == "req" && Change.Requirements.Count > 0)
+            {
+                <div class="req-strip">
+                    @foreach (var requirement in Change.Requirements)
+                    {
+                        var covered = requirement.Scenarios.Count(s => s.Test is not null);
+                        <span class="req-chip @(requirement.Scenarios.Count == 0 ? "warn" : covered == requirement.Scenarios.Count ? "ok" : null)"
+                              title="@string.Join(" · ", requirement.Scenarios.Select(s => s.Title + (s.Test is null ? L(" (sin test)", " (no test)") : " ✔")))">
+                            <b>@requirement.Key</b> @requirement.Title
+                            <small>@(requirement.Scenarios.Count == 0 ? L("sin escenario", "no scenario") : $"{covered}/{requirement.Scenarios.Count} test")@(requirement.Service is null ? null : $" · {requirement.Service}")</small>
+                        </span>
+                    }
+                </div>
+            }
+
+            @if (Tab == "design")
+            {
+                <div class="card stack" style="gap: 8px">
+                    <div class="row" style="justify-content: space-between">
+                        <h3 class="section">@L("Modelo · lo ejecuta Stratum", "Model · Stratum runs it") <small class="hint">@L($"({Change.Model.Sum(g => g.Commands.Count)} comandos)", $"({Change.Model.Sum(g => g.Commands.Count)} commands)")</small></h3>
+                        <div class="row" style="gap: 8px">
+                            <button type="button" class="btn" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(false)">@L("Ver el plan", "See the plan")</button>
+                            <button type="button" class="btn btn-primary" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(true)">@L("Aplicar al modelo", "Apply to the model")</button>
+                        </div>
+                    </div>
+                    @if (planOutput is not null)
+                    {
+                        <pre class="plan-out">@planOutput</pre>
+                    }
+                    else if (Change.Model.Count == 0)
+                    {
+                        <span class="hint">@L("El diseño no pide comandos todavía: escríbelos abajo, en ## Modelo, bajo ### <servicio> (o ### sistema para stratum new).", "The design asks for no commands yet: write them below, in ## Modelo, under ### <service> (or ### sistema for stratum new).")</span>
+                    }
+                </div>
+            }
+
+            @if (Tab == "tasks")
+            {
+                <div class="card stack" style="gap: 6px">
+                    <h3 class="section">@L($"{Change.TasksDone} de {Change.Tasks.Count} hechas", $"{Change.TasksDone} of {Change.Tasks.Count} done")</h3>
+                    @if (Change.Tasks.Count == 0)
+                    {
+                        <span class="hint">@L("Ninguna todavía: escríbelas abajo (- [ ] R1 · …) o aplica el diseño, que añade los archivos que crea.", "None yet: write them below (- [ ] R1 · …) or apply the design, which adds the files it creates.")</span>
+                    }
+                    <ul class="checks">
+                        @foreach (var task in Change.Tasks)
+                        {
+                            <li class="@(task.Done ? "done" : null)">
+                                @if (task.FromPlan)
+                                {
+                                    <span aria-hidden="true" title="@L("Se da por hecha cuando su archivo deja de ser el esqueleto", "Done once its file stops being the skeleton")">@(task.Done ? "☑" : "☐")</span>
+                                }
+                                else
+                                {
+                                    <input type="checkbox" checked="@task.Done" disabled="@(Change.Archived)" aria-label="@TaskLabel(task)" @onchange="e => ToggleTask(task, e.Value is true)" />
+                                }
+                                <span style="flex: 1">@TaskLabel(task)
+                                    @if (task.Path is not null)
+                                    {
+                                        <small class="mono hint" style="display: block; overflow-wrap: anywhere">@task.Path</small>
+                                    }
+                                </span>
+                                @if (task.FromPlan)
+                                {
+                                    <span class="badge link">@L("del plan", "from the plan")</span>
+                                }
+                                @if (task.Path is not null)
+                                {
+                                    <OpenInEditor Path="@Path.Combine(Change.Root, task.Path)" Compact="true" />
+                                }
+                            </li>
+                        }
+                    </ul>
+                </div>
+            }
+
+            <div class="row editor-bar">
+                <span class="mono hint">@file</span>
+                @if (dirty.Contains(file))
+                {
+                    <span class="badge warn">@L("sin guardar", "unsaved")</span>
+                }
+                <span style="flex: 1"></span>
+                <div class="seg" role="group" aria-label="@L("Vista", "View")">
+                    @foreach (var (id, es, en) in Modes)
+                    {
+                        <button type="button" aria-pressed="@(mode == id ? "true" : "false")" @onclick="() => SetMode(id)">@L(es, en)</button>
+                    }
+                </div>
+                <OpenInEditor Path="@Path.Combine(Change.Folder, file)" Compact="true" />
+                <button type="button" class="btn btn-primary" disabled="@(!dirty.Contains(file) || Change.Archived)" @onclick="() => Save(file)">@L("Guardar", "Save")</button>
+            </div>
+            <div class="md-split mode-@mode">
+                @if (mode != "preview")
+                {
+                    <textarea class="md-editor" spellcheck="false" aria-label="@L($"Editor de {file}", $"Editor of {file}")" readonly="@Change.Archived"
+                              value="@Text(file)" @oninput="e => Edit(file, e.Value?.ToString() ?? string.Empty)"
+                              @onkeydown="e => SaveKey(e, file)"></textarea>
+                }
+                @if (mode != "edit")
+                {
+                    <div class="md-preview as-md">@Preview(file)</div>
+                }
+            </div>
+        </div>
+    }
+    else if (Tab == "check")
+    {
+        <div class="tab-panel stack" role="tabpanel" id="tab-check" style="gap: 12px">
+            <div class="card stack" style="gap: 8px">
+                <div class="row" style="justify-content: space-between">
+                    <h3 class="section">@L("Coherencia", "Coherence") <small class="hint">@L("(sin IA: lo comprueba Stratum)", "(no AI: Stratum checks it)")</small></h3>
+                    <span class="hint">@L($"{Findings.Count(f => f.Warning)} aviso(s)", $"{Findings.Count(f => f.Warning)} warning(s)")</span>
+                </div>
+                @if (Findings.Count == 0)
+                {
+                    <span style="color: var(--ok)">✔ @L("Coherente: cada requisito con su servicio y sus escenarios, y cada escenario con su test.", "Coherent: each requirement with its service and scenarios, and each scenario with its test.")</span>
+                }
+                <ul class="checks">
+                    @foreach (var finding in Findings)
+                    {
+                        <li><span style="color: @(finding.Warning ? "var(--warn)" : "var(--muted)")">@(finding.Warning ? "⚠" : "·")</span> <span>@finding.Text</span></li>
+                    }
+                </ul>
+            </div>
+            <div class="card stack" style="gap: 8px">
+                <div class="row" style="justify-content: space-between">
+                    <h3 class="section">@L($"Escenarios · {Change.ScenariosWithTest} de {Change.ScenarioCount} con test", $"Scenarios · {Change.ScenariosWithTest} of {Change.ScenarioCount} with a test")</h3>
+                    <button type="button" class="btn btn-primary" disabled="@(busy || Change.Archived || Change.ScenarioCount == 0)" @onclick="Check">
+                        @(checking ? L("Ejecutando tests…", "Running tests…") : L("▶ Comprobar el cambio", "▶ Check the change"))
+                    </button>
+                </div>
+                <ul class="checks">
+                    @foreach (var requirement in Change.Requirements)
+                    {
+                        foreach (var scenario in requirement.Scenarios)
+                        {
+                            var result = results?.FirstOrDefault(r => r.Requirement.Key == requirement.Key && r.Result.Title == scenario.Title).Result;
+                            <li class="@(result?.Passed is true ? "done" : null)">
+                                <span style="color: @(result?.Passed switch { true => "var(--ok)", false => "var(--err)", _ => scenario.Test is null ? "var(--warn)" : "var(--muted)" })">
+                                    @(result?.Passed switch { true => "✔", false => "✕", _ => scenario.Test is null ? "○" : "·" })
+                                </span>
+                                <span style="flex: 1"><b>@requirement.Key</b> · @scenario.Title
+                                    <small class="hint">
+                                        @(result?.Detail is { } detail ? $" {detail}" : scenario.Test is { } t ? $" {t.Class}.{t.Method}" : $" [Trait(\"Escenario\", \"{Change.Id} · {scenario.Title}\")]")
+                                    </small>
+                                </span>
+                                @if (scenario.Test is { } test && ServiceDir(requirement) is { } dir)
+                                {
+                                    <OpenInEditor Path="@Path.Combine(dir, test.File)" Compact="true" />
+                                }
+                            </li>
+                        }
+                    }
+                </ul>
+                @if (checkLog is { Length: > 0 } && results?.Any(r => r.Result.Passed is false) == true)
+                {
+                    <details><summary class="hint">@L("Salida de dotnet test", "dotnet test output")</summary><pre class="plan-out">@checkLog</pre></details>
+                }
+            </div>
+        </div>
+    }
+    else if (Tab == "living")
+    {
+        <div class="tab-panel stack" role="tabpanel" id="tab-living" style="gap: 10px">
+            @if (LivingSpecs.Count == 0)
+            {
+                <div class="card stack">
+                    <b>@L("Ninguna spec viva todavía.", "No living spec yet.")</b>
+                    <span class="hint">@L("Cuando archives un cambio verificado, sus requisitos pasan a docs/specs/<servicio>.md: lo que el servicio hace hoy.", "When you archive a verified change, its requirements go to docs/specs/<service>.md: what the service does today.")</span>
+                </div>
+            }
+            else
+            {
+                <div class="row editor-bar">
+                    <select aria-label="@L("Spec viva", "Living spec")" value="@livingFile" @onchange="e => livingFile = e.Value?.ToString()" style="min-height: 34px">
+                        @foreach (var spec in LivingSpecs)
+                        {
+                            <option value="@spec">@spec</option>
+                        }
+                    </select>
+                    <span style="flex: 1"></span>
+                    <OpenInEditor Path="@Path.Combine(Change.Root, LivingFile)" Compact="true" />
+                </div>
+                <div class="md-split mode-preview"><div class="md-preview as-md">@Preview(LivingFile, living: true)</div></div>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public SpecChange Change { get; set; } = null!;
+
+    [Parameter] public bool InWindow { get; set; }
+
+    [Parameter] public string Tab { get; set; } = "req";
+
+    [Parameter] public EventCallback<string> TabChanged { get; set; }
+
+    /// <summary>Something changed on disk (saved, planned, checked, archived): the page reloads its changes.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private static readonly (string Id, string Es, string En)[] Modes = [("edit", "Editor", "Editor"), ("split", "Dividido", "Split"), ("preview", "Vista previa", "Preview")];
+
+    private readonly Dictionary<string, string> texts = [];
+    private readonly HashSet<string> dirty = [];
+    private readonly Dictionary<string, string> previews = [];
+    private string mode = "split";
+    private string? loadedId;
+    private string? planOutput, checkLog, livingFile, message, error;
+    private IReadOnlyList<(ChangeRequirement Requirement, ScenarioResult Result)>? results;
+    private IReadOnlyList<ChangeFinding> findings = [];
+    private bool busy, checking, copied, jsReady;
+
+    private IStratumTools? Tools => StratumTools.FirstOrDefault();
+
+    private IReadOnlyList<ChangeFinding> Findings => findings;
+
+    private string WindowUrl => $"/window/change?id={Uri.EscapeDataString(Change.Id)}&tab={Tab}";
+
+    private IReadOnlyList<string> LivingSpecs => SpecChanges.LivingSpecs(Change.Root)
+        .OrderBy(s => Change.Services.Any(v => s.EndsWith($"/{v}.md", StringComparison.OrdinalIgnoreCase)) ? 0 : 1)
+        .ToList();
+
+    private string LivingFile => livingFile is { } f && LivingSpecs.Contains(f) ? f : LivingSpecs.FirstOrDefault() ?? string.Empty;
+
+    private IReadOnlyList<PageTabs.Tab> Tabs =>
+    [
+        new("proposal", L("Propuesta", "Proposal"), Change.Holes.Any(h => h.StartsWith("propuesta.md", StringComparison.Ordinal)) ? "!" : null, "warn"),
+        new("req", L("Requisitos", "Requirements"), Change.Requirements.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("design", L("Diseño", "Design"), Change.Model.Sum(g => g.Commands.Count).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("tasks", L("Tareas", "Tasks"), $"{Change.TasksDone}/{Change.Tasks.Count}"),
+        new("check", L("Verificación", "Check"), $"{Change.ScenariosWithTest}/{Change.ScenarioCount}", Change.Status == ChangeStatus.Verified ? "ok" : null),
+        new("living", L("Spec viva", "Living spec")),
+    ];
+
+    private string StatusName => Change.Archived ? L("Archivado", "Archived") : Change.Status switch
+    {
+        ChangeStatus.Draft => L("Borrador", "Draft"),
+        ChangeStatus.Planned => L("Planificado", "Planned"),
+        ChangeStatus.InProgress => L("En curso", "In progress"),
+        ChangeStatus.Implemented => L("Implementado", "Implemented"),
+        _ => L("Verificado", "Verified"),
+    };
+
+    private string? StatusClass => Change.Archived ? "ok" : Change.Status switch
+    {
+        ChangeStatus.InProgress => "warn",
+        ChangeStatus.Planned => "link",
+        ChangeStatus.Verified or ChangeStatus.Implemented => "ok",
+        _ => null,
+    };
+
+    protected override void OnParametersSet()
+    {
+        if (loadedId != Change.Id)
+        {
+            loadedId = Change.Id;
+            texts.Clear();
+            dirty.Clear();
+            previews.Clear();
+            planOutput = checkLog = message = error = null;
+            results = null;
+        }
+
+        // What's on disk, unless you're editing it here.
+        foreach (var file in SpecChanges.Files.Where(f => !dirty.Contains(f)))
+        {
+            var full = Path.Combine(Change.Folder, file);
+            texts[file] = File.Exists(full) ? File.ReadAllText(full) : string.Empty;
+        }
+
+        findings = Change.Archived ? [] : SpecChanges.Analyze(Change);
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            jsReady = true;
+            await RenderPreviews();
+            StateHasChanged();
+        }
+    }
+
+    private static string? FileOf(string tab) => tab switch
+    {
+        "proposal" => "propuesta.md",
+        "req" => "requisitos.md",
+        "design" => "diseno.md",
+        "tasks" => "tareas.md",
+        _ => null,
+    };
+
+    private string Text(string file) => texts.TryGetValue(file, out var text) ? text : string.Empty;
+
+    private RenderFragment Preview(string file, bool living = false) => builder =>
+    {
+        var key = living ? "living:" + file : file;
+        if (previews.TryGetValue(key, out var html))
+        {
+            builder.AddMarkupContent(0, html);
+        }
+        else
+        {
+            builder.OpenElement(0, "pre");
+            builder.AddAttribute(1, "class", "md-raw");
+            builder.AddContent(2, living ? ReadLiving(file) : Text(file));
+            builder.CloseElement();
+        }
+    };
+
+    private string ReadLiving(string file)
+    {
+        var full = Path.Combine(Change.Root, file);
+        return file.Length > 0 && File.Exists(full) ? File.ReadAllText(full) : string.Empty;
+    }
+
+    // The preview through the assistant panel's own Markdown (it escapes first): the same look as Claude's answers.
+    private async Task RenderPreviews()
+    {
+        if (!jsReady)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var file in SpecChanges.Files)
+            {
+                previews[file] = await JS.InvokeAsync<string>("stratumAssistant.markdown", Text(file));
+            }
+
+            if (LivingFile.Length > 0)
+            {
+                previews["living:" + LivingFile] = await JS.InvokeAsync<string>("stratumAssistant.markdown", ReadLiving(LivingFile));
+            }
+        }
+        catch (JSException)
+        {
+            previews.Clear();   // the plain text then
+        }
+    }
+
+    private async Task Edit(string file, string value)
+    {
+        texts[file] = value;
+        dirty.Add(file);
+        if (jsReady && mode != "edit")
+        {
+            try
+            {
+                previews[file] = await JS.InvokeAsync<string>("stratumAssistant.markdown", value);
+            }
+            catch (JSException)
+            {
+                previews.Remove(file);
+            }
+        }
+    }
+
+    private async Task SaveKey(KeyboardEventArgs e, string file)
+    {
+        if ((e.CtrlKey || e.MetaKey) && e.Key is "s" or "S" && dirty.Contains(file))
+        {
+            await Save(file);
+        }
+    }
+
+    private async Task Save(string file)
+    {
+        error = null;
+        try
+        {
+            File.WriteAllText(Path.Combine(Change.Folder, file), Text(file));
+            dirty.Remove(file);
+            message = L($"✔ {file} guardado.", $"✔ {file} saved.");
+            planOutput = null;
+            await Changed.InvokeAsync();
+        }
+        catch (IOException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task SetMode(string id)
+    {
+        mode = id;
+        await RenderPreviews();
+    }
+
+    private async Task PickTab(string id)
+    {
+        message = null;
+        await TabChanged.InvokeAsync(id);
+        if (id == "living")
+        {
+            await RenderPreviews();
+        }
+    }
+
+    private static string TaskLabel(ChangeTask task) =>
+        System.Text.RegularExpressions.Regex.Replace(task.Text, @"\s*`[^`]+\.cs`", string.Empty).Trim();
+
+    private async Task ToggleTask(ChangeTask task, bool done)
+    {
+        SpecChanges.SetTask(Change, task.Text, done);
+        dirty.Remove("tareas.md");
+        await Changed.InvokeAsync();
+    }
+
+    private string? ServiceDir(ChangeRequirement requirement) =>
+        SpecChanges.ResolveService(SpecChanges.Services(Change.Root), requirement.Service) is { } service
+            ? Path.GetFullPath(Path.Combine(Change.Root, service.RelativeDirectory))
+            : null;
+
+    // Through the CLI's own command (stratum change plan), the same as the MCP's tool.
+    private async Task Plan(bool apply)
+    {
+        if (dirty.Contains("diseno.md"))
+        {
+            await Save("diseno.md");
+        }
+
+        busy = true;
+        error = message = null;
+        try
+        {
+            var tools = Tools ?? throw new InvalidOperationException(L("Las herramientas de Stratum no están disponibles.", "Stratum's tools aren't available."));
+            var id = Change.Id;
+            planOutput = await Task.Run(() => tools.Call("spec_change_plan", new JsonObject { ["change"] = id, ["apply"] = apply }));
+            if (apply)
+            {
+                State.Reload();
+                dirty.Remove("tareas.md");
+                message = L("✔ Aplicado. Las tareas nuevas están en Tareas; si cambian tablas, crea la migración en Datos y migraciones.", "✔ Applied. The new tasks are in Tasks; if tables change, create the migration in Data and migrations.");
+                await Changed.InvokeAsync();
+            }
+        }
+        catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Check()
+    {
+        busy = checking = true;
+        error = message = null;
+        try
+        {
+            var change = Change;
+            string log = string.Empty;
+            var run = await Task.Run(() => SpecChanges.Check(change, out log));
+            results = run;
+            checkLog = log;
+            if (SpecChanges.Verifies(change, run))
+            {
+                SpecChanges.SetStatus(change, ChangeStatus.Verified);
+                message = L("✔ Verificado: cada escenario en verde. Ya puedes archivarlo.", "✔ Verified: every scenario green. You can archive it now.");
+            }
+            else if (change.Status == ChangeStatus.Verified)
+            {
+                SpecChanges.SetStatus(change, ChangeStatus.Implemented);
+            }
+
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or InvalidOperationException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = checking = false;
+        }
+    }
+
+    private async Task Archive()
+    {
+        error = null;
+        try
+        {
+            var (specs, folder) = SpecChanges.Archive(Change, DateOnly.FromDateTime(DateTime.Now));
+            message = L($"✔ Archivado en {folder}. Spec viva: {string.Join(", ", specs)}", $"✔ Archived in {folder}. Living spec: {string.Join(", ", specs)}");
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task CopyPrompt()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", SpecChanges.Prompt(Change));
+            copied = true;
+            message = L("✔ Prompt copiado: pégalo en tu Claude Code (con tu cuenta, Pro o Max) con el MCP de Stratum configurado (stratum mcp config).",
+                        "✔ Prompt copied: paste it in your Claude Code (with your own account, Pro or Max) with Stratum's MCP set up (stratum mcp config).");
+        }
+        catch (JSException)
+        {
+            error = SpecChanges.Prompt(Change);
+        }
+    }
+
+    private async Task AskAssistant() =>
+        await JS.InvokeVoidAsync("stratumAssistant.draft",
+            L($"Implementa el cambio {Change.Id} ({Change.Title}): léelo con spec_change_get, mira su coherencia con spec_change_analyze, pregúntame sus huecos, aplica su diseño con spec_change_plan cuando lo apruebe, haz sus tareas y un test por escenario, y compruébalo con spec_change_check.",
+              $"Implement change {Change.Id} ({Change.Title}): read it with spec_change_get, check its coherence with spec_change_analyze, ask me about its gaps, apply its design with spec_change_plan once I approve it, do its tasks and a test per scenario, and check it with spec_change_check."));
+
+    private IEnumerable<(string Title, string Detail, string State)> Steps()
+    {
+        var c = Change;
+        var proposal = !c.Holes.Any(h => h.StartsWith("propuesta.md", StringComparison.Ordinal)) && c.Services.Count > 0;
+        var requirements = c.Requirements.Count > 0 && c.Requirements.All(r => r.Scenarios.Count > 0) && !c.Holes.Any(h => h.StartsWith("requisitos.md", StringComparison.Ordinal));
+        var design = c.Status is not ChangeStatus.Draft || c.Model.Count == 0 && c.Holes.Count == 0;
+        var tasks = c.Tasks.Count > 0 && c.TasksDone == c.Tasks.Count;
+        var verified = c.Status == ChangeStatus.Verified || c.Archived;
+        var states = new[] { proposal, requirements && proposal, design && requirements && proposal, tasks && design, verified };
+        var active = Array.IndexOf(states, false);
+        string State(int i) => states[i] ? "done" : i == active ? "active" : "todo";
+        yield return (L("Propuesta", "Proposal"), c.Services.Count == 0 ? L("sin servicios", "no services") : string.Join(", ", c.Services), State(0));
+        yield return (L("Requisitos", "Requirements"), L($"{c.Requirements.Count} · {c.ScenarioCount} escenarios", $"{c.Requirements.Count} · {c.ScenarioCount} scenarios"), State(1));
+        yield return (L("Diseño", "Design"), c.Model.Count == 0 ? L("sin comandos", "no commands") : c.Status == ChangeStatus.Draft ? L($"{c.Model.Sum(g => g.Commands.Count)} por aplicar", $"{c.Model.Sum(g => g.Commands.Count)} to apply") : L("aplicado", "applied"), State(2));
+        yield return (L("Tareas", "Tasks"), L($"{c.TasksDone} de {c.Tasks.Count}", $"{c.TasksDone} of {c.Tasks.Count}"), State(3));
+        yield return (L("Verificación", "Check"), L($"{c.ScenariosWithTest} de {c.ScenarioCount} con test", $"{c.ScenariosWithTest} of {c.ScenarioCount} with a test"), State(4));
+    }
+}

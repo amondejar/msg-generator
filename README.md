@@ -1887,6 +1887,49 @@ herramientas sin MCP. Para un asistente en tu editor (Claude Code, Copilot, Curs
 `story_get`, `story_new`, `story_plan`, `story_check` y `story_status`, y el prompt **implement_story** sigue los cuatro
 pasos.
 
+### Cambios: spec-driven como OpenSpec, en español (0.86)
+
+Una historia es de un servicio; un **cambio** es del sistema: puede tocar varios servicios o crear uno nuevo, así que
+sirve también con el sistema vacío. Sigue el modelo de [OpenSpec](https://github.com/Fission-AI/OpenSpec) (separar lo
+que el sistema hace hoy de lo que estás cambiando) con el formato de Stratum. Cada cambio es una carpeta de
+`docs/cambios/` con cuatro archivos, todos tuyos:
+
+| Archivo | Qué lleva |
+|---|---|
+| `propuesta.md` | El título (`# CAM-03 · …`), el **Estado**, los **Servicios** que toca, por qué y qué cambia. |
+| `requisitos.md` | Un requisito por sección (`## R1 · título`), con su `**Servicio:**`, lo que debe hacer (si quieres, `CUANDO …, EL SISTEMA DEBE …`) y al menos un escenario Gherkin. |
+| `diseno.md` | `## Modelo`: los comandos de Stratum bajo el servicio que tocan (`### bookings`), sin `--path`; un servicio nuevo, con `stratum new … -o carpeta` bajo `### sistema`. `## Decisiones`: lo que Stratum no decide por ti. |
+| `tareas.md` | Lo que hay que escribir a mano (`- [ ] R1 · …`, con el archivo entre comillas invertidas si lo hay). Al aplicar el diseño, Stratum añade en `## Del plan` los archivos que crea (la regla de una operación, un handler, una tarea), y cada uno se marca solo cuando deja de ser el esqueleto. |
+
+```bash
+stratum change new "Reservar y pagar una pista" --services bookings,payments --why "Hoy se reserva sin pagar."
+stratum change analyze CAM-01            # coherencia, sin IA: huecos, requisitos sin escenario o sin servicio, escenarios sin test…
+stratum change plan CAM-01 [--apply]     # el diseño en cada servicio; con --apply, aplica y añade sus tareas
+stratum change task CAM-01 "R1 · …"      # marca una tarea tuya (--undo para desmarcarla)
+stratum change check CAM-01 [--run]      # un test por escenario con [Trait("Escenario", "CAM-01 · título")]
+stratum change archive CAM-01            # solo verificado: los requisitos pasan a docs/specs/<servicio>.md
+stratum change list [--all]              # por estado (con --all, también los archivados)
+stratum change prompt CAM-01             # el prompt para tu Claude Code o Copilot (con el MCP de Stratum)
+```
+
+`check --run` ejecuta los tests de los escenarios en cada servicio y, si todo pasa y no quedan tareas ni huecos, lo marca
+**verificado**. Al **archivarlo**, cada requisito se escribe en la **spec viva** de su servicio (`docs/specs/bookings.md`:
+lo que el servicio hace hoy; uno con el mismo título sustituye al anterior) y la carpeta pasa a
+`docs/cambios/archivo/<fecha>-CAM-01-…`.
+
+En el Studio, **Cambios** (en Sistema; sustituye a Historias en el menú, que sigue en su página): la lista por estado,
+y el cambio abierto con sus cinco pasos y una pestaña por parte (**Propuesta**, **Requisitos**, **Diseño**, **Tareas**,
+**Verificación** y **Spec viva**). Cada archivo se edita en un editor grande con vista **Editor**, **Dividido** (con la
+vista previa al lado) o **Vista previa**, y Ctrl S guarda; **Abrir en ventana** lo saca a una ventana propia, sin menú,
+como el código. **Diseño** tiene **Ver el plan** y **Aplicar al modelo**; **Tareas** se marcan con un clic;
+**Verificación** tiene la coherencia y **Comprobar el cambio**.
+
+Para la IA: el servidor MCP tiene `spec_change_list`, `spec_change_get`, `spec_change_new`, `spec_change_plan`,
+`spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y el prompt **implement_change**.
+**Copiar para Claude Code** deja en el portapapeles el prompt del cambio: pégalo en tu Claude Code (con tu cuenta, Pro o
+Max) con el MCP de Stratum configurado (`stratum mcp config`). Stratum no inicia sesión en tu cuenta de Claude: el
+asistente integrado del Studio sigue usando una API key o GitHub Copilot.
+
 ## Asistentes de IA: `stratum mcp`
 
 Stratum es también un servidor [MCP](https://modelcontextprotocol.io): Claude, GitHub Copilot o Cursor cambian tus
@@ -2194,4 +2237,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 81. ✅ Hooks de git (0.83): tras un merge, pull o rebase, lo generado que no casa con el modelo se regenera; un push que el CI rechazaría se para (`stratum github hooks`; los añade `publish` y los activa `clone`).
 82. ✅ Studio más ordenado (0.84): menú con buscador (Ctrl K), grupos plegables, el servicio en su bloque y modo solo iconos; Ejecutar con barra de estado fija y pestañas; Servicios en pestañas; el mapa de eventos con filtros y una tabla de 10 filas con scroll.
 83. ✅ Historias, desarrollo guiado por la especificación (0.85): historia → plan de modelo (`## Modelo`, sin IA) → tareas (tu código, que se marcan solas) → verificación (un test por escenario con `[Trait("Escenario", …)]`, `stratum story check --run`). En la CLI (`stratum story`), el MCP y el Studio (**Historias**).
+84. ✅ Cambios, spec-driven como OpenSpec (0.86): `docs/cambios/<ID>/` con propuesta, requisitos (escenarios por requisito), diseño (comandos del modelo por servicio, también para crear uno) y tareas (las del plan se añaden solas); coherencia sin IA, verificación con los tests y archivo en la spec viva (`docs/specs`). En la CLI (`stratum change`), el MCP (`spec_change_*`) y el Studio (**Cambios**, con pestañas, editor grande y ventana propia).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

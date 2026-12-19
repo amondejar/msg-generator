@@ -97,6 +97,42 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["story"] = Text("Id de la historia."),
                 ["status"] = Enum("Estado.", "borrador", "planificada", "en-curso", "implementada"),
             }, ["story", "status"], ReadOnly: false),
+        new("spec_change_list", "Cambios del sistema (spec-driven)",
+            "Los cambios del sistema (docs/cambios, como OpenSpec), por estado: borrador, planificado, en curso, implementado, verificado (y con all, los archivados). De cada uno: servicios, requisitos, tareas hechas, escenarios con test y huecos. Un cambio puede tocar varios servicios o crear uno nuevo. Empieza por aquí.",
+            new JsonObject { ["all"] = Bool("Incluir los archivados.") },
+            [], ReadOnly: true),
+        new("spec_change_get", "Un cambio, entero",
+            "Un cambio por su id (\"CAM-03\"): resumen (requisitos con sus escenarios y si tienen test, comandos del diseño por servicio, tareas) y el Markdown de sus cuatro archivos: propuesta.md, requisitos.md, diseno.md y tareas.md (son del usuario: puedes editarlos con permiso).",
+            new JsonObject { ["change"] = Text("Id del cambio: \"CAM-03\".") },
+            ["change"], ReadOnly: true),
+        new("spec_change_new", "Nuevo cambio",
+            "Crea un cambio en docs/cambios/ID-slug/ con propuesta.md, requisitos.md (## R1 · título, **Servicio:**, CUANDO …, EL SISTEMA DEBE …, escenarios Gherkin), diseno.md (## Modelo con un ### por servicio y comandos de stratum; ### sistema para stratum new) y tareas.md. Vale con el sistema vacío. Pregunta al usuario lo que no sepas en vez de inventarlo.",
+            new JsonObject
+            {
+                ["title"] = Text("Título: \"Reservar y pagar una pista\"."),
+                ["services"] = Text("Servicios que toca, separados por comas (carpeta o nombre). Uno que no existe es uno que el cambio crea."),
+                ["why"] = Text("Por qué (una frase)."),
+            }, ["title"], ReadOnly: false),
+        new("spec_change_plan", "Plan del modelo de un cambio",
+            "Ejecuta los comandos de ## Modelo de diseno.md, cada uno en su servicio: sin apply, el plan (✔ ya en el modelo, + por aplicar); con apply, aplica los que faltan, añade a tareas.md (## Del plan) los archivos que hay que escribir y lo pasa a planificado. " + PlanNote,
+            new JsonObject { ["change"] = Text("Id del cambio."), ["apply"] = Apply() },
+            ["change"], ReadOnly: false),
+        new("spec_change_analyze", "Coherencia de un cambio",
+            "Comprueba el cambio sin IA: huecos por completar, requisitos sin escenario o sin servicio, escenarios sin test, servicios que no existen y que el diseño no crea, tareas que nombran un requisito que no está. Sin change, todos.",
+            new JsonObject { ["change"] = Text("Id del cambio. Vacío: todos.") },
+            [], ReadOnly: true),
+        new("spec_change_check", "Verificar un cambio",
+            "Qué escenarios del cambio tienen test ([Trait(\"Escenario\", \"CAM-03 · título\")]). Con run: true ejecuta sus tests en cada servicio y, si todos pasan y no quedan tareas ni huecos, lo marca verificado.",
+            new JsonObject { ["change"] = Text("Id del cambio. Vacío: todos."), ["run"] = Bool("Ejecutar los tests (tarda lo que tarde compilar).") },
+            [], ReadOnly: false),
+        new("spec_change_task", "Marcar una tarea de un cambio",
+            "Marca como hecha (o pendiente con undo) una tarea de tareas.md, por su texto exacto. Las de ## Del plan se dan por hechas solas cuando su archivo deja de ser el esqueleto.",
+            new JsonObject { ["change"] = Text("Id del cambio."), ["task"] = Text("Texto de la tarea, tal cual."), ["undo"] = Bool("Dejarla pendiente.") },
+            ["change", "task"], ReadOnly: false),
+        new("spec_change_archive", "Archivar un cambio verificado",
+            "Lleva los requisitos del cambio a la spec viva de cada servicio (docs/specs/servicio.md; uno con el mismo título sustituye al anterior) y mueve la carpeta a docs/cambios/archivo. Solo si está verificado.",
+            new JsonObject { ["change"] = Text("Id del cambio.") },
+            ["change"], ReadOnly: false),
         new("get_asyncapi", "AsyncAPI del sistema",
             "Especificación AsyncAPI 3.1 (YAML) de los eventos del sistema. Con \"save\": true la guarda en asyncapi.yaml en la carpeta del sistema.",
             new JsonObject { ["save"] = Bool("Guardar asyncapi.yaml en la carpeta del sistema.") }, [], ReadOnly: false),
@@ -554,6 +590,15 @@ internal sealed class McpTools(string root, string? packageSource)
             "story_plan" => Run(["story", "plan", Str(args, "story"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
             "story_check" => StoryCheck(args),
             "story_status" => Run(["story", "status", Str(args, "story"), Str(args, "status"), "--path", root]),
+            "spec_change_list" => Run(["change", "list", "--path", root, .. Flag(args, "all", "--all")]),
+            "spec_change_get" => SpecChangeGet(Str(args, "change")),
+            "spec_change_new" => Run(["change", "new", Str(args, "title"), "--path", root,
+                .. Optional(args, "services", "--services"), .. Optional(args, "why", "--why")]),
+            "spec_change_plan" => Run(["change", "plan", Str(args, "change"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
+            "spec_change_analyze" => Answer(["change", "analyze", .. Positional(args, "change"), "--path", root]),
+            "spec_change_check" => Answer(["change", "check", .. Positional(args, "change"), "--path", root, .. Flag(args, "run", "--run")]),
+            "spec_change_task" => Run(["change", "task", Str(args, "change"), Str(args, "task"), "--path", root, .. Flag(args, "undo", "--undo")]),
+            "spec_change_archive" => Run(["change", "archive", Str(args, "change"), "--path", root]),
             "get_asyncapi" => AsyncApi(args["save"]?.GetValue<bool>() ?? false),
             "get_specification" => Specification(args),
             "generate_docs" => Cli(apply, ["spec", "--path", string.IsNullOrWhiteSpace(args["service"]?.GetValue<string>()) ? root : Folder(args, "service")]),
@@ -1281,6 +1326,33 @@ internal sealed class McpTools(string root, string? packageSource)
         global::Stratum.Cli.Cli.Run([.. cli], output);
         return new(output.ToString().TrimEnd());
     }
+
+    private ToolOutcome SpecChangeGet(string id)
+    {
+        var change = SpecChanges.Find(root, id);
+        var text = new System.Text.StringBuilder(Run(["change", "show", change.Id, "--path", root]).Text);
+        foreach (var file in SpecChanges.Files)
+        {
+            var full = Path.Combine(change.Folder, file);
+            if (File.Exists(full))
+            {
+                text.Append("\n\n--- ").Append(change.RelativeFolder).Append('/').Append(file).Append(" ---\n").Append(File.ReadAllText(full));
+            }
+        }
+
+        return new(text.ToString());
+    }
+
+    // A command whose exit 1 is an answer (warnings, a scenario failing), not an error.
+    private static ToolOutcome Answer(string[] cli)
+    {
+        var output = new StringWriter();
+        global::Stratum.Cli.Cli.Run(cli, output);
+        return new(output.ToString().TrimEnd());
+    }
+
+    private static string[] Positional(JsonObject args, string key) =>
+        args[key]?.GetValue<string>() is { Length: > 0 } value ? [value] : [];
 
     /// <summary>A service by name ("Orders") or folder (relative to the system or absolute).</summary>
     private string Folder(JsonObject args, string key)

@@ -151,6 +151,12 @@ internal static partial class Cli
                       | plan <ID> [--apply] | check [<ID>] [--run] | status <ID> <estado>  [--path <servicio o sistema>]
                                                  Historias (spec-driven): reglas y escenarios, el plan del modelo, las
                                                  tareas que quedan y la verificación de cada escenario con sus tests
+          stratum change list [--all] | show <ID> | new "<título>" [--services a,b] [--why <por qué>] | plan <ID> [--apply]
+                       | analyze [<ID>] | check [<ID>] [--run] | task <ID> "<tarea>" [--undo] | status <ID> <estado>
+                       | archive <ID> [--force] | prompt <ID>  [--path <sistema>]
+                                                 Cambios (spec-driven, como OpenSpec): propuesta, requisitos con
+                                                 escenarios, diseño (comandos del modelo por servicio) y tareas; al
+                                                 verificarlos se archivan y pasan a la spec viva (docs/specs)
           stratum --version
 
         Opciones:
@@ -260,6 +266,7 @@ internal static partial class Cli
             "valueobject" or "value-object" or "vo" => Types(args[1..], output, valueObjects: true),
             "spec" => Spec(args[1..], output),
             "story" or "stories" => Story(args[1..], output),
+            "change" or "changes" => Change(args[1..], output),
             "relation" => RelationCommand(args[1..], output),
             "rule" => RuleCommand(args[1..], output),
             "replica" => ReplicaCommand(args[1..], output),
@@ -4625,6 +4632,438 @@ internal static partial class Cli
             {
                 return (false, (text + ex.Message).Trim());
             }
+        }
+    }
+
+    /// <summary>
+    /// "stratum change": spec-driven changes of the system (0.86, like OpenSpec). A change (docs/cambios/ID-slug) has its
+    /// proposal, its requirements with scenarios, its design (the model commands per service) and its tasks; it can touch
+    /// several services or create one. Verified, it's archived and its requirements go to the living spec (docs/specs).
+    /// </summary>
+    private static int Change(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID>  [--path <sistema>]";
+        if (args.Length == 0)
+        {
+            throw new StratumException(usage);
+        }
+
+        var path = ".";
+        string? services = null, why = null;
+        bool apply = false, run = false, all = false, force = false, undo = false;
+        var positional = new List<string>();
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path":
+                    path = Value(args, ref i, args[i]);
+                    break;
+                case "--services" or "--service":
+                    services = Value(args, ref i, args[i]);
+                    break;
+                case "--why":
+                    why = Value(args, ref i, args[i]);
+                    break;
+                case "--apply":
+                    apply = true;
+                    break;
+                case "--run":
+                    run = true;
+                    break;
+                case "--all":
+                    all = true;
+                    break;
+                case "--force":
+                    force = true;
+                    break;
+                case "--undo":
+                    undo = true;
+                    break;
+                case var flag when flag.StartsWith("--", StringComparison.Ordinal):
+                    throw new StratumException($"Argumento inesperado '{flag}'. {usage}");
+                default:
+                    positional.Add(args[i]);
+                    break;
+            }
+        }
+
+        var root = Path.GetFullPath(path);
+        switch (args[0])
+        {
+            case "list":
+            {
+                var changes = SpecChanges.List(root, all);
+                if (changes.Count == 0)
+                {
+                    output.WriteLine("Ningún cambio todavía. Crea uno con stratum change new \"<título>\" [--services bookings,payments] (vale con el sistema vacío: el diseño puede crear el primer servicio).");
+                    return 0;
+                }
+
+                foreach (var group in changes.GroupBy(c => c.Archived ? "ARCHIVADOS" : SpecChanges.Name(c.Status).ToUpperInvariant()))
+                {
+                    output.WriteLine($"{group.Key} ({group.Count()})");
+                    foreach (var change in group)
+                    {
+                        var holes = change.Holes.Count > 0 ? $" · {change.Holes.Count} hueco(s)" : string.Empty;
+                        var suggested = !change.Archived && change.Suggested != change.Status ? $" · Stratum sugiere: {SpecChanges.Name(change.Suggested)}" : string.Empty;
+                        output.WriteLine($"  {change.Id,-7} {change.Title}  [{string.Join(", ", change.Services)} · requisitos {change.Requirements.Count} · tareas {change.TasksDone}/{change.Tasks.Count} · escenarios con test {change.ScenariosWithTest}/{change.ScenarioCount}{holes}{suggested}]");
+                    }
+                }
+
+                return 0;
+            }
+
+            case "show":
+                PrintChange(output, SpecChanges.Find(root, One(positional, "show <ID>")));
+                return 0;
+
+            case "new":
+            {
+                var title = One(positional, "new \"<título>\"");
+                var list = services?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+                var folder = SpecChanges.Create(root, title, list, why);
+                output.WriteLine($"✔ {folder}/ (propuesta.md, requisitos.md, diseno.md, tareas.md)");
+                output.WriteLine($"  Complétalo y mira lo que falta con: stratum change analyze {Path.GetFileName(folder)[..6]}");
+                return 0;
+            }
+
+            case "plan":
+            {
+                var change = SpecChanges.Find(root, One(positional, "plan <ID>"));
+                var steps = PlanChange(change, apply, out var added);
+                PrintChangePlan(output, change, steps, apply, added);
+                return steps.Any(s => s.Failed) ? 1 : 0;
+            }
+
+            case "analyze":
+            {
+                var changes = positional.Count == 0 ? SpecChanges.List(root) : [SpecChanges.Find(root, positional[0])];
+                var warnings = 0;
+                foreach (var change in changes)
+                {
+                    var findings = SpecChanges.Analyze(change);
+                    warnings += findings.Count(f => f.Warning);
+                    output.WriteLine($"{change.Id} · {change.Title}: {(findings.Count == 0 ? "✔ coherente" : $"{findings.Count(f => f.Warning)} aviso(s), {findings.Count(f => !f.Warning)} nota(s)")}");
+                    foreach (var finding in findings)
+                    {
+                        output.WriteLine($"  {(finding.Warning ? "⚠" : "·")} {finding.Text}");
+                    }
+                }
+
+                return warnings > 0 ? 1 : 0;
+            }
+
+            case "check":
+            {
+                var changes = positional.Count == 0 ? SpecChanges.List(root) : [SpecChanges.Find(root, positional[0])];
+                var failed = 0;
+                foreach (var change in changes)
+                {
+                    output.WriteLine($"{change.Id} · {change.Title}");
+                    if (!run)
+                    {
+                        foreach (var requirement in change.Requirements)
+                        {
+                            foreach (var scenario in requirement.Scenarios)
+                            {
+                                output.WriteLine(scenario.Test is { } test
+                                    ? $"  ✔ {requirement.Key} · {scenario.Title}  (test {test.Class}.{test.Method})"
+                                    : $"  ○ {requirement.Key} · {scenario.Title}  (sin test: [Trait(\"Escenario\", \"{change.Id} · {scenario.Title}\")])");
+                            }
+                        }
+
+                        output.WriteLine($"  Ejecútalos: stratum change check {change.Id} --run");
+                        continue;
+                    }
+
+                    var results = SpecChanges.Check(change, out var log);
+                    foreach (var (requirement, result) in results)
+                    {
+                        output.WriteLine($"  {(result.Passed switch { true => "✔", false => "✕", null => "○" })} {requirement.Key} · {result.Title}{(result.Detail is null ? string.Empty : $"  ({result.Detail})")}");
+                    }
+
+                    if (SpecChanges.Verifies(change, results))
+                    {
+                        SpecChanges.SetStatus(change, ChangeStatus.Verified);
+                        output.WriteLine($"  ✔ Verificado. Archívalo cuando quieras: stratum change archive {change.Id}");
+                    }
+                    else
+                    {
+                        failed++;
+                        if (change.Status == ChangeStatus.Verified)
+                        {
+                            SpecChanges.SetStatus(change, ChangeStatus.Implemented);
+                            output.WriteLine("  ✕ Estaba verificado y ya no: vuelve a implementado.");
+                        }
+                        else if (change.TasksDone < change.Tasks.Count || change.Holes.Count > 0)
+                        {
+                            output.WriteLine($"  Quedan {change.Tasks.Count - change.TasksDone} tarea(s) y {change.Holes.Count} hueco(s).");
+                        }
+
+                        if (results.Any(r => r.Result.Passed is false) && log.Length > 0)
+                        {
+                            output.WriteLine("  Salida de dotnet test (lo último):");
+                            foreach (var line in log.Split('\n').Select(l => l.TrimEnd()).Where(l => l.Length > 0).Distinct().TakeLast(8))
+                            {
+                                output.WriteLine("    " + line);
+                            }
+                        }
+                    }
+
+                    output.WriteLine();
+                }
+
+                return run && failed > 0 ? 1 : 0;
+            }
+
+            case "task":
+            {
+                if (positional.Count != 2)
+                {
+                    throw new StratumException("Uso: stratum change task <ID> \"<texto de la tarea>\" [--undo]");
+                }
+
+                var change = SpecChanges.Find(root, positional[0]);
+                if (!SpecChanges.SetTask(change, positional[1], !undo))
+                {
+                    throw new StratumException($"No hay ninguna tarea «{positional[1]}» en tareas.md de {change.Id}.");
+                }
+
+                output.WriteLine($"✔ {(undo ? "Pendiente" : "Hecha")}: {positional[1]}");
+                return 0;
+            }
+
+            case "status":
+            {
+                if (positional.Count != 2 || SpecChanges.ParseStatus(positional[1]) is not { } status)
+                {
+                    throw new StratumException("Uso: stratum change status <ID> borrador|planificado|en-curso|implementado");
+                }
+
+                var change = SpecChanges.Find(root, positional[0]);
+                if (status == ChangeStatus.Verified)
+                {
+                    throw new StratumException($"Un cambio se verifica ejecutando sus escenarios: stratum change check {change.Id} --run.");
+                }
+
+                SpecChanges.SetStatus(change, status);
+                output.WriteLine($"✔ {change.Id}: {SpecChanges.Name(status)}");
+                return 0;
+            }
+
+            case "archive":
+            {
+                var change = SpecChanges.Find(root, One(positional, "archive <ID>"));
+                if (change.Status != ChangeStatus.Verified && !force)
+                {
+                    throw new StratumException($"{change.Id} no está verificado: stratum change check {change.Id} --run (o --force para archivarlo igualmente).");
+                }
+
+                var (specs, folder) = SpecChanges.Archive(change, DateOnly.FromDateTime(DateTime.Now));
+                output.WriteLine($"✔ {change.Id} archivado en {folder}/");
+                foreach (var spec in specs)
+                {
+                    output.WriteLine($"  spec viva: {spec}");
+                }
+
+                return 0;
+            }
+
+            case "prompt":
+                output.WriteLine(SpecChanges.Prompt(SpecChanges.Find(root, One(positional, "prompt <ID>"))));
+                return 0;
+
+            default:
+                throw new StratumException(usage);
+        }
+
+        static string One(List<string> positional, string what) =>
+            positional.Count == 1 ? positional[0] : throw new StratumException($"Uso: stratum change {what}");
+    }
+
+    /// <summary>One model command of a change, with the service it's for (null: the system).</summary>
+    public sealed record ChangePlanStep(string? Service, string Command, bool Applied, bool Failed, string Output);
+
+    /// <summary>
+    /// The plan of a change: each command of its design run on its service (or on the system) with --dry-run, or for real
+    /// with <paramref name="apply"/>. Applying it adds to its tasks the files of yours it created (<paramref name="added"/>).
+    /// </summary>
+    public static IReadOnlyList<ChangePlanStep> PlanChange(SpecChange change, bool apply, out int added)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        added = 0;
+        var before = apply ? SpecChanges.Skeletons(change.Root) : null;
+        var steps = new List<ChangePlanStep>();
+        foreach (var group in change.Model)
+        {
+            var service = group.Service is null ? null : SpecChanges.ResolveService(SpecChanges.Services(change.Root), group.Service);
+            foreach (var command in group.Commands)
+            {
+                var words = SplitCommand(command).Skip(1).ToList();   // without "stratum"
+                if (group.Service is not null && service is null)
+                {
+                    var createdHere = change.Model.Where(g => g.Service is null).SelectMany(g => g.Commands)
+                        .Select(c => SplitCommand(c).ToArray())
+                        .Any(w => w.Length > 2 && w[1] == "new" && (string.Equals(SpecChanges.OutputOf(w), group.Service, StringComparison.OrdinalIgnoreCase)
+                                                                    || string.Equals(w[2], group.Service, StringComparison.OrdinalIgnoreCase)));
+                    steps.Add(createdHere
+                        ? new ChangePlanStep(group.Service, command, false, false, "Se aplica después de crear el servicio.")
+                        : new ChangePlanStep(group.Service, command, false, true,
+                            $"El servicio {group.Service} no existe todavía: créalo antes (stratum new … bajo ### {SpecChanges.SystemGroup})."));
+                    continue;
+                }
+
+                bool? already = null;
+                if (words.FirstOrDefault() == "new")
+                {
+                    var target = SpecChanges.OutputOf([.. words]);
+                    if (target is null && words.Count > 1)
+                    {
+#pragma warning disable CA1308 // a folder name, in lower case
+                        target = words[1].ToLowerInvariant();
+#pragma warning restore CA1308
+                        words.AddRange(["-o", target]);
+                    }
+
+                    if (target is not null && !Path.IsPathRooted(target))
+                    {
+                        var index = words.FindIndex(w => w is "-o" or "--output");
+                        words[index + 1] = Path.Combine(change.Root, target);
+                        already = File.Exists(Path.Combine(change.Root, target, ServiceGenerator.DefinitionFileName));
+                    }
+                }
+                else if (!words.Contains("--path"))
+                {
+                    words.AddRange(["--path", service is null ? change.Root : Path.GetFullPath(Path.Combine(change.Root, service.RelativeDirectory))]);
+                }
+
+                if (already is true)
+                {
+                    steps.Add(new ChangePlanStep(group.Service, command, true, false, "El servicio ya existe."));
+                    continue;
+                }
+
+                var preview = Attempt([.. words, "--dry-run"]);
+                var applied = preview.Ok && preview.Text.Contains("Nada que cambiar", StringComparison.Ordinal)
+                              || !preview.Ok && (preview.Text.Contains("ya existe", StringComparison.OrdinalIgnoreCase) || preview.Text.Contains("ya tiene", StringComparison.OrdinalIgnoreCase));
+                if (apply && preview.Ok && !applied)
+                {
+                    var done = Attempt([.. words]);
+                    steps.Add(new ChangePlanStep(group.Service, command, done.Ok, !done.Ok, done.Text));
+                }
+                else
+                {
+                    steps.Add(new ChangePlanStep(group.Service, command, applied, !preview.Ok && !applied, preview.Text));
+                }
+            }
+        }
+
+        if (apply && before is not null)
+        {
+            var after = SpecChanges.Skeletons(change.Root);
+            added = SpecChanges.AddPlanTasks(change, after.Where(f => !before.Contains(f)));
+            if (!steps.Any(s => s.Failed) && change.Status == ChangeStatus.Draft && change.Holes.Count == 0)
+            {
+                SpecChanges.SetStatus(change, ChangeStatus.Planned);
+            }
+        }
+
+        return steps;
+
+        static (bool Ok, string Text) Attempt(string[] words)
+        {
+            var text = new StringWriter();
+            try
+            {
+                return (Run(words, text) == 0, text.ToString().Trim());
+            }
+            catch (StratumException ex)
+            {
+                return (false, (text + ex.Message).Trim());
+            }
+        }
+    }
+
+    private static void PrintChangePlan(TextWriter output, SpecChange change, IReadOnlyList<ChangePlanStep> steps, bool apply, int added)
+    {
+        output.WriteLine($"{change.Id} · {change.Title}: el modelo que necesita");
+        if (steps.Count == 0)
+        {
+            output.WriteLine("  El diseño no pide cambios en el modelo (## Modelo de diseno.md vacío).");
+            return;
+        }
+
+        foreach (var group in steps.GroupBy(s => s.Service ?? SpecChanges.SystemGroup))
+        {
+            output.WriteLine($"  {group.Key}");
+            foreach (var step in group)
+            {
+                output.WriteLine($"    {(step.Failed ? "✕" : step.Applied ? "✔" : "+")} {step.Command}");
+                if (!step.Applied || step.Failed)
+                {
+                    foreach (var line in step.Output.Split('\n').Where(l => l.Trim().Length > 0).Take(12))
+                    {
+                        output.WriteLine("        " + line.TrimEnd());
+                    }
+                }
+            }
+        }
+
+        var pending = steps.Count(s => !s.Applied && !s.Failed);
+        output.WriteLine();
+        output.WriteLine(apply
+            ? steps.Any(s => s.Failed) ? "✕ Algún comando falló: arréglalo en diseno.md y repite." : "✔ El modelo tiene lo que pide el cambio. Si cambian tablas, crea la migración (stratum migration review)."
+            : pending == 0 ? "✔ El modelo ya tiene todo lo que pide el cambio."
+            : $"{pending} cambio(s) por aplicar: stratum change plan {change.Id} --apply");
+        if (added > 0)
+        {
+            output.WriteLine($"  {added} tarea(s) nueva(s) en tareas.md (## Del plan): los archivos que hay que escribir.");
+        }
+    }
+
+    private static void PrintChange(TextWriter output, SpecChange change)
+    {
+        output.WriteLine($"{change.Id} · {change.Title}   ({change.RelativeFolder})");
+        output.WriteLine($"Estado: {(change.Archived ? "archivado" : SpecChanges.Name(change.Status))}{(!change.Archived && change.Suggested != change.Status ? $"   (Stratum sugiere: {SpecChanges.Name(change.Suggested)})" : string.Empty)}");
+        output.WriteLine($"Servicios: {(change.Services.Count == 0 ? "—" : string.Join(", ", change.Services))}");
+        if (change.Holes.Count > 0)
+        {
+            output.WriteLine();
+            output.WriteLine($"Huecos por completar: {change.Holes.Count}");
+            foreach (var hole in change.Holes.Take(8))
+            {
+                output.WriteLine($"  · {hole}");
+            }
+        }
+
+        output.WriteLine();
+        output.WriteLine($"Requisitos: {change.Requirements.Count}");
+        foreach (var requirement in change.Requirements)
+        {
+            output.WriteLine($"  {requirement.Key} · {requirement.Title}{(requirement.Service is null ? string.Empty : $"  [{requirement.Service}]")}");
+            foreach (var scenario in requirement.Scenarios)
+            {
+                output.WriteLine($"     {(scenario.Test is null ? "○" : "✔")} {scenario.Title}{(scenario.Test is { } t ? $"  ({t.Class}.{t.Method})" : string.Empty)}");
+            }
+        }
+
+        output.WriteLine();
+        output.WriteLine($"Diseño: {change.Model.Sum(g => g.Commands.Count)} comando(s) → stratum change plan {change.Id}");
+        foreach (var group in change.Model)
+        {
+            output.WriteLine($"  {group.Service ?? SpecChanges.SystemGroup}");
+            foreach (var command in group.Commands)
+            {
+                output.WriteLine($"    · {command}");
+            }
+        }
+
+        output.WriteLine();
+        output.WriteLine($"Tareas: {change.TasksDone} de {change.Tasks.Count} hechas");
+        foreach (var task in change.Tasks)
+        {
+            output.WriteLine($"  {(task.Done ? "✔" : "○")} {task.Text}{(task.FromPlan ? "  (del plan)" : string.Empty)}");
         }
     }
 

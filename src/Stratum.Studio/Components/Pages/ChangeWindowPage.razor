@@ -1,0 +1,61 @@
+@page "/window/change"
+@layout WindowLayout
+@inject StudioState State
+
+@* One change in a window of its own (like the code's): its tabs and the big editor over the whole window, without the
+   Studio's menu. ?id=CAM-03&tab=req. What's saved here, Cambios sees (they're the same files). *@
+<PageTitle>@(change is null ? L("Cambio", "Change") : $"{change.Id} · {change.Title}") · Stratum</PageTitle>
+
+<div class="cw change-window" data-change-window="@change?.Id">
+    <header class="cw-bar">
+        <span class="cw-brand"><Logo /> <b>Stratum</b> <small>@L("Cambios", "Changes")</small></span>
+        <span style="flex: 1"></span>
+        <a class="link-btn" href="changes?id=@(change?.Id)&tab=@tab" target="_blank">@L("Abrir en el Studio", "Open in the Studio")</a>
+    </header>
+    <div class="change-window-body">
+        @if (change is null)
+        {
+            <div class="card stack" style="margin: 24px">
+                <b>@L($"No hay ningún cambio {IdQuery}.", $"There's no change {IdQuery}.")</b>
+                <span class="hint">@L("Los cambios están en docs/cambios del sistema.", "Changes live in the system's docs/cambios.")</span>
+            </div>
+        }
+        else
+        {
+            <ChangeDetail Change="change" InWindow="true" Tab="@tab" TabChanged="t => tab = t" Changed="Load" />
+        }
+    </div>
+</div>
+
+@code {
+    private SpecChange? change;
+    private string tab = "req";
+
+    [SupplyParameterFromQuery(Name = "id")]
+    public string? IdQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")]
+    public string? TabQuery { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (TabQuery is { Length: > 0 } t)
+        {
+            tab = t;
+        }
+
+        Load();
+    }
+
+    private void Load()
+    {
+        try
+        {
+            change = IdQuery is { Length: > 0 } id ? SpecChanges.Find(State.Workspace, id) : null;
+        }
+        catch (StratumException)
+        {
+            change = null;
+        }
+    }
+}

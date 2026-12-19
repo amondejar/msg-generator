@@ -32,6 +32,11 @@ If the service has a `docs/` folder (`stratum spec` creates it), read it before 
   the tasks still to write, which scenarios have a test). Put model changes the story needs as stratum commands in its
   `## Modelo` and apply them with `stratum story plan <ID> --apply`; mark each scenario's test with
   `[Trait("Escenario", "<ID> · <scenario title>")]` and check it with `stratum story check <ID> --run`.
+- Changes of the system (`docs/cambios/<ID>/`, at the system's folder): `propuesta.md`, `requisitos.md` (one
+  `## R1 · title` per requirement with its `**Servicio:**` and Gherkin scenarios), `diseno.md` (stratum commands under
+  `### <service>`) and `tareas.md`. Read one with `stratum change show <ID>`, apply its design with
+  `stratum change plan <ID> --apply`, check it with `stratum change check <ID> --run`. Never archive a change unless the
+  user asks (`stratum change archive`).
 
 ## Useful commands
 

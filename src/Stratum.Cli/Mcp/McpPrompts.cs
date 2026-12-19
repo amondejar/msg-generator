@@ -52,6 +52,26 @@ internal static class McpPrompts
         Historia:
         """;
 
+    private const string ImplementChange = """
+        Implementa este cambio de un sistema generado con Stratum (spec-driven, como OpenSpec: propuesta → requisitos →
+        diseño → tareas → verificación → archivo):
+
+        1. Lee el cambio con spec_change_get (sus cuatro archivos) y comprueba su coherencia con spec_change_analyze.
+        2. Si tiene huecos «por completar» (servicios, requisitos, escenarios, comandos del diseño), pregúntamelos antes
+           de escribir código; no los inventes. Cuando me los des, complétalos en sus archivos (son del usuario): un
+           requisito por sección (## R1 · título, **Servicio:**, CUANDO …, EL SISTEMA DEBE …) con su escenario Gherkin.
+        3. Lo que necesite en el modelo va como comandos de stratum en diseno.md, bajo el servicio que tocan (### carpeta;
+           un servicio nuevo con stratum new bajo ### sistema). Usa spec_change_plan: enséñame el plan y aplícalo (apply)
+           cuando lo apruebe. Nunca edites archivos *.g.cs.
+        4. Haz las tareas pendientes de tareas.md (las de ## Del plan son los archivos que creó el diseño) y márcalas con
+           spec_change_task al terminar cada una.
+        5. Un test por escenario con [Trait("Escenario", "<ID> · <título del escenario>")] en tests/ del servicio, y
+           spec_change_check con run: true hasta que todo pase. Entonces queda verificado: propónme archivarlo
+           (spec_change_archive) y no lo archives sin que te lo diga.
+
+        Cambio:
+        """;
+
     private const string ReviewSystem = """
         Revisa el sistema de microservicios con las herramientas de Stratum (list_services, event_map, get_asyncapi)
         y dime, por orden de importancia:
@@ -88,6 +108,14 @@ internal static class McpPrompts
         },
         new JsonObject
         {
+            ["name"] = "implement_change",
+            ["title"] = "Implementar un cambio (spec-driven)",
+            ["description"] = "Lee un cambio de docs/cambios (requisitos con escenarios, diseño, tareas), pregunta lo que falte, aplica el diseño y escribe el código y los tests hasta verificarlo.",
+            ["arguments"] = new JsonArray(
+                new JsonObject { ["name"] = "change", ["description"] = "Id del cambio, p. ej. CAM-03.", ["required"] = true }),
+        },
+        new JsonObject
+        {
             ["name"] = "review_system",
             ["title"] = "Revisar el sistema",
             ["description"] = "Busca problemas en servicios, eventos y features y propone cómo resolverlos, sin cambiar nada.",
@@ -109,6 +137,7 @@ internal static class McpPrompts
                 ? spec
                 : throw new McpProtocolException(-32602, "Missing argument: spec")),
             "implement_story" => ImplementStory + "\n" + Argument(parameters, "service") + " · " + Argument(parameters, "story"),
+            "implement_change" => ImplementChange + "\n" + Argument(parameters, "change"),
             "review_system" => ReviewSystem,
             _ => throw new McpProtocolException(-32602, $"Unknown prompt: {name}"),
         };
