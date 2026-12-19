@@ -395,6 +395,24 @@ public static class ServicePlanner
         ArgumentNullException.ThrowIfNull(operation);
         var entity = FindEntity(current, entityName);
         RequireEditable(entity);
+
+        // Adding again the same operation (a design applied twice) changes nothing; one with that name but different,
+        // is said as such (not as a clash of events further down).
+        if ((entity.Operations ?? []).FirstOrDefault(o => o.Name.Equals(operation.Name, StringComparison.OrdinalIgnoreCase)) is { } existing)
+        {
+            static string Signature(EntityOperation o) =>
+                $"{o.Event}|{o.Publishes}|{string.Join(",", o.Parameters.Select(p => $"{p.Name}:{p.Type}"))}";
+            if (string.Equals(Signature(existing), Signature(operation), StringComparison.Ordinal))
+            {
+                return current;
+            }
+
+            static string Describe(EntityOperation o) =>
+                $"evento {o.Event}{(o.Publishes ? ", publicada" : string.Empty)}{(o.Parameters.Count > 0 ? ", parámetros " + string.Join(", ", o.Parameters.Select(p => $"{p.Name}:{p.Type}")) : string.Empty)}";
+            throw new StratumException($"{entity.Name} ya tiene la operación {existing.Name} ({Describe(existing)}), distinta de la que pides ({Describe(operation)}). "
+                + $"Cámbiala en el Studio o quítala antes (stratum entity operation remove {entity.Name} {existing.Name}); para publicarla, stratum entity operation publish {entity.Name} {existing.Name}.");
+        }
+
         var updated = current with
         {
             Entities = [.. current.Entities.Select(e => e == entity ? e with { Operations = [.. e.Operations ?? [], operation] } : e)],

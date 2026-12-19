@@ -794,6 +794,7 @@ public static partial class SpecChanges
     {
         var groups = new List<(string? Service, List<string> Commands)>();
         var inside = false;
+        var startsGroup = true;
         string? current = null;
         foreach (var raw in text.Split('\n'))
         {
@@ -814,6 +815,7 @@ public static partial class SpecChanges
             {
                 var name = line[4..].Trim();
                 current = string.Equals(name, SystemGroup, StringComparison.OrdinalIgnoreCase) ? null : name;
+                startsGroup = true;
                 continue;
             }
 
@@ -823,14 +825,15 @@ public static partial class SpecChanges
                 continue;
             }
 
-            var group = groups.FirstOrDefault(g => string.Equals(g.Service, current, StringComparison.OrdinalIgnoreCase));
-            if (group.Commands is null)
+            // Each heading is a group of its own, in its place: a service can come back further down (### bookings
+            // again, to subscribe to a service the change creates in between) and its commands run then, not before.
+            if (startsGroup || groups.Count == 0)
             {
-                group = (current, []);
-                groups.Add(group);
+                groups.Add((current, []));
+                startsGroup = false;
             }
 
-            group.Commands.Add(command);
+            groups[^1].Commands.Add(command);
         }
 
         return [.. groups.Select(g => new ChangeModelGroup(g.Service, g.Commands))];

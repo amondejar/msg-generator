@@ -417,6 +417,24 @@ public sealed partial class Product
     if ($halfAnalyze -like '*bajo ### sistema*' -and $halfAnalyze -like '*con espacios delante*' -and $halfArchive -like '*Le falta:*' -and $halfArchive -like '*hueco(s)*') {
         Pass "change: a service command under ### sistema and indented headings are pointed out; archive says what's missing"
     } else { $halfAnalyze; $halfArchive; Fail 'change coherence (0.87)' }
+    # 0.88: the plan is simulated in order on a copy (a command that needs an earlier one isn't a failure, and the
+    # system doesn't change), a service's block can come back further down, and applying twice changes nothing.
+    $null = Get-DotnetOutput $StratumDll change new 'Paquetes' --services Catalog --path $cleanDocs
+    $packDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-paquetes' } | Select-Object -First 1).FullName
+    $packId = ((Split-Path $packDir -Leaf) -split '-')[0..1] -join '-'
+    $fence = '``' + '`'
+    $packDesign = "# Dise" + [char]0x00F1 + "o $dot $packId`n`n## Modelo`n`n### Catalog`n`n$fence" + "bash`nstratum valueobject add Weight --props `"Grams:int`"`n$fence`n`n### Catalog`n`n$fence" + "bash`nstratum add entity Parcel --props `"Code:string, Weight:Weight`"`n$fence`n"
+    [System.IO.File]::WriteAllText((Join-Path $packDir 'diseno.md'), $packDesign)
+    Push-Location ([System.IO.Path]::GetTempPath())
+    try { $packPlan = (Get-DotnetOutput $StratumDll change plan $packId --path $cleanDocs) -join "`n" } finally { Pop-Location }
+    $packUntouched = ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -notmatch '"Weight"'
+    Invoke-Dotnet $StratumDll change plan $packId --apply --path $cleanDocs
+    $packAgain = (Get-DotnetOutput $StratumDll change plan $packId --apply --path $cleanDocs) -join "`n"
+    $packAgainCode = $LASTEXITCODE
+    if ($packPlan -notlike ('*' + [char]0x2715 + '*') -and $packPlan -like '*2 cambio(s) por aplicar*' -and $packUntouched `
+        -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -match '"Parcel"' -and $packAgainCode -eq 0 -and $packAgain -like '*tiene lo que pide el cambio*') {
+        Pass 'change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing'
+    } else { $packPlan; $packAgain; Fail 'change plan (0.88)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

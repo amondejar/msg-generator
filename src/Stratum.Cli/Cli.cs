@@ -4882,8 +4882,12 @@ internal static partial class Cli
             positional.Count == 1 ? positional[0] : throw new StratumException($"Uso: stratum change {what}");
     }
 
-    /// <summary>One model command of a change, with the service it's for (null: the system).</summary>
-    public sealed record ChangePlanStep(string? Service, string Command, bool Applied, bool Failed, string Output);
+    /// <summary>
+    /// One model command of a change, with the service it's for (null: the system): <paramref name="Applied"/> (in the
+    /// model, before or now), <paramref name="Changed"/> (it changes the model: it was or would be applied now),
+    /// <paramref name="Failed"/>.
+    /// </summary>
+    public sealed record ChangePlanStep(string? Service, string Command, bool Applied, bool Failed, string Output, bool Changed = false);
 
     /// <summary>
     /// The plan of a change: each command of its design run on its service (or on the system) with --dry-run, or for real
@@ -4892,9 +4896,66 @@ internal static partial class Cli
     public static IReadOnlyList<ChangePlanStep> PlanChange(SpecChange change, bool apply, out int added)
     {
         ArgumentNullException.ThrowIfNull(change);
+        if (apply)
+        {
+            return ExecuteChange(change, out added);
+        }
+
+        // The plan: the same commands, in order, on a copy of the system (without bin, obj, .git…), so a command that
+        // needs an earlier one (a lifecycle after its state property, a service created in between) shows what will
+        // really happen. The copy is thrown away.
+        var copy = Path.Combine(Path.GetTempPath(), "stratum-plan-" + Guid.NewGuid().ToString("N")[..10]);
+        try
+        {
+            CopyForPlan(change.Root, copy);
+            var simulated = change with
+            {
+                Root = copy,
+                Folder = Path.Combine(copy, Path.GetRelativePath(change.Root, change.Folder)),
+                Status = ChangeStatus.Planned,   // not to write a status in the copy for nothing
+            };
+            var steps = ExecuteChange(simulated, out added);
+            return [.. steps.Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal) })];
+        }
+        finally
+        {
+            try
+            {
+                Directory.Delete(copy, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // a temporary folder: the system cleans it
+            }
+        }
+    }
+
+    private static readonly HashSet<string> NotCopiedForPlan = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "obj", ".git", ".vs", ".idea", "node_modules", "TestResults", "dist",
+    };
+
+    private static void CopyForPlan(string from, string to)
+    {
+        Directory.CreateDirectory(to);
+        foreach (var file in Directory.EnumerateFiles(from))
+        {
+            File.Copy(file, Path.Combine(to, Path.GetFileName(file)));
+        }
+
+        foreach (var directory in Directory.EnumerateDirectories(from).Where(d => !NotCopiedForPlan.Contains(Path.GetFileName(d))))
+        {
+            CopyForPlan(directory, Path.Combine(to, Path.GetFileName(directory)));
+        }
+    }
+
+    // Runs the design's commands in order on change.Root: each one checked first (--dry-run) and applied if it changes
+    // something. A service created by a "new" goes into the AppHost; the files of yours it creates become tasks.
+    private static List<ChangePlanStep> ExecuteChange(SpecChange change, out int added)
+    {
         added = 0;
         var created = false;
-        var before = apply ? SpecChanges.Skeletons(change.Root) : null;
+        var before = SpecChanges.Skeletons(change.Root);
         var steps = new List<ChangePlanStep>();
         foreach (var group in change.Model)
         {
@@ -4913,6 +4974,19 @@ internal static partial class Cli
                         : new ChangePlanStep(group.Service, command, false, true,
                             $"El servicio {group.Service} no existe todavía: créalo antes (stratum new … bajo ### {SpecChanges.SystemGroup})."));
                     continue;
+                }
+
+                // The other service's folder (subscribe <carpeta>, replica add <carpeta>) is relative to the system, not to
+                // wherever the command runs from (the Studio, a copy of the system for the plan).
+                var other = words.FirstOrDefault() switch
+                {
+                    "subscribe" when words.Count > 1 && !words[1].StartsWith("--", StringComparison.Ordinal) => 1,
+                    "replica" when words.Count > 2 && words[1] == "add" => 2,
+                    _ => -1,
+                };
+                if (other > 0 && !Path.IsPathRooted(words[other]))
+                {
+                    words[other] = Path.Combine(change.Root, words[other]);
                 }
 
                 bool? already = null;
@@ -4948,10 +5022,10 @@ internal static partial class Cli
                 var preview = Attempt([.. words, "--dry-run"]);
                 var applied = preview.Ok && preview.Text.Contains("Nada que cambiar", StringComparison.Ordinal)
                               || !preview.Ok && (preview.Text.Contains("ya existe", StringComparison.OrdinalIgnoreCase) || preview.Text.Contains("ya tiene", StringComparison.OrdinalIgnoreCase));
-                if (apply && preview.Ok && !applied)
+                if (preview.Ok && !applied)
                 {
                     var done = Attempt([.. words]);
-                    steps.Add(new ChangePlanStep(group.Service, command, done.Ok, !done.Ok, done.Text));
+                    steps.Add(new ChangePlanStep(group.Service, command, done.Ok, !done.Ok, done.Text, Changed: done.Ok));
                     created |= done.Ok && words.FirstOrDefault() == "new";
                 }
                 else
@@ -4966,17 +5040,14 @@ internal static partial class Cli
         if (created)
         {
             var aspire = Attempt(["aspire", "--path", change.Root]);
-            steps.Add(new ChangePlanStep(null, "stratum aspire (el servicio nuevo, en el AppHost del sistema)", aspire.Ok, !aspire.Ok, aspire.Text));
+            steps.Add(new ChangePlanStep(null, "stratum aspire (el servicio nuevo, en el AppHost del sistema)", aspire.Ok, !aspire.Ok, aspire.Text, Changed: aspire.Ok));
         }
 
-        if (apply && before is not null)
+        var after = SpecChanges.Skeletons(change.Root);
+        added = SpecChanges.AddPlanTasks(change, after.Where(f => !before.Contains(f)));
+        if (!steps.Any(s => s.Failed) && change.Status == ChangeStatus.Draft && change.Holes.Count == 0)
         {
-            var after = SpecChanges.Skeletons(change.Root);
-            added = SpecChanges.AddPlanTasks(change, after.Where(f => !before.Contains(f)));
-            if (!steps.Any(s => s.Failed) && change.Status == ChangeStatus.Draft && change.Holes.Count == 0)
-            {
-                SpecChanges.SetStatus(change, ChangeStatus.Planned);
-            }
+            SpecChanges.SetStatus(change, ChangeStatus.Planned);
         }
 
         return steps;
@@ -5009,8 +5080,8 @@ internal static partial class Cli
             output.WriteLine($"  {group.Key}");
             foreach (var step in group)
             {
-                output.WriteLine($"    {(step.Failed ? "✕" : step.Applied ? "✔" : "+")} {step.Command}");
-                if (!step.Applied || step.Failed)
+                output.WriteLine($"    {(step.Failed ? "✕" : step.Changed && !apply ? "+" : "✔")} {step.Command}");
+                if (step.Changed || step.Failed)
                 {
                     foreach (var line in step.Output.Split('\n').Where(l => l.Trim().Length > 0).Take(12))
                     {
@@ -5020,7 +5091,7 @@ internal static partial class Cli
             }
         }
 
-        var pending = steps.Count(s => !s.Applied && !s.Failed);
+        var pending = steps.Count(s => s.Changed);
         var failed = steps.Count(s => s.Failed);
         output.WriteLine();
         output.WriteLine(apply
@@ -5030,7 +5101,9 @@ internal static partial class Cli
             : $"{pending} cambio(s) por aplicar: stratum change plan {change.Id} --apply");
         if (added > 0)
         {
-            output.WriteLine($"  {added} tarea(s) nueva(s) en tareas.md (## Del plan): los archivos que hay que escribir.");
+            output.WriteLine(apply
+                ? $"  {added} tarea(s) nueva(s) en tareas.md (## Del plan): los archivos que hay que escribir."
+                : $"  Al aplicarlo, añadirá {added} tarea(s) a tareas.md (## Del plan): los archivos que habrá que escribir.");
         }
     }
 

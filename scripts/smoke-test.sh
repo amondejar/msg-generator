@@ -317,6 +317,20 @@ HALF_ARCHIVE="$("${MSG[@]}" change archive "$HALF_ID" --path "$WORK/clean-docs" 
 [[ "$HALF_ANALYZE" == *"está bajo ### sistema"* && "$HALF_ANALYZE" == *"Título con espacios delante"* && "$HALF_ARCHIVE" == *"Le falta:"* && "$HALF_ARCHIVE" == *"hueco(s)"* ]] \
   && pass "change: a service command under ### sistema and indented headings are pointed out; archive says what's missing" \
   || { echo "$HALF_ANALYZE"; echo "$HALF_ARCHIVE"; fail "change coherence (0.87)"; }
+# 0.88: the plan is simulated in order on a copy (a command that needs an earlier one isn't a failure, and the system
+# doesn't change), a service's block can come back further down, and applying twice changes nothing.
+"${MSG[@]}" change new "Paquetes" --services Catalog --path "$WORK/clean-docs" >/dev/null
+PACK_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-paquetes)"
+PACK_ID="$(basename "$PACK_DIR" | cut -d- -f1-2)"
+printf '# Diseño · %s\n\n## Modelo\n\n### Catalog\n\n```bash\nstratum valueobject add Weight --props "Grams:int"\n```\n\n### Catalog\n\n```bash\nstratum add entity Parcel --props "Code:string, Weight:Weight"\n```\n' "$PACK_ID" > "$PACK_DIR/diseno.md"
+PACK_PLAN="$(cd / && "${MSG[@]}" change plan "$PACK_ID" --path "$WORK/clean-docs")"
+PACK_UNTOUCHED="$(grep -c '"Weight"' "$WORK/clean-docs/stratum.json" || true)"
+"${MSG[@]}" change plan "$PACK_ID" --apply --path "$WORK/clean-docs" >/dev/null
+PACK_AGAIN_CODE=0; PACK_AGAIN="$("${MSG[@]}" change plan "$PACK_ID" --apply --path "$WORK/clean-docs")" || PACK_AGAIN_CODE=$?
+[[ "$PACK_PLAN" != *"✕"* && "$PACK_PLAN" == *"2 cambio(s) por aplicar"* && "$PACK_UNTOUCHED" == 0 \
+   && "$(grep -c '"Parcel"' "$WORK/clean-docs/stratum.json")" -ge 1 && "$PACK_AGAIN_CODE" == 0 && "$PACK_AGAIN" == *"tiene lo que pide el cambio"* ]] \
+  && pass "change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing" \
+  || { echo "$PACK_PLAN"; echo "$PACK_AGAIN"; fail "change plan (0.88)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
