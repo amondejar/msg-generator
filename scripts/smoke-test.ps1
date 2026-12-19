@@ -405,6 +405,18 @@ public sealed partial class Product
         -and -not (Test-Path $changeDir) -and $cList -like '*ARCHIVADOS (1)*') {
         Pass 'change: proposal, requirement with its scenario and test, design applied (its task added), coherent, archived to the living spec'
     } else { $newChange; $cPlan; $cApply; $cShow; $cAnalyze; $cList; Fail 'change' }
+    # 0.87: a service's command under ### sistema and a heading with spaces in front are pointed out; archiving an
+    # unverified change says what it still needs.
+    $null = Get-DotnetOutput $StratumDll change new 'Cambio a medias' --services Catalog --path $cleanDocs
+    $halfDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-cambio-a-medias' } | Select-Object -First 1).FullName
+    $halfId = ((Split-Path $halfDir -Leaf) -split '-')[0..1] -join '-'
+    $dot = [char]0x00B7
+    [System.IO.File]::WriteAllText((Join-Path $halfDir 'diseno.md'), "# Dise" + [char]0x00F1 + "o $dot $halfId`n`n  ## Modelo`n`n### sistema`n`n``````bash`nstratum add entity Tag --props `"Name:string`"`n```````n")
+    $halfAnalyze = (Get-DotnetOutput $StratumDll change analyze $halfId --path $cleanDocs) -join "`n"
+    $halfArchive = (Get-DotnetOutput $StratumDll change archive $halfId --path $cleanDocs) -join "`n"
+    if ($halfAnalyze -like '*bajo ### sistema*' -and $halfAnalyze -like '*con espacios delante*' -and $halfArchive -like '*Le falta:*' -and $halfArchive -like '*hueco(s)*') {
+        Pass "change: a service command under ### sistema and indented headings are pointed out; archive says what's missing"
+    } else { $halfAnalyze; $halfArchive; Fail 'change coherence (0.87)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

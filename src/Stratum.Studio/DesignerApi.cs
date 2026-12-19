@@ -18,7 +18,11 @@ internal static class DesignerApi
 
     public sealed record EntityDto(string Name, IReadOnlyList<EventDto> Events);
 
-    public sealed record ListenDto(string Topic, string EventClass, string Publisher, string Entity, string Event, string? Problem);
+    /// <summary>
+    /// What a service listens to. <paramref name="Replica"/>: without a handler of yours, only to keep a replica up to date
+    /// ("stratum replica"): it's drawn, but it's undone in Messaging (removing the replica), not here.
+    /// </summary>
+    public sealed record ListenDto(string Topic, string EventClass, string Publisher, string Entity, string Event, string? Problem, bool Replica = false);
 
     public sealed record ServiceDto(string Directory, string Name, string Architecture, string? Broker, IReadOnlyList<EntityDto> Entities, IReadOnlyList<ListenDto> Listens);
 
@@ -93,7 +97,8 @@ internal static class DesignerApi
                     return new EntityDto(e.Name, [.. IntegrationEvents.Possible(d, e).Select(p =>
                         new EventDto(p.Name, p.EventClass, p.Topic, published.Contains(p.Name), p.Operation?.Name))]);
                 }).ToList();
-                var listens = (d.Subscriptions ?? []).Where(x => x.HasHandler).Select(x => new ListenDto(x.Topic, x.EventClass, x.Service, x.Entity, x.Event, problems.GetValueOrDefault(x.Topic))).ToList();
+                // Every subscription, those that only keep a replica up to date too (they're connections all the same).
+                var listens = (d.Subscriptions ?? []).Select(x => new ListenDto(x.Topic, x.EventClass, x.Service, x.Entity, x.Event, problems.GetValueOrDefault(x.Topic), !x.HasHandler)).ToList();
                 return new ServiceDto(s.RelativeDirectory, d.Service.Name, d.Architecture, d.Messaging?.Broker, entities, listens);
             })],
             layout.Services,

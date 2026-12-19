@@ -1924,6 +1924,18 @@ vista previa al lado) o **Vista previa**, y Ctrl S guarda; **Abrir en ventana** 
 como el código. **Diseño** tiene **Ver el plan** y **Aplicar al modelo**; **Tareas** se marcan con un clic;
 **Verificación** tiene la coherencia y **Comprobar el cambio**.
 
+Desde la 0.87:
+
+- Un `stratum new` en el diseño (bajo `### sistema`) mete el servicio nuevo en el AppHost del sistema al aplicarlo
+  (`stratum aspire`, con el nombre que ya tenga el sistema), sin pasos a mano.
+- La coherencia avisa de un comando de un servicio (`add entity`, `relation`, `replica`…) puesto bajo `### sistema`, y
+  señala los títulos con espacios delante (Stratum los lee igual).
+- **Ver el plan** dice cuántos comandos fallarían, en lugar de dar el plan por bueno.
+- **Archivar**, si aún no se puede, dice qué le falta (huecos, tareas sin marcar, escenarios sin test o sin ejecutar);
+  `stratum change archive` también.
+- El diseñador de eventos dibuja las suscripciones de las réplicas (con línea discontinua y la etiqueta «réplica»); se
+  quitan en Mensajería, quitando la réplica.
+
 Para la IA: el servidor MCP tiene `spec_change_list`, `spec_change_get`, `spec_change_new`, `spec_change_plan`,
 `spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y el prompt **implement_change**.
 **Copiar para Claude Code** deja en el portapapeles el prompt del cambio: pégalo en tu Claude Code (con tu cuenta, Pro o
@@ -2238,4 +2250,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 82. ✅ Studio más ordenado (0.84): menú con buscador (Ctrl K), grupos plegables, el servicio en su bloque y modo solo iconos; Ejecutar con barra de estado fija y pestañas; Servicios en pestañas; el mapa de eventos con filtros y una tabla de 10 filas con scroll.
 83. ✅ Historias, desarrollo guiado por la especificación (0.85): historia → plan de modelo (`## Modelo`, sin IA) → tareas (tu código, que se marcan solas) → verificación (un test por escenario con `[Trait("Escenario", …)]`, `stratum story check --run`). En la CLI (`stratum story`), el MCP y el Studio (**Historias**).
 84. ✅ Cambios, spec-driven como OpenSpec (0.86): `docs/cambios/<ID>/` con propuesta, requisitos (escenarios por requisito), diseño (comandos del modelo por servicio, también para crear uno) y tareas (las del plan se añaden solas); coherencia sin IA, verificación con los tests y archivo en la spec viva (`docs/specs`). En la CLI (`stratum change`), el MCP (`spec_change_*`) y el Studio (**Cambios**, con pestañas, editor grande y ventana propia).
+85. ✅ Cambios más guiados (0.87): un servicio creado por un cambio entra solo en el AppHost; la coherencia avisa de comandos de servicio bajo `### sistema` y de títulos con espacios; el plan dice qué fallaría; Archivar dice qué falta; el diseñador de eventos dibuja las réplicas.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

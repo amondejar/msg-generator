@@ -306,6 +306,17 @@ CLIST="$("${MSG[@]}" change list --all --path "$WORK/clean-docs")"
    && ! -d "$CHANGE_DIR" && "$CLIST" == *"ARCHIVADOS (1)"* ]] \
   && pass "change: proposal, requirement with its scenario and test, design applied (its task added), coherent, archived to the living spec" \
   || { echo "$NEW_CHANGE"; echo "$CPLAN"; echo "$CAPPLY"; echo "$CSHOW"; echo "$CANALYZE"; echo "$CLIST"; fail "change"; }
+# 0.87: a service's command under ### sistema and a heading with spaces in front are pointed out; archiving an
+# unverified change says what it still needs.
+"${MSG[@]}" change new "Cambio a medias" --services Catalog --path "$WORK/clean-docs" >/dev/null
+HALF_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-cambio-a-medias)"
+HALF_ID="$(basename "$HALF_DIR" | cut -d- -f1-2)"
+printf '# Diseño · %s\n\n  ## Modelo\n\n### sistema\n\n```bash\nstratum add entity Tag --props "Name:string"\n```\n' "$HALF_ID" > "$HALF_DIR/diseno.md"
+HALF_ANALYZE="$("${MSG[@]}" change analyze "$HALF_ID" --path "$WORK/clean-docs" || true)"
+HALF_ARCHIVE="$("${MSG[@]}" change archive "$HALF_ID" --path "$WORK/clean-docs" 2>&1 || true)"
+[[ "$HALF_ANALYZE" == *"está bajo ### sistema"* && "$HALF_ANALYZE" == *"Título con espacios delante"* && "$HALF_ARCHIVE" == *"Le falta:"* && "$HALF_ARCHIVE" == *"hueco(s)"* ]] \
+  && pass "change: a service command under ### sistema and indented headings are pointed out; archive says what's missing" \
+  || { echo "$HALF_ANALYZE"; echo "$HALF_ARCHIVE"; fail "change coherence (0.87)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

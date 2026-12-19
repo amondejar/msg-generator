@@ -4857,7 +4857,7 @@ internal static partial class Cli
                 var change = SpecChanges.Find(root, One(positional, "archive <ID>"));
                 if (change.Status != ChangeStatus.Verified && !force)
                 {
-                    throw new StratumException($"{change.Id} no está verificado: stratum change check {change.Id} --run (o --force para archivarlo igualmente).");
+                    throw new StratumException($"{change.Id} no está verificado. Le falta: {string.Join("; ", SpecChanges.Missing(change))}. (--force para archivarlo igualmente.)");
                 }
 
                 var (specs, folder) = SpecChanges.Archive(change, DateOnly.FromDateTime(DateTime.Now));
@@ -4893,6 +4893,7 @@ internal static partial class Cli
     {
         ArgumentNullException.ThrowIfNull(change);
         added = 0;
+        var created = false;
         var before = apply ? SpecChanges.Skeletons(change.Root) : null;
         var steps = new List<ChangePlanStep>();
         foreach (var group in change.Model)
@@ -4951,12 +4952,21 @@ internal static partial class Cli
                 {
                     var done = Attempt([.. words]);
                     steps.Add(new ChangePlanStep(group.Service, command, done.Ok, !done.Ok, done.Text));
+                    created |= done.Ok && words.FirstOrDefault() == "new";
                 }
                 else
                 {
                     steps.Add(new ChangePlanStep(group.Service, command, applied, !preview.Ok && !applied, preview.Text));
                 }
             }
+        }
+
+        // A service created by the change joins the system: its AppHost (Aspire) is generated again with it, keeping the
+        // system's name (or, the first time, the folder's: stratum aspire --name to change it).
+        if (created)
+        {
+            var aspire = Attempt(["aspire", "--path", change.Root]);
+            steps.Add(new ChangePlanStep(null, "stratum aspire (el servicio nuevo, en el AppHost del sistema)", aspire.Ok, !aspire.Ok, aspire.Text));
         }
 
         if (apply && before is not null)
@@ -5011,9 +5021,11 @@ internal static partial class Cli
         }
 
         var pending = steps.Count(s => !s.Applied && !s.Failed);
+        var failed = steps.Count(s => s.Failed);
         output.WriteLine();
         output.WriteLine(apply
-            ? steps.Any(s => s.Failed) ? "✕ Algún comando falló: arréglalo en diseno.md y repite." : "✔ El modelo tiene lo que pide el cambio. Si cambian tablas, crea la migración (stratum migration review)."
+            ? failed > 0 ? $"✕ {failed} comando(s) fallaron: arréglalos en diseno.md y repite (lo demás ya está aplicado)." : "✔ El modelo tiene lo que pide el cambio. Si cambian tablas, crea la migración (stratum migration review)."
+            : failed > 0 ? $"✕ {failed} comando(s) fallarían (mira arriba por qué): arréglalos en diseno.md antes de aplicar.{(pending > 0 ? $" Los otros {pending} se pueden aplicar." : string.Empty)}"
             : pending == 0 ? "✔ El modelo ya tiene todo lo que pide el cambio."
             : $"{pending} cambio(s) por aplicar: stratum change plan {change.Id} --apply");
         if (added > 0)

@@ -75,6 +75,9 @@
     border: 1px solid var(--line-2); border-left: 3px solid var(--accent); border-radius: 0 6px 6px 0; background: var(--panel-2); }
   .listen.problem { border-left-color: var(--err); }
   .listen.added { border-left-color: var(--new); border-style: dashed; }
+  .listen.replica { border-left-style: dotted; }
+  .listen .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; }
+  path.wire.replica { stroke-dasharray: 6 4; }
   .listen.selected { outline: 2px solid var(--accent); }
   .listen span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
   .empty { margin: 4px 14px 4px 0; font-size: 12.5px; color: var(--muted); }
@@ -179,7 +182,7 @@
       if (c.consumer !== service.name) continue;
       const ev = eventOf(c.publisher, c.entity, c.event);
       const topic = ev ? ev.topic : null;
-      const i = rows.findIndex((r) => r.publisher === c.publisher && r.entity === c.entity && r.event === c.event);
+      const i = rows.findIndex((r) => !r.replica && r.publisher === c.publisher && r.entity === c.entity && r.event === c.event);
       if (c.kind === "connect" && i < 0) rows.push({ topic, eventClass: c.entity + c.event, publisher: c.publisher, entity: c.entity, event: c.event, problem: null, added: true });
       if (c.kind === "disconnect" && i >= 0) rows.splice(i, 1);
     }
@@ -306,6 +309,11 @@
       }).join("");
       const listens = listensOf(s).map((l) => {
         const sel = selection && selection.type === "wire" && selection.consumer === s.name && selection.publisher === l.publisher && selection.entity === l.entity && selection.event === l.event;
+        if (l.replica) {
+          return `<div class="listen replica${l.problem ? " problem" : ""}${sel ? " selected" : ""}" data-consumer="${esc(s.name)}" data-publisher="${esc(l.publisher)}" data-entity="${esc(l.entity)}" data-event="${esc(l.event)}" data-replica="1"
+            title="${esc(l.problem || "")}${l.problem ? " · " : ""}${esc(l.topic || "")} · {{la réplica de::the replica of}} ${esc(l.entity)} {{la mantiene al día (sin handler tuyo). Se quita en Mensajería, quitando la réplica.::keeps up to date (no handler of yours). It's removed in Messaging, by removing the replica.}}">
+            <span>${esc(l.eventClass)} <small class="hint">{{de::from}} ${esc(l.publisher)}</small></span><small class="tag">{{réplica::replica}}</small></div>`;
+        }
         return `<div class="listen${l.problem ? " problem" : ""}${l.added ? " added" : ""}${sel ? " selected" : ""}" data-consumer="${esc(s.name)}" data-publisher="${esc(l.publisher)}" data-entity="${esc(l.entity)}" data-event="${esc(l.event)}" title="${esc(l.problem || l.topic || "")}">
           <span>${esc(l.eventClass)} <small class="hint">{{de::from}} ${esc(l.publisher)}</small></span><button class="icon disconnect" title="{{Desconectar::Disconnect}}">×</button></div>`;
       }).join("");
@@ -353,7 +361,10 @@
   function renderActionBar() {
     const bar = $("actionbar");
     if (!selection) { bar.className = ""; bar.innerHTML = ""; return; }
-    if (selection.type === "wire") {
+    if (selection.type === "wire" && selection.replica) {
+      bar.innerHTML = `<span><b>${esc(selection.consumer)}</b> {{escucha::listens to}} <span class="mono">${esc(selection.entity + selection.event)}</span> {{de::from}} ${esc(selection.publisher)} · {{para su réplica de::for its replica of}} ${esc(selection.entity)}. {{Se quita en Mensajería (quitando la réplica).::It's removed in Messaging (removing the replica).}}</span>
+        <button class="icon" id="act-close">✕</button>`;
+    } else if (selection.type === "wire") {
       bar.innerHTML = `<span><b>${esc(selection.consumer)}</b> {{escucha::listens to}} <span class="mono">${esc(selection.entity + selection.event)}</span> {{de::from}} ${esc(selection.publisher)}</span>
         <button class="btn" id="act-disconnect" style="color: var(--err)">{{Desconectar::Disconnect}}</button><button class="icon" id="act-close">✕</button>`;
       $("act-disconnect").onclick = () => addChange({ kind: "disconnect", publisher: selection.publisher, entity: selection.entity, event: selection.event, consumer: selection.consumer });
@@ -389,8 +400,8 @@
       const cls = row.classList.contains("added") ? "pending" : row.classList.contains("problem") ? "problem" : "";
       const sel = row.classList.contains("selected");
       const dim = selection && !sel && !(selection.type === "chip" && selection.service === row.dataset.publisher && selection.entity === row.dataset.entity && selection.event === row.dataset.event);
-      const key = `data-consumer="${esc(row.dataset.consumer)}" data-publisher="${esc(row.dataset.publisher)}" data-entity="${esc(row.dataset.entity)}" data-event="${esc(row.dataset.event)}"`;
-      html += `<path class="wire ${cls}${sel ? " selected" : ""}${dim ? " dim" : ""}" d="${d}" marker-end="url(#arrow-${cls || "ok"})" />`;
+      const key = `data-consumer="${esc(row.dataset.consumer)}" data-publisher="${esc(row.dataset.publisher)}" data-entity="${esc(row.dataset.entity)}" data-event="${esc(row.dataset.event)}"${row.dataset.replica ? ' data-replica="1"' : ""}`;
+      html += `<path class="wire ${cls}${row.dataset.replica ? " replica" : ""}${sel ? " selected" : ""}${dim ? " dim" : ""}" d="${d}" marker-end="url(#arrow-${cls || "ok"})" />`;
       html += `<path class="hit" d="${d}" ${key} />`;
     }
     svg.innerHTML = `<defs>
@@ -403,7 +414,7 @@
   }
 
   function selectWire(d) {
-    selection = { type: "wire", consumer: d.consumer, publisher: d.publisher, entity: d.entity, event: d.event };
+    selection = { type: "wire", consumer: d.consumer, publisher: d.publisher, entity: d.entity, event: d.event, replica: !!d.replica };
     renderCards(); renderActionBar();
   }
 
@@ -501,7 +512,7 @@
       });
       for (const row of card.querySelectorAll(".listen")) {
         row.querySelector("span").addEventListener("click", () => selectWire(row.dataset));
-        row.querySelector(".disconnect").addEventListener("click", () => addChange({ kind: "disconnect", publisher: row.dataset.publisher, entity: row.dataset.entity, event: row.dataset.event, consumer: row.dataset.consumer }));
+        row.querySelector(".disconnect")?.addEventListener("click", () => addChange({ kind: "disconnect", publisher: row.dataset.publisher, entity: row.dataset.entity, event: row.dataset.event, consumer: row.dataset.consumer }));
       }
       for (const chip of card.querySelectorAll(".chip")) chip.addEventListener("pointerdown", (e) => dragChip(e, chip));
     }
@@ -592,7 +603,7 @@
     persistLayout(); changed();
   });
   window.addEventListener("keydown", (e) => {
-    if ((e.key === "Delete" || e.key === "Backspace") && selection && selection.type === "wire" && !e.target.closest("input")) {
+    if ((e.key === "Delete" || e.key === "Backspace") && selection && selection.type === "wire" && !selection.replica && !e.target.closest("input")) {
       addChange({ kind: "disconnect", publisher: selection.publisher, entity: selection.entity, event: selection.event, consumer: selection.consumer });
     } else if (e.key === "Escape" && selection) { selection = null; renderCards(); renderActionBar(); }
   });

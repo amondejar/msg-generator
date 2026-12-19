@@ -36,7 +36,7 @@
             @if (!Change.Archived)
             {
                 <button type="button" class="btn @(Change.Status == ChangeStatus.Verified ? "btn-primary" : null)" disabled="@(Change.Status != ChangeStatus.Verified || busy)"
-                        title="@(Change.Status == ChangeStatus.Verified ? null : L("Se archiva cuando está verificado", "It's archived once verified"))" @onclick="Archive">
+                        title="@(Change.Status == ChangeStatus.Verified ? L("Sus requisitos pasan a la spec viva y la carpeta, al archivo", "Its requirements go to the living spec and the folder to the archive") : L("Para archivarlo, le falta: ", "To archive it, it still needs: ") + string.Join("; ", SpecChanges.Missing(Change)))" @onclick="Archive">
                     @L("Archivar", "Archive")
                 </button>
             }
@@ -57,6 +57,17 @@
     @if (error is not null)
     {
         <div class="msg err" role="alert" style="white-space: pre-wrap">@error</div>
+    }
+
+    @if (!Change.Archived && Change.Status != ChangeStatus.Verified && SpecChanges.Missing(Change) is { Count: > 0 } missing)
+    {
+        <div class="hint" role="note">
+            @L("Para verificarlo y archivarlo, le falta:", "To verify and archive it, it still needs:")
+            @foreach (var (item, i) in missing.Select((m, i) => (m, i)))
+            {
+                <b>@(i > 0 ? " · " : " ")@item</b>
+            }
+        </div>
     }
 
     <PageTabs Tabs="Tabs" Selected="@Tab" SelectedChanged="PickTab" Label="@L("Partes del cambio", "Parts of the change")" />

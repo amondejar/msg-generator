@@ -85,6 +85,13 @@ public static partial class SpecChanges
 
     public static readonly string[] Files = ["propuesta.md", "requisitos.md", "diseno.md", "tareas.md"];
 
+    /// <summary>The stratum commands that work on one service (they go under ### &lt;servicio&gt;, never ### sistema).</summary>
+    private static readonly HashSet<string> ServiceVerbs = new(StringComparer.Ordinal)
+    {
+        "add", "entity", "relation", "rule", "enum", "messaging", "events", "subscribe", "unsubscribe", "replica",
+        "feature", "job", "operation", "scenario", "migration", "spec", "story",
+    };
+
     private static readonly (ChangeStatus Status, string Spanish)[] StatusNames =
     [
         (ChangeStatus.Draft, "borrador"),
@@ -94,16 +101,16 @@ public static partial class SpecChanges
         (ChangeStatus.Verified, "verificado"),
     ];
 
-    [GeneratedRegex(@"^#\s+(?<id>[A-Z]{2,4}-\d{2,3})\s*·\s*(?<title>.+?)\s*$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^[ \t]*#\s+(?<id>[A-Z]{2,4}-\d{2,3})\s*·\s*(?<title>.+?)\s*$", RegexOptions.Multiline)]
     private static partial Regex Heading();
 
-    [GeneratedRegex(@"^\*\*Estado:\*\*\s*(?<value>[^\r\n]*)$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^[ \t]*\*\*Estado:\*\*\s*(?<value>[^\r\n]*)$", RegexOptions.Multiline)]
     private static partial Regex StatusLine();
 
-    [GeneratedRegex(@"^\*\*Servicios?:\*\*\s*(?<value>[^\r\n]*)$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^[ \t]*\*\*Servicios?:\*\*\s*(?<value>[^\r\n]*)$", RegexOptions.Multiline)]
     private static partial Regex ServicesLine();
 
-    [GeneratedRegex(@"^##\s+(?<key>R\d+)\s*·\s*(?<title>.+?)\s*$")]
+    [GeneratedRegex(@"^\s*##\s+(?<key>R\d+)\s*·\s*(?<title>.+?)\s*$")]
     private static partial Regex RequirementHeading();
 
     [GeneratedRegex(@"^\s*[-*]\s+\[(?<mark>[ xX])\]\s+(?<text>.+?)\s*$")]
@@ -396,6 +403,40 @@ public static partial class SpecChanges
             }
         }
 
+        // A service's command under ### sistema: it would run on the system's folder, which isn't a service.
+        foreach (var command in change.Model.Where(g => g.Service is null).SelectMany(g => g.Commands))
+        {
+            var verb = command.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(1) ?? string.Empty;
+            if (ServiceVerbs.Contains(verb))
+            {
+                findings.Add(new ChangeFinding(true, "diseno.md",
+                    $"«{command}» es de un servicio y está bajo ### {SystemGroup}: ponlo bajo ### <servicio> (bajo ### {SystemGroup} solo va lo del sistema, como stratum new)."));
+            }
+        }
+
+        // Headings with spaces in front: Stratum reads them, but other Markdown tools may not (4 or more: code).
+        foreach (var file in Files)
+        {
+            var path = Path.Combine(change.Folder, file);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            var fence = false;
+            foreach (var line in File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+            {
+                if (line.TrimStart().StartsWith("```", StringComparison.Ordinal))
+                {
+                    fence = !fence;
+                }
+                else if (!fence && line.Length > 0 && char.IsWhiteSpace(line[0]) && line.TrimStart().StartsWith('#'))
+                {
+                    findings.Add(new ChangeFinding(false, file, $"Título con espacios delante: «{line.Trim()}». Stratum lo lee, pero quítalos: en Markdown, con 4 o más es código."));
+                }
+            }
+        }
+
         var keys = change.Requirements.Select(r => r.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var task in change.Tasks.Where(t => t.Requirement is not null && !keys.Contains(t.Requirement)))
         {
@@ -448,6 +489,50 @@ public static partial class SpecChanges
 
         output = log.ToString().Trim();
         return results;
+    }
+
+    /// <summary>
+    /// What's missing for the change to be verified (and archived), in words: gaps, tasks left, scenarios without a test
+    /// or not run yet. Empty when it's verified already.
+    /// </summary>
+    public static IReadOnlyList<string> Missing(SpecChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        if (change.Archived || change.Status == ChangeStatus.Verified)
+        {
+            return [];
+        }
+
+        var missing = new List<string>();
+        if (change.Holes.Count > 0)
+        {
+            missing.Add($"{change.Holes.Count} hueco(s) «por completar»");
+        }
+
+        if (change.Requirements.Count == 0)
+        {
+            missing.Add("ningún requisito");
+        }
+
+        if (change.Requirements.Any(r => r.Scenarios.Count == 0))
+        {
+            missing.Add($"{change.Requirements.Count(r => r.Scenarios.Count == 0)} requisito(s) sin escenario");
+        }
+
+        if (change.TasksDone < change.Tasks.Count)
+        {
+            missing.Add($"{change.Tasks.Count - change.TasksDone} tarea(s) sin marcar");
+        }
+
+        if (change.ScenariosWithTest < change.ScenarioCount)
+        {
+            missing.Add($"{change.ScenarioCount - change.ScenariosWithTest} escenario(s) sin test");
+        }
+
+        missing.Add(missing.Count == 0
+            ? "ejecutar sus tests: Comprobar el cambio (stratum change check --run)"
+            : "y después, ejecutar sus tests: Comprobar el cambio");
+        return missing;
     }
 
     /// <summary>Whether a run of its tests verifies the change: nothing to complete, every task done, every scenario green.</summary>
@@ -636,7 +721,7 @@ public static partial class SpecChanges
         var model = Model(Text("diseno.md"));
         var tasks = Tasks(Text("tareas.md"), root);
         var holes = Files.SelectMany(f => Text(f).Split('\n')
-                .Where(l => !l.TrimStart().StartsWith('#') && !l.TrimStart().StartsWith('>'))
+                .Where(l => !l.TrimStart().StartsWith('#') && !l.TrimStart().StartsWith('>'))   // headings and notes, with spaces in front too
                 .Where(l => l.Contains("por completar", StringComparison.OrdinalIgnoreCase) || ItalicHole().IsMatch(l))
                 .Select(l => $"{f}: {l.Trim()}"))
             .ToList();
@@ -662,7 +747,7 @@ public static partial class SpecChanges
             }
 
             var body = new List<string>();
-            for (i++; i < lines.Length && !lines[i].StartsWith("## ", StringComparison.Ordinal); i++)
+            for (i++; i < lines.Length && !lines[i].TrimStart().StartsWith("## ", StringComparison.Ordinal); i++)
             {
                 body.Add(lines[i]);
             }
@@ -713,9 +798,9 @@ public static partial class SpecChanges
         foreach (var raw in text.Split('\n'))
         {
             var line = raw.Trim();
-            if (raw.StartsWith("## ", StringComparison.Ordinal))
+            if (line.StartsWith("## ", StringComparison.Ordinal))
             {
-                inside = string.Equals(raw[3..].Trim(), "Modelo", StringComparison.OrdinalIgnoreCase);
+                inside = string.Equals(line[3..].Trim(), "Modelo", StringComparison.OrdinalIgnoreCase);
                 current = null;
                 continue;
             }
@@ -725,9 +810,9 @@ public static partial class SpecChanges
                 continue;
             }
 
-            if (raw.StartsWith("### ", StringComparison.Ordinal))
+            if (line.StartsWith("### ", StringComparison.Ordinal))
             {
-                var name = raw[4..].Trim();
+                var name = line[4..].Trim();
                 current = string.Equals(name, SystemGroup, StringComparison.OrdinalIgnoreCase) ? null : name;
                 continue;
             }
@@ -757,9 +842,9 @@ public static partial class SpecChanges
         var fromPlan = false;
         foreach (var line in text.Split('\n'))
         {
-            if (line.StartsWith("## ", StringComparison.Ordinal))
+            if (line.TrimStart().StartsWith("## ", StringComparison.Ordinal))
             {
-                fromPlan = string.Equals(line[3..].Trim(), "Del plan", StringComparison.OrdinalIgnoreCase);
+                fromPlan = string.Equals(line.TrimStart()[3..].Trim(), "Del plan", StringComparison.OrdinalIgnoreCase);
                 continue;
             }
 
