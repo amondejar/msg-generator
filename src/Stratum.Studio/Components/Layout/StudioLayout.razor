@@ -89,13 +89,26 @@
                         {
                             @Link(item)
                         }
-                        <a class="btn apply @(State.Plan is { Changes.Count: > 0 } ? "btn-primary" : null)" href="apply" title="@L("Revisar y aplicar", "Review and apply")">
-                            <Icon Name="review" Size="16" /> <span class="label">@L("Revisar y aplicar", "Review and apply")</span>
-                            @if (State.Plan is { Changes.Count: > 0 } plan)
-                            {
-                                <span class="badge ink">@plan.Changes.Count</span>
-                            }
-                        </a>
+                        @if (State.ChangeMode is { } staging)
+                        {
+                            <a class="btn apply @(State.StagedChanges.Count > 0 ? "btn-primary" : null)" href="apply" title="@L($"Guardar en {staging.Id}", $"Save in {staging.Id}")">
+                                <Icon Name="review" Size="16" /> <span class="label">@L($"Guardar en {staging.Id}", $"Save in {staging.Id}")</span>
+                                @if (State.StagedChanges.Count > 0)
+                                {
+                                    <span class="badge ink">@State.StagedChanges.Count</span>
+                                }
+                            </a>
+                        }
+                        else
+                        {
+                            <a class="btn apply @(State.Plan is { Changes.Count: > 0 } ? "btn-primary" : null)" href="apply" title="@L("Revisar y aplicar", "Review and apply")">
+                                <Icon Name="review" Size="16" /> <span class="label">@L("Revisar y aplicar", "Review and apply")</span>
+                                @if (State.Plan is { Changes.Count: > 0 } plan)
+                                {
+                                    <span class="badge ink">@plan.Changes.Count</span>
+                                }
+                            </a>
+                        }
                     </div>
                 }
             </nav>
@@ -180,6 +193,21 @@
 
         <div class="page">
             <MergeBanner />
+            @if (State.ChangeMode is { } mode)
+            {
+                <div class="change-mode-bar" role="status">
+                    <span>● @L(@<text>Diseñando <b>@mode.Id</b> · @mode.Title. Nada se aplica a tu sistema hasta «Aplicar al modelo».</text>, @<text>Designing <b>@mode.Id</b> · @mode.Title. Nothing is applied to your system until «Apply to the model».</text>)</span>
+                    @if (mode.Failed.Count > 0)
+                    {
+                        <span class="hint" title="@string.Join("\n", mode.Failed)">✕ @L($"{mode.Failed.Count} paso(s) del diseño fallan", $"{mode.Failed.Count} design step(s) fail")</span>
+                    }
+                    <span class="spacer"></span>
+                    <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(mode.Id)}")" target="stratum-designer"
+                       onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones", "Connections")</a>
+                    <button type="button" class="btn" @onclick="BackToChange">@L("Volver al cambio", "Back to the change")</button>
+                    <button type="button" class="btn" @onclick="ExitChangeMode">@L("Salir del modo cambio", "Leave change mode")</button>
+                </div>
+            }
             @if (State.ExternalChangePending && State.Current is { } changed)
             {
                 <div class="card row" role="alert" style="margin: 16px 24px 0; border-color: var(--warn); justify-content: space-between; gap: 12px">
@@ -198,6 +226,21 @@
 
 @code {
     private const string NewKey = "::new";
+
+    private void BackToChange()
+    {
+        if (State.ChangeMode is { } mode)
+        {
+            Nav.NavigateTo($"changes?id={Uri.EscapeDataString(mode.Id)}&tab=design");
+        }
+    }
+
+    private void ExitChangeMode()
+    {
+        var id = State.ChangeMode?.Id;
+        State.ExitChangeMode();
+        Nav.NavigateTo(id is null ? "changes" : $"changes?id={Uri.EscapeDataString(id)}&tab=design");
+    }
     private const string ServiceGroup = "service";
     private const string CodeWindow = "::code-window";
 

@@ -21,7 +21,11 @@ public sealed record DesignerChange(string Kind, string Publisher, string Entity
 }
 
 /// <summary>What saving the designer's changes does to one service.</summary>
-public sealed record DesignerServicePlan(string Service, string Directory, ChangePlan Plan, IReadOnlyList<string> Notes);
+public sealed record DesignerServicePlan(string Service, string Directory, ChangePlan Plan, IReadOnlyList<string> Notes)
+{
+    /// <summary>The service's definition after the changes (what the Studio's change mode keeps instead of applying).</summary>
+    public ServiceDefinition? Updated { get; init; }
+}
 
 /// <summary>The plans of every service the changes touch, and the changes that can't be done (with why).</summary>
 public sealed record DesignerPlan(IReadOnlyList<DesignerServicePlan> Services, IReadOnlyList<string> Errors);
@@ -150,7 +154,7 @@ public static class EventDesigner
 
             try
             {
-                plans.Add(new DesignerServicePlan(name, service.Directory, ServicePlanner.Plan(service.Directory, service.Definition, updated, options), notes[name]));
+                plans.Add(new DesignerServicePlan(name, service.Directory, ServicePlanner.Plan(service.Directory, service.Definition, updated, options), notes[name]) { Updated = updated });
             }
             catch (StratumException e)
             {

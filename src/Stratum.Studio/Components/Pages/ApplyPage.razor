@@ -10,6 +10,54 @@
 {
     <main class="content"><p class="lead">@L(@<text>No hay ningún servicio abierto. Elige uno en <a href="services">Servicios</a>.</text>, @<text>No service is open. Pick one in <a href="services">Services</a>.</text>)</p></main>
 }
+else if (State.ChangeMode is { } mode)
+{
+    @* Change mode (0.90): nothing is written to the system; the service's definition goes to the change's design. *@
+    var staged = State.StagedChanges;
+    <main class="content">
+        <div class="row" style="justify-content: space-between; align-items: flex-end">
+            <div>
+                <h1>@L($"Guardar en {mode.Id}", $"Save in {mode.Id}")</h1>
+                <p class="lead">@L($"Lo que cambias en {draft.Name} queda en el diseño del cambio. Tu sistema no se toca hasta «Aplicar al modelo» en el cambio.",
+                    $"What you change in {draft.Name} stays in the change's design. Your system isn't touched until «Apply to the model» in the change.")</p>
+            </div>
+            <button type="button" class="btn btn-primary" style="min-height: 44px" disabled="@(State.Errors.Count > 0 || staged.Count == 0)" @onclick="Stage">
+                @L($"Guardar en {mode.Id}", $"Save in {mode.Id}")
+            </button>
+        </div>
+        @if (stageResult is not null)
+        {
+            <p class="card" role="status" style="border-color: @(stageOk ? "var(--ok)" : "var(--err)")">@stageResult</p>
+        }
+        @if (State.Errors.Count > 0)
+        {
+            <div class="card" style="border-color: var(--err)">
+                <b>@L("Corrige esto para poder guardar:", "Fix this to be able to save:")</b>
+                <ul>@foreach (var error in State.Errors) { <li>@error</li> }</ul>
+            </div>
+        }
+        @if (staged.Count == 0)
+        {
+            <p class="hint">@L("No hay nada nuevo en este servicio respecto al diseño del cambio.", "There's nothing new in this service compared with the change's design.")</p>
+        }
+        else
+        {
+            <div class="card">
+                <h2 style="margin-top: 0">@L("Qué cambia", "What changes")</h2>
+                <ul class="staged">
+                    @foreach (var item in staged)
+                    {
+                        <li class="@(item.Breaking ? "breaking" : null)">
+                            @item.Text
+                            @if (item.Breaking) { <span class="chip warn">@L("rompe consumidores", "breaks consumers")</span> }
+                            @if (item.Database) { <span class="chip">@L("base de datos", "database")</span> }
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+    </main>
+}
 else
 {
     var plan = State.Plan;
@@ -208,6 +256,23 @@ else
     private string? initial;
     private string? initialNote;
     private bool initialOk;
+
+    private string? stageResult;
+    private bool stageOk;
+
+    private void Stage()
+    {
+        try
+        {
+            stageResult = State.StageCurrent();
+            stageOk = true;
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            stageResult = e.Message;
+            stageOk = false;
+        }
+    }
 
     private void Apply()
     {

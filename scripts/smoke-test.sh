@@ -333,6 +333,25 @@ PACK_SHOW="$("${MSG[@]}" change show "$PACK_ID" --path "$WORK/clean-docs")"   # 
    && "$PACK_SHOW" == *"1. Valor compuesto Weight: Grams (número)"* && "$PACK_SHOW" == *"2. Entidad Parcel: Code (texto), Weight (Weight)"* ]] \
   && pass "change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing" \
   || { echo "$PACK_PLAN"; echo "$PACK_AGAIN"; fail "change plan (0.88)"; }
+# 0.90: change mode. The Studio keeps a service's whole model in the change (modelo/<servicio>.json) and the design
+# applies it with "stratum model apply --from"; the system doesn't change until the plan is applied.
+"${MSG[@]}" change new "Modelo del Studio" --services Catalog --path "$WORK/clean-docs" >/dev/null
+MOD_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-modelo-del-studio)"
+MOD_ID="$(basename "$MOD_DIR" | cut -d- -f1-2)"
+rm -rf "$WORK/model-edit" && cp -r "$WORK/clean-docs" "$WORK/model-edit"
+"${MSG[@]}" enum add Color --values "Red, Green" --path "$WORK/model-edit" >/dev/null
+mkdir -p "$MOD_DIR/modelo" && cp "$WORK/model-edit/stratum.json" "$MOD_DIR/modelo/catalog.json"
+printf '# Diseño · %s\n\n## Modelo\n\n### Catalog\n\n```bash\nstratum model apply --from docs/cambios/%s/modelo/catalog.json\n```\n' "$MOD_ID" "$(basename "$MOD_DIR")" > "$MOD_DIR/diseno.md"
+MOD_SHOW="$("${MSG[@]}" change show "$MOD_ID" --path "$WORK/clean-docs")"
+MOD_PLAN="$(cd / && "${MSG[@]}" change plan "$MOD_ID" --path "$WORK/clean-docs")"
+MOD_UNTOUCHED="$(grep -c '"Color"' "$WORK/clean-docs/stratum.json" || true)"
+"${MSG[@]}" change plan "$MOD_ID" --apply --path "$WORK/clean-docs" >/dev/null
+MOD_AGAIN="$("${MSG[@]}" model apply --from "$MOD_DIR/modelo/catalog.json" --path "$WORK/clean-docs" --dry-run)"
+[[ "$MOD_SHOW" == *"1. Modelo de Catalog editado en el Studio"* && "$MOD_SHOW" == *"· añade el enumerado Color (Red, Green)"* \
+   && "$MOD_PLAN" != *"✕"* && "$MOD_PLAN" == *"1 cambio(s) por aplicar"* && "$MOD_UNTOUCHED" == 0 \
+   && "$(grep -c '"Color"' "$WORK/clean-docs/stratum.json")" -ge 1 && "$MOD_AGAIN" == *"Nada que cambiar"* ]] \
+  && pass "change mode: a model saved in the change is described in words, planned on a copy and applied once" \
+  || { echo "$MOD_SHOW"; echo "$MOD_PLAN"; echo "$MOD_AGAIN"; fail "change mode (0.90)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

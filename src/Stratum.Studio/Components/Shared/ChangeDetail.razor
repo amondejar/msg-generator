@@ -3,6 +3,7 @@
 @inject StudioState State
 @inject IEnumerable<IStratumTools> StratumTools
 @inject IJSRuntime JS
+@inject NavigationManager Nav
 
 @* One change of the system (0.86, spec-driven like OpenSpec): its header, its five steps and a tab per file, each with a
    big editor (editor, split with its preview, or preview). Used by Cambios and by its window of its own
@@ -112,6 +113,25 @@
                     </div>
                     <span class="hint">@L("La lista escribe diseno.md por ti; en el archivo ves lo mismo como comandos.", "The list writes diseno.md for you; the file shows the same as commands.")</span>
                 </div>
+                @if (!InWindow && !Change.Archived && StratumTools.Any())
+                {
+                    <div class="card change-mode-card">
+                        <div>
+                            <b>@L("Diseñar con las pantallas del Studio", "Design with the Studio's screens")</b>
+                            <p class="hint" style="margin: 2px 0 0">@L("Entidades, datos, reglas y conexiones como siempre, pero sobre una copia: lo que guardes queda en este cambio y tu sistema no cambia hasta «Aplicar al modelo».",
+                                "Entities, data, rules and connections as always, but on a copy: what you save stays in this change and your system doesn't change until «Apply to the model».")</p>
+                        </div>
+                        <div class="row" style="gap: 8px">
+                            <button type="button" class="btn" disabled="@busy" @onclick="@(() => EditInStudio("entities"))">@L("Editar en el Studio", "Edit in the Studio")</button>
+                            <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(Change.Id)}")" target="stratum-designer"
+                               onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones entre servicios", "Connections between services")</a>
+                        </div>
+                    </div>
+                    @if (changeModeError is not null)
+                    {
+                        <p class="hint" style="color: var(--err)">@changeModeError</p>
+                    }
+                }
                 @if (designView == "list")
                 {
                     <DesignBuilder Change="Change" Changed="DesignChanged" EditFileRequested="@(() => designView = "file")" />
@@ -473,6 +493,23 @@
     }
 
     // A step added or removed in the list: diseno.md changed on disk, so the editor reloads it (unless you're editing it).
+    private string? changeModeError;
+
+    /// <summary>Change mode (0.90): the Studio's pages work on the model this change's design leaves.</summary>
+    private void EditInStudio(string page)
+    {
+        changeModeError = null;
+        try
+        {
+            State.EnterChangeMode(Change, StratumTools.First());
+            Nav.NavigateTo(page);
+        }
+        catch (Exception e) when (e is StratumException or InvalidOperationException or IOException or System.Text.Json.JsonException)
+        {
+            changeModeError = e.Message;
+        }
+    }
+
     private async Task DesignChanged()
     {
         dirty.Remove("diseno.md");

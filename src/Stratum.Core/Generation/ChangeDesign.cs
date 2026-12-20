@@ -8,7 +8,11 @@ namespace Stratum.Core.Generation;
 /// <param name="Index">Its place among the design's commands (0 first), to remove it.</param>
 /// <param name="Service">The service it's for (its ### heading); null: the system.</param>
 /// <param name="Kind">service, messaging, entity, properties, values, valueobject, action, states, publish, listen, replica, rule, other.</param>
-public sealed record DesignStep(int Index, string? Service, string Command, string Kind, string Text);
+public sealed record DesignStep(int Index, string? Service, string Command, string Kind, string Text)
+{
+    /// <summary>For a model saved from the Studio (model apply / new --from): what it changes, in words.</summary>
+    public IReadOnlyList<ModelChange> Details { get; init; } = [];
+}
 
 /// <summary>An entity as the design leaves it: the model's, plus what earlier steps of the design do to it.</summary>
 public sealed record DesignEntity(string Name, IReadOnlyList<PropertyDefinition> Properties, IReadOnlyList<string> Operations, LifecycleDefinition? Lifecycle, bool Publishes);
@@ -58,7 +62,8 @@ public static class ChangeDesign
             foreach (var command in group.Commands)
             {
                 var (kind, text) = Describe(command);
-                steps.Add(new DesignStep(steps.Count, group.Service, command, kind, text));
+                var details = kind == "model" ? Saved(change, group.Service, command, ref text) : [];
+                steps.Add(new DesignStep(steps.Count, group.Service, command, kind, text) { Details = details });
             }
         }
 
@@ -114,6 +119,48 @@ public static class ChangeDesign
             s.Enums.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)e.Value, StringComparer.Ordinal),
             s.ValueObjects,
             [.. s.Entities.SelectMany(e => (e.Publishes ? Subscription.Events : []).Concat(e.PublishedOperations.Select(p => p.StartsWith(e.Name, StringComparison.Ordinal) ? p[e.Name.Length..] : p)).Select(ev => (e.Name, ev)))]))];
+    }
+
+    /// <summary>
+    /// Keeps a service's whole definition in the change (docs/cambios/ID/modelo/servicio.json) and makes the design apply it:
+    /// "stratum model apply --from" at the end of the design (a previous one of the same file goes), or "stratum new --from"
+    /// for a service the change creates. Nothing in the system is written. Returns the service's folder name.
+    /// </summary>
+    public static string Stage(SpecChange change, string directory, ServiceDefinition definition, bool isNew)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(definition);
+        var folder = directory.Replace('\\', '/').Trim('/');
+        var name = folder is "." or "" ? definition.Service.Name : folder.Split('/')[^1];
+        var file = Path.Combine(change.Folder, "modelo", name + ".json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, ServiceGenerator.Serialize(definition));
+        var relative = Path.GetRelativePath(change.Root, file).Replace('\\', '/');
+        var from = $"--from {relative}";
+
+        var steps = Steps(change);
+        if (steps.Any(s => s.Command.StartsWith("stratum new ", StringComparison.Ordinal) && s.Command.Contains(from, StringComparison.Ordinal)))
+        {
+            return name;   // the service is created from that file: rewriting it is enough
+        }
+
+        // The model apply of this service goes last: after whatever the design already does to it.
+        foreach (var step in steps.Where(s => s.Command.Contains(from, StringComparison.Ordinal)).OrderByDescending(s => s.Index))
+        {
+            Remove(change, step.Index);
+        }
+
+        if (isNew)
+        {
+            Add(change, null, [$"stratum new {from} -o {folder}"]);
+        }
+        else
+        {
+            Add(change, name, [$"stratum model apply {from}"]);
+        }
+
+        return name;
     }
 
     /// <summary>
@@ -318,6 +365,67 @@ public static class ChangeDesign
             : value;
     }
 
+    /// <summary>
+    /// A model saved from the Studio (0.90): its file, compared with the service in the system (nothing, for a service the
+    /// change creates). It holds every change of the service, so the sentences are the whole of it.
+    /// </summary>
+    private static IReadOnlyList<ModelChange> Saved(SpecChange change, string? service, string command, ref string text)
+    {
+        var w = Tokens(command).ToList();
+        var from = w.IndexOf("--from") is >= 0 and var i && i + 1 < w.Count ? w[i + 1] : null;
+        if (from is null)
+        {
+            return [];
+        }
+
+        var file = Path.GetFullPath(Path.Combine(change.Root, from));
+        if (!File.Exists(file))
+        {
+            text += " · falta el archivo " + from;
+            return [];
+        }
+
+        ServiceDefinition after;
+        try
+        {
+            after = ServiceGenerator.Deserialize(File.ReadAllText(file));
+        }
+        catch (Exception e) when (e is StratumException or System.Text.Json.JsonException or IOException)
+        {
+            text += " · " + from + " no se puede leer";
+            return [];
+        }
+
+        ServiceDefinition? before = null;
+        if (w.Contains("model"))
+        {
+            var folder = w.IndexOf("--path") is >= 0 and var p && p + 1 < w.Count ? w[p + 1] : service;
+            before = AspireGenerator.Discover(change.Root).FirstOrDefault(s =>
+                string.Equals(s.RelativeDirectory.Replace('\\', '/').Trim('/').Split('/')[^1], folder, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Definition.Service.Name, folder, StringComparison.OrdinalIgnoreCase))?.Definition;
+            text = $"Modelo de {after.Service.Name} editado en el Studio";
+        }
+        else
+        {
+            text = $"Servicio nuevo {after.Service.Name} diseñado en el Studio{(w.IndexOf("-o") is >= 0 and var o && o + 1 < w.Count ? $" (carpeta {w[o + 1]})" : string.Empty)}";
+        }
+
+        return ModelDiff.Compare(before ?? Empty(after), after);
+    }
+
+    /// <summary>The same service with nothing in it: what a new one is compared with, so its contents are said too.</summary>
+    private static ServiceDefinition Empty(ServiceDefinition definition)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(ServiceGenerator.Serialize(definition))!.AsObject();
+        node.Remove("messaging");
+        foreach (var key in new[] { "entities", "subscriptions", "enums", "types" })
+        {
+            node[key] = new System.Text.Json.Nodes.JsonArray();
+        }
+
+        return ServiceGenerator.Deserialize(node.ToJsonString());
+    }
+
     private static (string Kind, string Text) Describe(string command)
     {
         var w = Tokens(command).Skip(1).ToList();   // without "stratum"
@@ -328,6 +436,8 @@ public static class ChangeDesign
 
         return (Arg(0), Arg(1)) switch
         {
+            ("new", "--from") => ("model", "Servicio nuevo diseñado en el Studio"),
+            ("model", "apply") => ("model", "Modelo editado en el Studio"),
             ("new", var name) => ("service", $"Servicio nuevo {name}{(Option("-o") ?? Option("--output")) switch { { } o => $" (carpeta {o})", _ => string.Empty }}"),
             ("messaging", "on") => ("messaging", $"Habla con otros servicios ({Option("--broker") ?? "kafka"})"),
             ("add", "entity") => ("entity", $"Entidad {Arg(2)}: {Props(Option("--props"))}"),

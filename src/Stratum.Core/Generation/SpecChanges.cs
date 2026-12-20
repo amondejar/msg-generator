@@ -89,7 +89,7 @@ public static partial class SpecChanges
     private static readonly HashSet<string> ServiceVerbs = new(StringComparer.Ordinal)
     {
         "add", "entity", "relation", "rule", "enum", "messaging", "events", "subscribe", "unsubscribe", "replica",
-        "feature", "job", "operation", "scenario", "migration", "spec", "story",
+        "feature", "job", "operation", "scenario", "migration", "spec", "story", "model",
     };
 
     private static readonly (ChangeStatus Status, string Spanish)[] StatusNames =
@@ -697,7 +697,7 @@ public static partial class SpecChanges
         var id = heading.Groups["id"].Value;
         var status = StatusLine().Match(proposal) is { Success: true } line && ParseStatus(line.Groups["value"].Value) is { } read ? read : ChangeStatus.Draft;
         var listed = ServicesLine().Match(proposal) is { Success: true } s
-            ? s.Groups["value"].Value.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            ? ItalicHole().Replace(s.Groups["value"].Value, string.Empty).Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)   // a hole can hold commas
                 .Where(n => !n.StartsWith('_') && n != "…").ToList()
             : [];
 

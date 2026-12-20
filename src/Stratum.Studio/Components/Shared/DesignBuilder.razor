@@ -39,7 +39,17 @@
                     <li>
                         <span class="step-n" title="@L("Orden en el que se aplica", "Order it's applied in")">@(step.Index + 1)</span>
                         <span class="step-kind">@KindName(step.Kind)</span>
-                        <span class="step-text">@step.Text<small class="mono hint">@step.Command</small></span>
+                        <span class="step-text">@step.Text
+                            @if (step.Details.Count > 0)
+                            {
+                                <ul class="step-details">
+                                    @foreach (var detail in step.Details)
+                                    {
+                                        <li class="@(detail.Breaking ? "breaking" : null)">@detail.Text</li>
+                                    }
+                                </ul>
+                            }
+                            <small class="mono hint">@step.Command</small></span>
                         @if (!Change.Archived)
                         {
                             <button type="button" class="icon-x" title="@L("Quitar del diseño", "Remove from the design")" aria-label="@L($"Quitar el paso {step.Index + 1}", $"Remove step {step.Index + 1}")" @onclick="() => RemoveStep(step)">✕</button>
@@ -391,6 +401,7 @@
         "publish" => L("avisa", "announces"),
         "listen" => L("escucha", "listens"),
         "replica" => L("copia", "copy"),
+        "model" => L("modelo", "model"),
         "rule" => L("regla", "rule"),
         _ => L("comando", "command"),
     };

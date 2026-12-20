@@ -157,6 +157,9 @@ internal static partial class Cli
                                                  Cambios (spec-driven, como OpenSpec): propuesta, requisitos con
                                                  escenarios, diseño (comandos del modelo por servicio) y tareas; al
                                                  verificarlos se archivan y pasan a la spec viva (docs/specs)
+          stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]
+                                                 Lleva el servicio a esa definición entera (lo que guarda el modo cambio
+                                                 del Studio): el mismo plan que «Revisar y aplicar»
           stratum --version
 
         Opciones:
@@ -267,6 +270,7 @@ internal static partial class Cli
             "spec" => Spec(args[1..], output),
             "story" or "stories" => Story(args[1..], output),
             "change" or "changes" => Change(args[1..], output),
+            "model" => Model(args[1..], output),
             "relation" => RelationCommand(args[1..], output),
             "rule" => RuleCommand(args[1..], output),
             "replica" => ReplicaCommand(args[1..], output),
@@ -4904,6 +4908,41 @@ internal static partial class Cli
         // The plan: the same commands, in order, on a copy of the system (without bin, obj, .git…), so a command that
         // needs an earlier one (a lifecycle after its state property, a service created in between) shows what will
         // really happen. The copy is thrown away.
+        var tasks = 0;
+        var result = OnCopy(change, (copy, simulated) =>
+        {
+            var steps = ExecuteChange(simulated, out tasks);
+            // Paths of the copy, absolute or relative (../stratum-plan-…), read as the system's.
+            var name = Path.GetFileName(copy);
+            var system = Path.GetFileName(Path.GetFullPath(change.Root).TrimEnd(Path.DirectorySeparatorChar));
+            return steps.Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal).Replace(name, system, StringComparison.Ordinal) }).ToList();
+        });
+        added = tasks;
+        return result;
+    }
+
+    /// <summary>
+    /// The services as the change's design leaves them: its commands run in order on a copy of the system, and each
+    /// service's stratum.json read there (folder relative to the system → its text). For the Studio's change mode.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> SimulateChange(SpecChange change, out IReadOnlyList<ChangePlanStep> steps)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        IReadOnlyList<ChangePlanStep> ran = [];
+        var definitions = OnCopy(change, (copy, simulated) =>
+        {
+            ran = ExecuteChange(simulated, out _);
+            return SpecChanges.Services(copy).ToDictionary(
+                s => s.RelativeDirectory.Replace('\\', '/'),
+                s => File.ReadAllText(Path.Combine(copy, s.RelativeDirectory, ServiceGenerator.DefinitionFileName)),
+                StringComparer.OrdinalIgnoreCase);
+        });
+        steps = ran;
+        return definitions;
+    }
+
+    private static T OnCopy<T>(SpecChange change, Func<string, SpecChange, T> run)
+    {
         var copy = Path.Combine(Path.GetTempPath(), "stratum-plan-" + Guid.NewGuid().ToString("N")[..10]);
         try
         {
@@ -4914,8 +4953,7 @@ internal static partial class Cli
                 Folder = Path.Combine(copy, Path.GetRelativePath(change.Root, change.Folder)),
                 Status = ChangeStatus.Planned,   // not to write a status in the copy for nothing
             };
-            var steps = ExecuteChange(simulated, out added);
-            return [.. steps.Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal) })];
+            return run(copy, simulated);
         }
         finally
         {
@@ -4928,6 +4966,71 @@ internal static partial class Cli
                 // a temporary folder: the system cleans it
             }
         }
+    }
+
+    /// <summary>
+    /// "stratum model apply --from &lt;stratum.json&gt;": the service becomes that whole definition, with the same plan as the
+    /// Studio's «Revisar y aplicar» (generated files, your new files, the services that listen to it). What the Studio's
+    /// change mode saves in a change (docs/cambios/ID/modelo/servicio.json) and its design applies.
+    /// </summary>
+    private static int Model(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]";
+        if (args.Length == 0 || args[0] != "apply")
+        {
+            throw new StratumException(usage);
+        }
+
+        string? from = null;
+        var path = ".";
+        var dryRun = false;
+        for (var i = 1; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--from":
+                    from = Value(args, ref i, args[i]);
+                    break;
+                case "--path":
+                    path = Value(args, ref i, args[i]);
+                    break;
+                case "--dry-run":
+                    dryRun = true;
+                    break;
+                default:
+                    throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        if (from is null)
+        {
+            throw new StratumException(usage);
+        }
+
+        var directory = Path.GetFullPath(path);
+        if (!File.Exists(Path.Combine(directory, ServiceGenerator.DefinitionFileName)))
+        {
+            throw new StratumException($"{directory} no es un servicio de Stratum (no tiene {ServiceGenerator.DefinitionFileName}).");
+        }
+
+        if (!File.Exists(from))
+        {
+            throw new StratumException($"No existe {from}.");
+        }
+
+        var current = ServicePlanner.Load(directory);
+        var updated = ServiceGenerator.Deserialize(File.ReadAllText(from));
+        var system = Path.GetDirectoryName(directory) is { } parent && Directory.Exists(parent)
+            ? AspireGenerator.Discover(parent).Select(s => s.Definition)
+            : [];
+        var plan = ServicePlanner.Plan(directory, current, updated, new GenerationOptions { Team = TeamTemplates.Find(directory) }, system: system);
+        PrintPlan(output, plan, dryRun);
+        if (!dryRun && plan.Changes.Count > 0)
+        {
+            plan.Apply();
+        }
+
+        return 0;
     }
 
     private static readonly HashSet<string> NotCopiedForPlan = new(StringComparer.OrdinalIgnoreCase)
@@ -4987,6 +5090,13 @@ internal static partial class Cli
                 if (other > 0 && !Path.IsPathRooted(words[other]))
                 {
                     words[other] = Path.Combine(change.Root, words[other]);
+                }
+
+                // model apply / new --from <file>: the file is the change's (docs/cambios/…), relative to the system too.
+                if (words.FirstOrDefault() is "model" or "new" && words.IndexOf("--from") is >= 0 and var fromAt && fromAt + 1 < words.Count
+                    && !Path.IsPathRooted(words[fromAt + 1]))
+                {
+                    words[fromAt + 1] = Path.Combine(change.Root, words[fromAt + 1]);
                 }
 
                 bool? already = null;
@@ -5141,6 +5251,11 @@ internal static partial class Cli
             foreach (var step in group)
             {
                 output.WriteLine($"    {step.Index + 1}. {step.Text}");
+                foreach (var detail in step.Details)
+                {
+                    output.WriteLine($"       · {detail.Text}");
+                }
+
                 output.WriteLine($"       {step.Command}");
             }
         }

@@ -117,6 +117,10 @@ internal sealed class McpTools(string root, string? packageSource)
             "Ejecuta los comandos de ## Modelo de diseno.md, cada uno en su servicio: sin apply, el plan (✔ ya en el modelo, + por aplicar); con apply, aplica los que faltan, añade a tareas.md (## Del plan) los archivos que hay que escribir y lo pasa a planificado. " + PlanNote,
             new JsonObject { ["change"] = Text("Id del cambio."), ["apply"] = Apply() },
             ["change"], ReadOnly: false),
+        new("spec_change_model", "El modelo que deja un cambio",
+            "Ejecuta el diseño del cambio sobre una copia del sistema (no toca nada) y devuelve, en JSON, el stratum.json de cada servicio tal como queda (carpeta → definición), y los pasos que fallarían. Lo usa el modo cambio del Studio.",
+            new JsonObject { ["change"] = Text("Id del cambio.") },
+            ["change"], ReadOnly: true),
         new("spec_change_analyze", "Coherencia de un cambio",
             "Comprueba el cambio sin IA: huecos por completar, requisitos sin escenario o sin servicio, escenarios sin test, servicios que no existen y que el diseño no crea, tareas que nombran un requisito que no está. Sin change, todos.",
             new JsonObject { ["change"] = Text("Id del cambio. Vacío: todos.") },
@@ -592,6 +596,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "story_status" => Run(["story", "status", Str(args, "story"), Str(args, "status"), "--path", root]),
             "spec_change_list" => Run(["change", "list", "--path", root, .. Flag(args, "all", "--all")]),
             "spec_change_get" => SpecChangeGet(Str(args, "change")),
+            "spec_change_model" => SpecChangeModel(Str(args, "change")),
             "spec_change_new" => Run(["change", "new", Str(args, "title"), "--path", root,
                 .. Optional(args, "services", "--services"), .. Optional(args, "why", "--why")]),
             "spec_change_plan" => Run(["change", "plan", Str(args, "change"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
@@ -1325,6 +1330,20 @@ internal sealed class McpTools(string root, string? packageSource)
         var output = new StringWriter();
         global::Stratum.Cli.Cli.Run([.. cli], output);
         return new(output.ToString().TrimEnd());
+    }
+
+    private ToolOutcome SpecChangeModel(string id)
+    {
+        var change = SpecChanges.Find(root, id);
+        var definitions = global::Stratum.Cli.Cli.SimulateChange(change, out var steps);
+        var services = new JsonObject();
+        foreach (var (folder, json) in definitions)
+        {
+            services[folder] = JsonNode.Parse(json);
+        }
+
+        var failed = new JsonArray([.. steps.Where(s => s.Failed).Select(s => (JsonNode)new JsonObject { ["command"] = s.Command, ["output"] = s.Output })]);
+        return new(new JsonObject { ["services"] = services, ["failed"] = failed }.ToJsonString());
     }
 
     private ToolOutcome SpecChangeGet(string id)

@@ -5,6 +5,7 @@ using Stratum.Core.Generation;
 using Stratum.Core.Model;
 using Stratum.Core.Templating;
 using Stratum.Studio.State;
+using static Stratum.Studio.Localization.I18n;
 
 namespace Stratum.Studio;
 
@@ -44,9 +45,9 @@ internal static class DesignerApi
     public static void Map(WebApplication app, StudioOptions options)
     {
         app.MapGet("/designer", () => Results.Content(Page(), "text/html; charset=utf-8"));
-        app.MapGet("/designer/api/model", () => Model(options.Workspace));
-        app.MapPost("/designer/api/preview", (ChangesDto body) => Plan(options, body, apply: false));
-        app.MapPost("/designer/api/save", (ChangesDto body) => Plan(options, body, apply: true));
+        app.MapGet("/designer/api/model", (string? change) => Model(options, change));
+        app.MapPost("/designer/api/preview", (ChangesDto body, string? change) => Plan(options, body, apply: false, change));
+        app.MapPost("/designer/api/save", (ChangesDto body, string? change) => Plan(options, body, apply: true, change));
         app.MapPost("/designer/api/layout", (LayoutDto body) => SaveLayout(options.Workspace, body));
     }
 
@@ -81,9 +82,26 @@ internal static class DesignerApi
     private static IReadOnlyList<DesignerService> Services(string workspace) =>
         [.. AspireGenerator.Discover(workspace).Select(s => new DesignerService(Path.GetFullPath(Path.Combine(workspace, s.RelativeDirectory)), s.Definition))];
 
-    private static ModelDto Model(string workspace)
+    /// <summary>
+    /// The services the designer works on: the system's, or (change mode, ?change=CAM-NN) as that change's design leaves
+    /// them. Then saving keeps the connections in the change instead of writing the code.
+    /// </summary>
+    private static IReadOnlyList<(string Relative, ServiceDefinition Definition)> Discovered(StudioOptions options, string? change)
     {
-        var services = AspireGenerator.Discover(workspace);
+        if (string.IsNullOrWhiteSpace(change))
+        {
+            return [.. AspireGenerator.Discover(options.Workspace).Select(s => (s.RelativeDirectory, s.Definition))];
+        }
+
+        var tools = options.Tools ?? throw new StratumException(L("El modo cambio necesita las herramientas de Stratum (abre el Studio con stratum studio).",
+            "Change mode needs Stratum's tools (open the Studio with stratum studio)."));
+        return [.. ChangeModel.Load(tools, change).Services.Select(s => (s.Directory, s.Definition))];
+    }
+
+    private static ModelDto Model(StudioOptions options, string? change)
+    {
+        var workspace = options.Workspace;
+        var services = Discovered(options, change).Select(s => new { RelativeDirectory = s.Relative, s.Definition }).ToList();
         var problems = EventMap.Build(services.Select(s => s.Definition)).Where(r => r.Problem is not null).ToDictionary(r => r.Topic, r => r.Problem);
         var layout = DesignerLayout.Load(workspace);
         return new ModelDto(
@@ -120,12 +138,34 @@ internal static class DesignerApi
         return Results.NoContent();
     }
 
-    private static IResult Plan(StudioOptions options, ChangesDto body, bool apply)
+    private static IResult Plan(StudioOptions options, ChangesDto body, bool apply, string? change = null)
     {
         var workspace = options.Workspace;
-        var plan = EventDesigner.Plan(Services(workspace), body.Changes ?? [], new GenerationOptions { Team = TeamTemplates.Find(workspace) });
+        var services = string.IsNullOrWhiteSpace(change)
+            ? Services(workspace)
+            : [.. Discovered(options, change).Select(s => new DesignerService(Path.GetFullPath(Path.Combine(workspace, s.Relative)), s.Definition))];
+        var plan = EventDesigner.Plan(services, body.Changes ?? [], new GenerationOptions { Team = TeamTemplates.Find(workspace) });
         var saved = false;
-        if (apply && plan.Errors.Count == 0)
+        if (apply && plan.Errors.Count == 0 && !string.IsNullOrWhiteSpace(change))
+        {
+            // Change mode: each service's definition goes to the change; the system isn't touched.
+            var spec = SpecChanges.Find(workspace, change);
+            foreach (var service in plan.Services.Where(s => s.Updated is not null))
+            {
+                var relative = Path.GetRelativePath(workspace, service.Directory);
+                var isNew = !File.Exists(Path.Combine(service.Directory, "stratum.json"));
+                ChangeDesign.Stage(spec, relative, service.Updated!, isNew);
+                spec = SpecChanges.Find(workspace, change);
+            }
+
+            if (body.Layout is not null)
+            {
+                DesignerLayout.Update(workspace, l => l.Services = body.Layout);
+            }
+
+            saved = true;
+        }
+        else if (apply && plan.Errors.Count == 0)
         {
             foreach (var service in plan.Services)
             {

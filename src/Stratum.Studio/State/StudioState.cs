@@ -190,7 +190,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
     public void Reload()
     {
-        Services = [.. Discover()];
+        Services = simulated ?? [.. Discover()];
         Team = TeamTemplates.Find(Workspace);   // picks up templates edited while the Studio is open
     }
 
@@ -245,7 +245,15 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     public void Open(WorkspaceService service)
     {
         Current = ServiceDraft.ForExisting(service.Directory, service.Definition);
-        Current.UsesWiring = ServicePlanner.UsesStratumWiring(Path.Combine(Workspace, service.Directory), service.Definition);
+        try
+        {
+            Current.UsesWiring = ServicePlanner.UsesStratumWiring(Path.Combine(Workspace, service.Directory), service.Definition);
+        }
+        catch (Exception e) when (ChangeMode is not null && e is IOException or UnauthorizedAccessException or StratumException)
+        {
+            Current.UsesWiring = true;   // a service the change creates: not on disk yet
+        }
+
         SelectedEntity = Current.Entities.FirstOrDefault()?.Name;
         ExternalChangePending = false;
         opening = true;
@@ -397,6 +405,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         }
 
         Plan = null;
+        StagedChanges = [];
         Preview = [];
         var errors = new List<string>();
 
@@ -407,7 +416,13 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 var definition = BuildDefinition(draft, errors);
                 Preview = ServiceGenerator.Generate(definition, new GenerationOptions { Team = Team });
 
-                if (errors.Count == 0)
+                if (errors.Count == 0 && ChangeMode is not null)
+                {
+                    // In change mode nothing is written: what changes is said in words, against the design so far.
+                    var before = draft.IsNew ? null : Services.FirstOrDefault(s => s.Directory == draft.Directory)?.Definition;
+                    StagedChanges = ModelDiff.Compare(before, definition);
+                }
+                else if (errors.Count == 0)
                 {
                     Plan = draft.IsNew
                         ? ServicePlanner.NewService(Path.Combine(Workspace, draft.Directory), definition, PackageOptions())
@@ -1221,6 +1236,105 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
     private GenerationOptions PackageOptions() =>
         new() { LocalPackageSource = options.PackageSource ?? StratumPackages.LocalSource(), Team = Team };
+
+    // ---------- Change mode (0.90) ----------
+
+    /// <summary>The change the Studio is designing (its pages work on the model the change's design leaves), or null.</summary>
+    public sealed record ChangeModeInfo(string Id, string Title, IReadOnlyList<string> Failed);
+
+    /// <summary>
+    /// Change mode: the Studio shows the services as the change's design leaves them (run on a copy of the system) and
+    /// «Revisar y aplicar» keeps the service's definition in the change instead of writing the code. Nothing in the
+    /// system changes until the change's «Aplicar al modelo».
+    /// </summary>
+    public ChangeModeInfo? ChangeMode { get; private set; }
+
+    /// <summary>In change mode, what the open service's edits change, in words, against the design so far.</summary>
+    public IReadOnlyList<ModelChange> StagedChanges { get; private set; } = [];
+
+    private IReadOnlyList<WorkspaceService>? simulated;
+    private Stratum.Studio.Assistant.IStratumTools? changeTools;
+
+    /// <summary>Enters change mode for a change (or refreshes it): its design runs on a copy and the pages show the result.</summary>
+    public void EnterChangeMode(SpecChange change, Stratum.Studio.Assistant.IStratumTools tools)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(tools);
+        var (services, failed) = ChangeModel.Load(tools, change.Id);
+        var open = Current?.Directory;
+        simulated = [.. services.OrderBy(s => s.Directory, StringComparer.Ordinal)];
+        changeTools = tools;
+        ChangeMode = new ChangeModeInfo(change.Id, change.Title, failed);
+        Reload();
+        if ((Services.FirstOrDefault(s => s.Directory == open) ?? Services.FirstOrDefault()) is { } service)
+        {
+            Open(service);
+        }
+        else
+        {
+            Current = null;
+        }
+
+        Changed?.Invoke();
+    }
+
+    /// <summary>Leaves change mode: the pages show the system again (nothing was written to it).</summary>
+    public void ExitChangeMode()
+    {
+        var open = Current?.Directory;
+        simulated = null;
+        changeTools = null;
+        ChangeMode = null;
+        StagedChanges = [];
+        Reload();
+        if (Services.FirstOrDefault(s => s.Directory == open) is { } service)
+        {
+            Open(service);
+        }
+        else
+        {
+            Current = null;
+        }
+
+        Changed?.Invoke();
+    }
+
+    /// <summary>
+    /// Change mode's «Guardar en el cambio»: the open service's definition goes to the change (docs/cambios/ID/modelo/
+    /// servicio.json) and its design applies it (stratum model apply, or stratum new for a service it creates).
+    /// </summary>
+    public string StageCurrent()
+    {
+        if (ChangeMode is null || Current is not { } draft)
+        {
+            return string.Empty;
+        }
+
+        var errors = new List<string>();
+        var definition = BuildDefinition(draft, errors);
+        if (errors.Count > 0)
+        {
+            throw new StratumException(string.Join(" ", errors));
+        }
+
+        return StageDefinition(draft.Directory, definition, draft.IsNew);
+    }
+
+    /// <summary>Keeps a service's whole definition in the change being designed (see <see cref="StageCurrent"/>).</summary>
+    public string StageDefinition(string directory, ServiceDefinition definition, bool isNew)
+    {
+        ArgumentNullException.ThrowIfNull(directory);
+        ArgumentNullException.ThrowIfNull(definition);
+        if (ChangeMode is not { } mode || changeTools is not { } tools)
+        {
+            throw new StratumException(L("No hay ningún cambio en diseño.", "No change is being designed."));
+        }
+
+        var name = ChangeDesign.Stage(SpecChanges.Find(Workspace, mode.Id), directory, definition, isNew);
+        EnterChangeMode(SpecChanges.Find(Workspace, mode.Id), tools);
+        return L($"✔ Guardado en {mode.Id}: {name}. Tu sistema no ha cambiado; se aplica con «Aplicar al modelo» en el cambio.",
+                 $"✔ Saved in {mode.Id}: {name}. Your system hasn't changed; it's applied with «Apply to the model» in the change.");
+    }
 
     private IEnumerable<WorkspaceService> Discover()
     {

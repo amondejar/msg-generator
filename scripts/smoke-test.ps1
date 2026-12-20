@@ -437,6 +437,31 @@ public sealed partial class Product
         -and $packShow -like ('*1. Valor compuesto Weight: Grams (n' + [char]0x00FA + 'mero)*') -and $packShow -like '*2. Entidad Parcel: Code (texto), Weight (Weight)*') {
         Pass 'change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing'
     } else { $packPlan; $packAgain; Fail 'change plan (0.88)' }
+    # 0.90: change mode. The Studio keeps a service's whole model in the change (modelo/<servicio>.json) and the
+    # design applies it with "stratum model apply --from"; the system doesn't change until the plan is applied.
+    $null = Get-DotnetOutput $StratumDll change new 'Modelo del Studio' --services Catalog --path $cleanDocs
+    $modDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-modelo-del-studio' } | Select-Object -First 1).FullName
+    $modFolder = Split-Path $modDir -Leaf
+    $modId = ($modFolder -split '-')[0..1] -join '-'
+    $modEdit = Join-Path $Work 'model-edit'
+    if (Test-Path $modEdit) { Remove-Item $modEdit -Recurse -Force }
+    Copy-Item $cleanDocs $modEdit -Recurse
+    Invoke-Dotnet $StratumDll enum add Color --values 'Red, Green' --path $modEdit
+    $null = New-Item -ItemType Directory -Force (Join-Path $modDir 'modelo')
+    Copy-Item (Join-Path $modEdit 'stratum.json') (Join-Path $modDir 'modelo\catalog.json')
+    $modDesign = "# Dise" + [char]0x00F1 + "o $dot $modId`n`n## Modelo`n`n### Catalog`n`n$fence" + "bash`nstratum model apply --from docs/cambios/$modFolder/modelo/catalog.json`n$fence`n"
+    [System.IO.File]::WriteAllText((Join-Path $modDir 'diseno.md'), $modDesign)
+    $modShow = (Get-DotnetOutput $StratumDll change show $modId --path $cleanDocs) -join "`n"
+    Push-Location ([System.IO.Path]::GetTempPath())
+    try { $modPlan = (Get-DotnetOutput $StratumDll change plan $modId --path $cleanDocs) -join "`n" } finally { Pop-Location }
+    $modUntouched = ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -notmatch '"Color"'
+    Invoke-Dotnet $StratumDll change plan $modId --apply --path $cleanDocs
+    $modAgain = (Get-DotnetOutput $StratumDll model apply --from (Join-Path $modDir 'modelo\catalog.json') --path $cleanDocs --dry-run) -join "`n"
+    if ($modShow -like '*1. Modelo de Catalog editado en el Studio*' -and $modShow -like ('*' + [char]0x00B7 + ' a' + [char]0x00F1 + 'ade el enumerado Color (Red, Green)*') `
+        -and $modPlan -notlike ('*' + [char]0x2715 + '*') -and $modPlan -like '*1 cambio(s) por aplicar*' -and $modUntouched `
+        -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -match '"Color"' -and $modAgain -like '*Nada que cambiar*') {
+        Pass 'change mode: a model saved in the change is described in words, planned on a copy and applied once'
+    } else { $modShow; $modPlan; $modAgain; Fail 'change mode (0.90)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

@@ -24,6 +24,9 @@
   header { height: 56px; display: flex; align-items: center; gap: 14px; padding: 0 16px; background: var(--bar); border-bottom: 1px solid var(--line); }
   header h1 { font-size: 16px; margin: 0; }
   header .spacer { flex: 1; }
+  .change-bar { display: none; align-items: center; gap: 10px; padding: 7px 16px; background: #fef3c7; color: #78350f; border-bottom: 1px solid #f59e0b; font-size: 13px; }
+  .change-bar.on { display: flex; }
+  .change-bar b { font-weight: 700; }
   #status { font-size: 13px; color: var(--muted); }
   #status.dirty { color: var(--warn); }
   #app { display: grid; grid-template-columns: 300px 1fr; height: calc(100% - 56px); }
@@ -102,6 +105,7 @@
   <button class="btn" id="discard">{{Descartar::Discard}}</button>
   <button class="btn primary" id="save">{{Guardar y cerrar::Save and close}}</button>
 </header>
+<div class="change-bar" id="changeBar">● <span>{{Diseñando::Designing}} <b id="changeId"></b>: {{las conexiones se guardan en el cambio; tu sistema no cambia hasta «Aplicar al modelo».::connections are saved in the change; your system doesn't change until «Apply to the model».}}</span></div>
 <div id="app">
   <aside>
     <h3>{{Servicios::Services}}</h3>
@@ -143,6 +147,11 @@
   const $ = (id) => document.getElementById(id);
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const CARD_W = 250;
+  // Change mode (?change=CAM-NN): the services as the change's design leaves them; saving keeps it in the change.
+  const CHANGE = new URLSearchParams(location.search).get("change") || "";
+  const api = (path) => CHANGE ? `${path}?change=${encodeURIComponent(CHANGE)}` : path;
+  const SAVE_LABEL = CHANGE ? `{{Guardar en::Save in}} ${CHANGE}` : "{{Guardar y cerrar::Save and close}}";
+  if (CHANGE) { $("changeBar").classList.add("on"); $("changeId").textContent = CHANGE; $("save").textContent = SAVE_LABEL; }
 
   let model = null;              // what the server says (as saved)
   let changes = [];              // pending: {kind, publisher, entity, event, consumer}
@@ -211,7 +220,7 @@
 
   // ---------- server ----------
   async function load() {
-    const response = await fetch("/designer/api/model", { cache: "no-store" });
+    const response = await fetch(api("/designer/api/model"), { cache: "no-store" });
     model = await response.json();
     const firstTime = model.layout == null;   // an empty layout is a canvas left empty on purpose
     layout = model.layout || {};
@@ -229,7 +238,7 @@
     clearTimeout(planTimer);
     if (changes.length === 0) { lastPlan = null; renderPlan(); return; }
     planTimer = setTimeout(async () => {
-      const response = await fetch("/designer/api/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ changes, layout: null }) });
+      const response = await fetch(api("/designer/api/preview"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ changes, layout: null }) });
       lastPlan = await response.json();
       renderPlan();
     }, 250);
@@ -238,7 +247,7 @@
   async function save() {
     $("save").disabled = true;
     try {
-      const response = await fetch("/designer/api/save", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ changes, layout }) });
+      const response = await fetch(api("/designer/api/save"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ changes, layout }) });
       const result = await response.json();
       if (!result.saved) {
         lastPlan = result; renderPlan();
@@ -253,7 +262,7 @@
       }
       window.close();
       // Still here (not opened by the Studio): stay and show the saved state.
-      setTimeout(async () => { toast("{{Guardado. Ya puedes cerrar esta ventana.::Saved. You can close this window now.}}"); await load(); }, 300);
+      setTimeout(async () => { toast(CHANGE ? `{{Guardado en::Saved in}} ${CHANGE}. {{Ya puedes cerrar esta ventana.::You can close this window now.}}` : "{{Guardado. Ya puedes cerrar esta ventana.::Saved. You can close this window now.}}"); await load(); }, 300);
     } catch (e) {
       toast("{{No se pudo guardar: ::Couldn't save: }}" + e.message, true);
     } finally {
@@ -270,7 +279,7 @@
     const pending = changes.length > 0;
     $("status").textContent = pending ? `● ${changes.length} {{cambio(s) sin guardar::unsaved change(s)}}` : "{{Sin cambios::No changes}}";
     $("status").className = pending ? "dirty" : "";
-    $("save").textContent = pending ? "{{Guardar y cerrar::Save and close}}" : "{{Cerrar::Close}}";
+    $("save").textContent = pending ? SAVE_LABEL : "{{Cerrar::Close}}";
     $("save").disabled = !!(lastPlan && lastPlan.errors && lastPlan.errors.length && changes.length);
   }
 

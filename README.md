@@ -1966,7 +1966,22 @@ Cada formulario escribe en `diseno.md` los comandos que tocan, en el orden en qu
 tocan (y activa la mensajería si hace falta). La vista **diseno.md** enseña lo mismo como comandos, para git, la CLI y
 el MCP, y `stratum change show` también lo cuenta en palabras.
 
+Desde la 0.90, **el Studio entero trabaja dentro de un cambio** (modo cambio). En **Cambios › Diseño**, **Editar en el
+Studio** abre las pantallas de siempre (entidades, datos, reglas, estados…) sobre el modelo tal como lo deja el diseño
+del cambio, calculado sobre una copia del sistema. Una barra ámbar recuerda en qué cambio estás:
+
+- **Guardar en CAM-NN** (en lugar de «Revisar y aplicar») enseña en palabras lo que cambias y guarda el modelo entero
+  del servicio en el cambio (`docs/cambios/CAM-NN-…/modelo/<servicio>.json`). En el diseño queda un solo paso,
+  `stratum model apply --from …` (o `stratum new --from …` para un servicio que crea el cambio), que la lista cuenta en
+  palabras. Guardar otra vez sustituye ese paso, no lo repite.
+- **Conexiones** abre el diseñador de eventos con el mismo modelo: conectar un evento lo guarda en el cambio.
+- Tu sistema no cambia hasta **Aplicar al modelo** en el cambio. **Salir del modo cambio** vuelve al sistema tal cual.
+
+Fuera del Studio, `stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]` aplica un modelo entero a
+un servicio, con el mismo plan que el resto de comandos.
+
 Para la IA: el servidor MCP tiene `spec_change_list`, `spec_change_get`, `spec_change_new`, `spec_change_plan`,
+`spec_change_model` (el modelo de cada servicio tal como lo deja el diseño),
 `spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y el prompt **implement_change**.
 **Copiar para Claude Code** deja en el portapapeles el prompt del cambio: pégalo en tu Claude Code (con tu cuenta, Pro o
 Max) con el MCP de Stratum configurado (`stratum mcp config`). Stratum no inicia sesión en tu cuenta de Claude: el
@@ -2283,4 +2298,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 85. ✅ Cambios más guiados (0.87): un servicio creado por un cambio entra solo en el AppHost; la coherencia avisa de comandos de servicio bajo `### sistema` y de títulos con espacios; el plan dice qué fallaría; Archivar dice qué falta; el diseñador de eventos dibuja las réplicas.
 86. ✅ Plan fiable (0.88): simulado en orden sobre una copia del sistema, bloques de un servicio repetidos en su sitio, aplicar dos veces no cambia nada y `subscribe`/`replica add` buscan el otro servicio desde el sistema.
 87. ✅ Diseño sin comandos (0.89): la pestaña Diseño como lista por servicio, en palabras, y formularios en un panel lateral para servicios, entidades, datos, listas de valores, valores compuestos, acciones con sus estados, reglas, avisos, escuchas y réplicas.
+88. ✅ Modo cambio (0.90): el Studio y el diseñador de eventos trabajan sobre el modelo del cambio; guardar deja el modelo del servicio en el cambio (`stratum model apply --from`) y el sistema no cambia hasta aplicarlo.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
