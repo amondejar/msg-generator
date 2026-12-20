@@ -1,0 +1,38 @@
+@* Rows of fields for the design's forms (0.89): name, type from a list, optional. Used for an entity's fields, a
+   composite value's, the new fields of an entity and the data an action asks for. *@
+<div class="field">
+    @Label
+    @foreach (var row in Rows)
+    {
+        <div class="field-row">
+            <input type="text" placeholder="@L("Nombre", "Name")" aria-label="@L("Nombre del dato", "Field name")" @bind="row.Name" @bind:event="oninput" />
+            <select aria-label="@L("Tipo", "Type")" @bind="row.Type">
+                @foreach (var (type, name) in Types)
+                {
+                    <option value="@type">@name</option>
+                }
+            </select>
+            <label class="check" title="@L("Puede quedar vacío", "Can be empty")"><input type="checkbox" @bind="row.Optional" /> @L("opcional", "optional")</label>
+            <button type="button" class="icon-x" aria-label="@L("Quitar este dato", "Remove this field")" @onclick="() => Rows.Remove(row)">✕</button>
+        </div>
+    }
+    <button type="button" class="btn add-btn" style="align-self: flex-start" @onclick="() => Rows.Add(new Row())">+ @L("Otro dato", "Another field")</button>
+</div>
+
+@code {
+    /// <summary>A field being written: its name, its type (stratum's name: string, decimal, an enum…) and whether it's optional.</summary>
+    public sealed class Row
+    {
+        public string Name { get; set; } = string.Empty;
+
+        public string Type { get; set; } = "string";
+
+        public bool Optional { get; set; }
+    }
+
+    [Parameter, EditorRequired] public List<Row> Rows { get; set; } = [];
+
+    [Parameter, EditorRequired] public IReadOnlyList<(string Type, string Name)> Types { get; set; } = [];
+
+    [Parameter] public string Label { get; set; } = string.Empty;
+}

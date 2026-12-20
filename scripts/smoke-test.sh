@@ -284,7 +284,7 @@ Escenario: Destacar un producto
 ```
 """
 open(p, "w").write(s)
-edit("diseno.md", '# stratum add entity Club --props "Name:string, City:string"', "stratum entity operation add Product Promote")
+open(os.path.join(d, "diseno.md"), "w").write("# Diseño\n\n## Modelo\n\n### Catalog\n\n```bash\nstratum entity operation add Product Promote\n```\n")
 edit("tareas.md", "- [ ] …", "- [ ] R1 · Mostrar los destacados primero")
 PY
 mkdir -p "$WORK/clean-docs/tests/Catalog.Api.Tests/Changes"
@@ -327,8 +327,10 @@ PACK_PLAN="$(cd / && "${MSG[@]}" change plan "$PACK_ID" --path "$WORK/clean-docs
 PACK_UNTOUCHED="$(grep -c '"Weight"' "$WORK/clean-docs/stratum.json" || true)"
 "${MSG[@]}" change plan "$PACK_ID" --apply --path "$WORK/clean-docs" >/dev/null
 PACK_AGAIN_CODE=0; PACK_AGAIN="$("${MSG[@]}" change plan "$PACK_ID" --apply --path "$WORK/clean-docs")" || PACK_AGAIN_CODE=$?
+PACK_SHOW="$("${MSG[@]}" change show "$PACK_ID" --path "$WORK/clean-docs")"   # 0.89: each step in words
 [[ "$PACK_PLAN" != *"✕"* && "$PACK_PLAN" == *"2 cambio(s) por aplicar"* && "$PACK_UNTOUCHED" == 0 \
-   && "$(grep -c '"Parcel"' "$WORK/clean-docs/stratum.json")" -ge 1 && "$PACK_AGAIN_CODE" == 0 && "$PACK_AGAIN" == *"tiene lo que pide el cambio"* ]] \
+   && "$(grep -c '"Parcel"' "$WORK/clean-docs/stratum.json")" -ge 1 && "$PACK_AGAIN_CODE" == 0 && "$PACK_AGAIN" == *"tiene lo que pide el cambio"* \
+   && "$PACK_SHOW" == *"1. Valor compuesto Weight: Grams (número)"* && "$PACK_SHOW" == *"2. Entidad Parcel: Code (texto), Weight (Weight)"* ]] \
   && pass "change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing" \
   || { echo "$PACK_PLAN"; echo "$PACK_AGAIN"; fail "change plan (0.88)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null

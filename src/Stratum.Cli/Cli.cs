@@ -5134,13 +5134,14 @@ internal static partial class Cli
         }
 
         output.WriteLine();
-        output.WriteLine($"Diseño: {change.Model.Sum(g => g.Commands.Count)} comando(s) → stratum change plan {change.Id}");
-        foreach (var group in change.Model)
+        output.WriteLine($"Diseño: {change.Model.Sum(g => g.Commands.Count)} paso(s) → stratum change plan {change.Id}");
+        foreach (var group in ChangeDesign.Steps(change).GroupBy(st => st.Service ?? SpecChanges.SystemGroup))
         {
-            output.WriteLine($"  {group.Service ?? SpecChanges.SystemGroup}");
-            foreach (var command in group.Commands)
+            output.WriteLine($"  {group.Key}");
+            foreach (var step in group)
             {
-                output.WriteLine($"    · {command}");
+                output.WriteLine($"    {step.Index + 1}. {step.Text}");
+                output.WriteLine($"       {step.Command}");
             }
         }
 

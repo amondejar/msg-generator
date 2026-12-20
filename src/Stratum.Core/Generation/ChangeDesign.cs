@@ -1,0 +1,524 @@
+using System.Globalization;
+using System.Text;
+using Stratum.Core.Model;
+
+namespace Stratum.Core.Generation;
+
+/// <summary>One model command of a change's design, with what it does in words (0.89: the design as a list).</summary>
+/// <param name="Index">Its place among the design's commands (0 first), to remove it.</param>
+/// <param name="Service">The service it's for (its ### heading); null: the system.</param>
+/// <param name="Kind">service, messaging, entity, properties, values, valueobject, action, states, publish, listen, replica, rule, other.</param>
+public sealed record DesignStep(int Index, string? Service, string Command, string Kind, string Text);
+
+/// <summary>An entity as the design leaves it: the model's, plus what earlier steps of the design do to it.</summary>
+public sealed record DesignEntity(string Name, IReadOnlyList<PropertyDefinition> Properties, IReadOnlyList<string> Operations, LifecycleDefinition? Lifecycle, bool Publishes);
+
+/// <summary>A service as the design leaves it (for the forms' lists): one that exists, or one the design creates.</summary>
+public sealed record DesignService(
+    string Name,
+    bool IsNew,
+    bool Messaging,
+    string? Architecture,
+    IReadOnlyList<DesignEntity> Entities,
+    IReadOnlyDictionary<string, IReadOnlyList<string>> Enums,
+    IReadOnlyList<string> ValueObjects,
+    IReadOnlyList<(string Entity, string Event)> Published);
+
+/// <summary>
+/// The design of a change without writing commands (0.89): its steps in words, the services and entities they leave for
+/// the forms, and adding or removing a step in diseno.md (each one under its ### service, in order).
+/// </summary>
+public static class ChangeDesign
+{
+    private static readonly Dictionary<string, string> TypeNames = new(StringComparer.Ordinal)
+    {
+        ["string"] = "texto",
+        ["int"] = "número",
+        ["long"] = "número grande",
+        ["decimal"] = "importe",
+        ["bool"] = "sí/no",
+        ["guid"] = "identificador",
+        ["date"] = "fecha",
+        ["datetime"] = "fecha y hora",
+    };
+
+    /// <summary>The basic types of a property, with their names in Spanish: (type, name).</summary>
+    public static IReadOnlyList<(string Type, string Name)> BasicTypes => [.. TypeNames.Select(t => (t.Key, t.Value))];
+
+    /// <summary>A property's type in words: "texto", "fecha y hora", "OrderStatus"…</summary>
+    public static string TypeName(string type) => TypeNames.TryGetValue(type, out var name) ? name : type;
+
+    /// <summary>The design's model commands, in order, with what each one does.</summary>
+    public static IReadOnlyList<DesignStep> Steps(SpecChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var steps = new List<DesignStep>();
+        foreach (var group in change.Model)
+        {
+            foreach (var command in group.Commands)
+            {
+                var (kind, text) = Describe(command);
+                steps.Add(new DesignStep(steps.Count, group.Service, command, kind, text));
+            }
+        }
+
+        return steps;
+    }
+
+    /// <summary>
+    /// The services as the design leaves them: those of the system, with what the design's steps add (a service it creates,
+    /// entities, properties, value lists, actions, states). Only what the forms need, not the whole model.
+    /// </summary>
+    public static IReadOnlyList<DesignService> Services(SpecChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var services = new List<Working>();
+        foreach (var existing in SpecChanges.Services(change.Root))
+        {
+            var d = existing.Definition;
+            services.Add(new Working(SpecChanges.ServiceName(existing), false)
+            {
+                Messaging = d.Messaging is not null,
+                Architecture = d.Architecture,
+                Entities = d.Entities.Select(e => new WorkingEntity(e.Name)
+                {
+                    Properties = [.. e.Properties],
+                    Operations = [.. (e.Operations ?? []).Select(o => o.Name)],
+                    Lifecycle = e.Lifecycle,
+                    Publishes = e.Publishes,
+                    PublishedOperations = [.. (e.Operations ?? []).Where(o => o.Publishes).Select(o => o.Event)],
+                }).ToList(),
+                Enums = (d.Enums ?? []).ToDictionary(e => e.Name, e => e.Values.ToList(), StringComparer.Ordinal),
+                ValueObjects = [.. d.ValueObjects.Select(v => v.Name)],
+            });
+        }
+
+        foreach (var group in change.Model)
+        {
+            foreach (var command in group.Commands)
+            {
+                try
+                {
+                    Fold(services, group.Service, Tokens(command));
+                }
+                catch (StratumException)
+                {
+                    // a step the forms can't read: the plan says what's wrong with it
+                }
+            }
+        }
+
+        return [.. services.Select(s => new DesignService(
+            s.Name, s.IsNew, s.Messaging, s.Architecture,
+            [.. s.Entities.Select(e => new DesignEntity(e.Name, e.Properties, e.Operations, e.Lifecycle, e.Publishes))],
+            s.Enums.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)e.Value, StringComparer.Ordinal),
+            s.ValueObjects,
+            [.. s.Entities.SelectMany(e => (e.Publishes ? Subscription.Events : []).Concat(e.PublishedOperations.Select(p => p.StartsWith(e.Name, StringComparison.Ordinal) ? p[e.Name.Length..] : p)).Select(ev => (e.Name, ev)))]))];
+    }
+
+    /// <summary>
+    /// Adds steps to the design: under the last ### heading if it's the same service (null: ### sistema), or under a new one
+    /// at the end of ## Modelo. So the design keeps the order in which they were added, which is the order they run in.
+    /// </summary>
+    public static void Add(SpecChange change, string? service, IEnumerable<string> commands)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(commands);
+        var added = commands.Select(c => c.Trim()).Where(c => c.StartsWith("stratum ", StringComparison.Ordinal)).ToList();
+        if (added.Count == 0)
+        {
+            return;
+        }
+
+        var file = Path.Combine(change.Folder, "diseno.md");
+        var lines = (File.Exists(file) ? File.ReadAllText(file) : $"# Diseño · {change.Id}\n").Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var heading = service ?? SpecChanges.SystemGroup;
+
+        var model = lines.FindIndex(l => string.Equals(l.Trim(), "## Modelo", StringComparison.OrdinalIgnoreCase));
+        if (model < 0)
+        {
+            var decisions = lines.FindIndex(l => l.TrimStart().StartsWith("## ", StringComparison.Ordinal));
+            model = decisions < 0 ? lines.Count : decisions;
+            lines.InsertRange(model, ["## Modelo", ""]);
+        }
+
+        var end = lines.FindIndex(model + 1, l => l.TrimStart().StartsWith("## ", StringComparison.Ordinal));
+        if (end < 0)
+        {
+            end = lines.Count;
+        }
+
+        // The last ### heading of ## Modelo that has a command after it: the block the commands go on.
+        var lastHeading = -1;
+        for (var i = model + 1; i < end; i++)
+        {
+            if (lines[i].TrimStart().StartsWith("### ", StringComparison.Ordinal))
+            {
+                lastHeading = i;
+            }
+        }
+
+        var sameBlock = lastHeading >= 0 && string.Equals(lines[lastHeading].Trim()[4..].Trim(), heading, StringComparison.OrdinalIgnoreCase);
+        if (sameBlock)
+        {
+            // after its last command (or inside its fence, before it closes)
+            var insert = -1;
+            var inFence = false;
+            for (var i = lastHeading + 1; i < end; i++)
+            {
+                var trimmed = lines[i].Trim();
+                if (trimmed.StartsWith("```", StringComparison.Ordinal))
+                {
+                    if (inFence)
+                    {
+                        insert = i;   // the closing fence: the commands go before it
+                    }
+
+                    inFence = !inFence;
+                }
+                else if (trimmed.TrimStart('-', '*').Trim().Trim('`').StartsWith("stratum ", StringComparison.Ordinal) && !inFence)
+                {
+                    insert = i + 1;
+                }
+            }
+
+            if (insert >= 0)
+            {
+                lines.InsertRange(insert, added);
+                Write(file, lines);
+                return;
+            }
+        }
+
+        var at = end;
+        while (at > model + 1 && lines[at - 1].Trim().Length == 0)
+        {
+            at--;
+        }
+
+        lines.InsertRange(at, ["", $"### {heading}", "", "```bash", .. added, "```", ""]);
+        Write(file, lines);
+    }
+
+    /// <summary>Removes the design's step number <paramref name="index"/> (as <see cref="Steps"/> counts them).</summary>
+    public static bool Remove(SpecChange change, int index)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var file = Path.Combine(change.Folder, "diseno.md");
+        if (!File.Exists(file))
+        {
+            return false;
+        }
+
+        var lines = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
+        var count = 0;
+        var inside = false;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.StartsWith("## ", StringComparison.Ordinal))
+            {
+                inside = string.Equals(line[3..].Trim(), "Modelo", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+
+            if (!inside || !line.TrimStart('-', '*').Trim().Trim('`').Trim().StartsWith("stratum ", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (count++ == index)
+            {
+                lines.RemoveAt(i);
+                Write(file, lines);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The text of ## Decisiones (or empty).</summary>
+    public static string Decisions(SpecChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var file = Path.Combine(change.Folder, "diseno.md");
+        if (!File.Exists(file))
+        {
+            return string.Empty;
+        }
+
+        var text = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var start = text.IndexOf("\n## Decisiones", StringComparison.OrdinalIgnoreCase);
+        if (start < 0)
+        {
+            return string.Empty;
+        }
+
+        var body = text[(text.IndexOf('\n', start + 1) + 1)..];
+        var next = body.IndexOf("\n## ", StringComparison.Ordinal);
+        return (next < 0 ? body : body[..next]).Trim();
+    }
+
+    /// <summary>A command line as words: "…" or '…' keep their spaces.</summary>
+    public static IReadOnlyList<string> Tokens(string command)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        var words = new List<string>();
+        var current = new StringBuilder();
+        char? quote = null;
+        var any = false;
+        foreach (var c in command)
+        {
+            if (quote is not null)
+            {
+                if (c == quote)
+                {
+                    quote = null;
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            else if (c is '"' or '\'')
+            {
+                quote = c;
+                any = true;
+            }
+            else if (char.IsWhiteSpace(c))
+            {
+                if (current.Length > 0 || any)
+                {
+                    words.Add(current.ToString());
+                    current.Clear();
+                    any = false;
+                }
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        if (current.Length > 0 || any)
+        {
+            words.Add(current.ToString());
+        }
+
+        return words;
+    }
+
+    /// <summary>A value for a command line: in quotes if it has spaces or commas.</summary>
+    public static string Quote(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || c is ',' or ';' or '>' or '<' or '|')
+            ? $"\"{value.Replace("\"", string.Empty, StringComparison.Ordinal)}\""
+            : value;
+    }
+
+    private static (string Kind, string Text) Describe(string command)
+    {
+        var w = Tokens(command).Skip(1).ToList();   // without "stratum"
+        string? Option(string name) => w.IndexOf(name) is >= 0 and var i && i + 1 < w.Count ? w[i + 1] : null;
+        string Arg(int i) => i < w.Count ? w[i] : "?";
+        string Props(string? spec) => spec is null ? string.Empty : string.Join(", ", spec.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .Select(p => p.Split(':', 2) is [var n, var t] ? $"{n} ({TypeName(t.TrimEnd('?'))}{(t.EndsWith('?') ? ", opcional" : string.Empty)})" : p));
+
+        return (Arg(0), Arg(1)) switch
+        {
+            ("new", var name) => ("service", $"Servicio nuevo {name}{(Option("-o") ?? Option("--output")) switch { { } o => $" (carpeta {o})", _ => string.Empty }}"),
+            ("messaging", "on") => ("messaging", $"Habla con otros servicios ({Option("--broker") ?? "kafka"})"),
+            ("add", "entity") => ("entity", $"Entidad {Arg(2)}: {Props(Option("--props"))}"),
+            ("entity", "update") => ("properties", $"Datos de {Arg(2)}: {Props(Option("--props"))}"),
+            ("entity", "operation") when Arg(2) == "add" => ("action",
+                $"Acción {Arg(4)} en {Arg(3)}{(Option("--params") is { } p ? $" · pide {Props(p)}" : string.Empty)}{(w.Contains("--publish") ? " · avisa a otros servicios" : string.Empty)}"),
+            ("entity", "lifecycle") => ("states", $"Estados de {Arg(2)} ({Option("--state") ?? "?"}): {string.Join(" · ", Transitions(w))}"),
+            ("enum", "add") => ("values", $"Lista de valores {Arg(2)}: {Option("--values")}"),
+            ("enum", "update") => ("values", $"Lista de valores {Arg(2)}: {Option("--values")}"),
+            ("valueobject", "add") => ("valueobject", $"Valor compuesto {Arg(2)}: {Props(Option("--props"))}"),
+            ("events", "on") => ("publish", $"Avisa de altas, cambios y bajas de {string.Join(", ", w.Skip(2).TakeWhile(x => !x.StartsWith("--", StringComparison.Ordinal)))}"),
+            ("subscribe", var publisher) => ("listen", $"Escucha {Arg(2)} de {publisher}"),
+            ("replica", "add") => ("replica", $"Copia de {Arg(3)} de {Arg(2)}{(Option("--fields") is { } f ? $": {f}" : string.Empty)}"),
+            ("rule", "set") => ("rule", $"Regla de {Arg(2)}: {RuleText(w)}"),
+            _ => ("other", command),
+        };
+    }
+
+    private static IEnumerable<string> Transitions(IReadOnlyList<string> w)
+    {
+        for (var i = 0; i < w.Count - 1; i++)
+        {
+            if (w[i] == "--transition" && w[i + 1].Split(':', 2) is [var op, var path] && path.Split("->") is [var from, var to])
+            {
+                yield return $"{from.Trim()} ▸ {op.Trim()} ▸ {to.Trim()}";
+            }
+        }
+    }
+
+    private static string RuleText(IReadOnlyList<string> w)
+    {
+        var parts = new List<string>();
+        for (var i = 3; i < w.Count - 1; i += 2)
+        {
+            parts.Add(w[i] switch
+            {
+                "--min" => $"mínimo {w[i + 1]}",
+                "--max" => $"máximo {w[i + 1]}",
+                "--min-length" => $"al menos {w[i + 1]} letras",
+                "--max-length" => $"como mucho {w[i + 1]} letras",
+                "--format" => $"formato {w[i + 1]}",
+                "--pattern" => $"patrón {w[i + 1]}",
+                _ => $"{w[i]} {w[i + 1]}",
+            });
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    private static void Fold(List<Working> services, string? heading, IReadOnlyList<string> tokens)
+    {
+        var w = tokens.Skip(1).ToList();
+        string? Option(string name) => w.IndexOf(name) is >= 0 and var i && i + 1 < w.Count ? w[i + 1] : null;
+        if (w.Count < 2)
+        {
+            return;
+        }
+
+        if (w[0] == "new")
+        {
+#pragma warning disable CA1308 // a folder name, in lower case
+            var folder = Option("-o") ?? Option("--output") ?? w[1].ToLowerInvariant();
+#pragma warning restore CA1308
+            if (services.All(s => !string.Equals(s.Name, folder, StringComparison.OrdinalIgnoreCase)))
+            {
+                services.Add(new Working(folder, true) { Architecture = Option("--architecture") });
+            }
+
+            return;
+        }
+
+        var service = services.FirstOrDefault(s => string.Equals(s.Name, heading, StringComparison.OrdinalIgnoreCase));
+        if (service is null)
+        {
+            return;
+        }
+
+        var enums = service.Enums.Keys.ToList();
+        var types = service.ValueObjects;
+        WorkingEntity? Entity(string name) => service.Entities.FirstOrDefault(e => string.Equals(e.Name, name, StringComparison.Ordinal));
+        switch (w[0], w[1])
+        {
+            case ("messaging", "on"):
+                service.Messaging = true;
+                break;
+            case ("add", "entity") when w.Count > 2:
+                if (Entity(w[2]) is null)
+                {
+                    service.Entities.Add(new WorkingEntity(w[2]) { Properties = [.. PropertyTypes.Parse(Option("--props") ?? string.Empty, enums, types)] });
+                }
+
+                break;
+            case ("entity", "update") when w.Count > 2 && Entity(w[2]) is { } updated:
+                updated.Properties = [.. PropertyTypes.Parse(Option("--props") ?? string.Empty, enums, types)];
+                break;
+            case ("entity", "operation") when w.Count > 4 && w[2] == "add" && Entity(w[3]) is { } acting:
+                acting.Operations.Add(w[4]);
+                if (w.Contains("--publish"))
+                {
+                    acting.PublishedOperations.Add(Option("--event") ?? w[3] + Past(w[4]));
+                }
+
+                break;
+            case ("entity", "lifecycle") when w.Count > 2 && Entity(w[2]) is { } living && Option("--state") is { } state:
+                var transitions = new List<LifecycleTransition>();
+                for (var i = 0; i < w.Count - 1; i++)
+                {
+                    if (w[i] == "--transition" && w[i + 1].Split(':', 2) is [var op, var path] && path.Split("->") is [var from, var to])
+                    {
+                        transitions.Add(new LifecycleTransition { Operation = op.Trim(), From = [.. from.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)], To = to.Trim() });
+                    }
+                }
+
+                living.Lifecycle = new LifecycleDefinition { Property = state, Transitions = transitions };
+                break;
+            case ("enum", "add" or "update") when w.Count > 2:
+                service.Enums[w[2]] = [.. (Option("--values") ?? string.Empty).Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)];
+                break;
+            case ("valueobject", "add") when w.Count > 2:
+                if (!service.ValueObjects.Contains(w[2]))
+                {
+                    service.ValueObjects.Add(w[2]);
+                }
+
+                break;
+            case ("events", "on"):
+                foreach (var name in w.Skip(1).TakeWhile(x => !x.StartsWith("--", StringComparison.Ordinal)))
+                {
+                    if (Entity(name) is { } published)
+                    {
+                        published.Publishes = true;
+                    }
+                }
+
+                break;
+        }
+    }
+
+    // The event an operation publishes by default: Confirm → Confirmed, Cancel → Cancelled, Ship → Shipped…
+    private static string Past(string verb) =>
+        verb.EndsWith('e') ? verb + "d"
+        : verb.EndsWith("el", StringComparison.Ordinal) ? verb + "led"
+        : verb.EndsWith('y') && verb.Length > 1 && !"aeiou".Contains(verb[^2], StringComparison.Ordinal) ? verb[..^1] + "ied"
+        : verb + "ed";
+
+    private static void Write(string file, List<string> lines)
+    {
+        // no run of blank lines longer than one
+        var text = new StringBuilder();
+        var blank = 0;
+        foreach (var line in lines)
+        {
+            blank = line.Trim().Length == 0 ? blank + 1 : 0;
+            if (blank <= 1)
+            {
+                text.Append(line).Append('\n');
+            }
+        }
+
+        File.WriteAllText(file, text.ToString().TrimEnd() + "\n");
+    }
+
+    private sealed class Working(string name, bool isNew)
+    {
+        public string Name { get; } = name;
+
+        public bool IsNew { get; } = isNew;
+
+        public bool Messaging { get; set; }
+
+        public string? Architecture { get; set; }
+
+        public List<WorkingEntity> Entities { get; init; } = [];
+
+        public Dictionary<string, List<string>> Enums { get; init; } = new(StringComparer.Ordinal);
+
+        public List<string> ValueObjects { get; init; } = [];
+    }
+
+    private sealed class WorkingEntity(string name)
+    {
+        public string Name { get; } = name;
+
+        public List<PropertyDefinition> Properties { get; set; } = [];
+
+        public List<string> Operations { get; init; } = [];
+
+        public LifecycleDefinition? Lifecycle { get; set; }
+
+        public bool Publishes { get; set; }
+
+        public List<string> PublishedOperations { get; init; } = [];
+    }
+}

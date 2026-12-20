@@ -1,0 +1,571 @@
+@using Stratum.Core.Model
+
+@* The design of a change without writing commands (0.89): what it adds to the model, as a list grouped by service, and
+   a side panel with a short form for each kind of step. Each form writes its commands in diseno.md, in order, under the
+   service's ### heading (ChangeDesign.Add); the plan and "Aplicar al modelo" run them as always. *@
+<div class="design-builder stack" style="gap: 12px">
+    <div class="row add-row" role="toolbar" aria-label="@L("Añadir al diseño", "Add to the design")">
+        @foreach (var (kind, es, en) in Kinds)
+        {
+            <button type="button" class="btn add-btn" disabled="@(Change.Archived || NeedsService(kind))" @onclick="() => Open(kind)">+ @L(es, en)</button>
+        }
+    </div>
+
+    @if (Steps.Count == 0)
+    {
+        <div class="card stack">
+            <b>@L("El diseño está vacío.", "The design is empty.")</b>
+            <span class="hint">@(Services.Count == 0
+                ? L("El sistema no tiene servicios: empieza con «+ Servicio nuevo».", "The system has no services: start with «+ New service».")
+                : L("Añade lo que el cambio necesita con los botones de arriba: una entidad, un dato, una acción, escuchar un evento…", "Add what the change needs with the buttons above: an entity, a field, an action, listening to an event…"))</span>
+        </div>
+    }
+
+    @foreach (var group in Steps.GroupBy(s => s.Service ?? SpecChanges.SystemGroup))
+    {
+        var service = Services.FirstOrDefault(s => string.Equals(s.Name, group.Key, StringComparison.OrdinalIgnoreCase));
+        <section class="design-group">
+            <header class="row">
+                <b>@(group.Key == SpecChanges.SystemGroup ? L("Sistema", "System") : group.Key)</b>
+                @if (service?.IsNew == true)
+                {
+                    <span class="badge ok">@L("servicio nuevo", "new service")</span>
+                }
+                <span class="hint" style="margin-left: auto">@L($"{group.Count()} paso(s)", $"{group.Count()} step(s)")</span>
+            </header>
+            <ul class="design-steps">
+                @foreach (var step in group)
+                {
+                    <li>
+                        <span class="step-n" title="@L("Orden en el que se aplica", "Order it's applied in")">@(step.Index + 1)</span>
+                        <span class="step-kind">@KindName(step.Kind)</span>
+                        <span class="step-text">@step.Text<small class="mono hint">@step.Command</small></span>
+                        @if (!Change.Archived)
+                        {
+                            <button type="button" class="icon-x" title="@L("Quitar del diseño", "Remove from the design")" aria-label="@L($"Quitar el paso {step.Index + 1}", $"Remove step {step.Index + 1}")" @onclick="() => RemoveStep(step)">✕</button>
+                        }
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+
+    <div class="card stack" style="gap: 6px">
+        <div class="row" style="justify-content: space-between">
+            <b>@L("Decisiones", "Decisions") <span class="hint" style="font-weight: 400">@L("· texto libre, las escribes tú", "· free text, yours")</span></b>
+            <button type="button" class="link-btn" @onclick="EditFile">@L("Editar diseno.md", "Edit diseno.md")</button>
+        </div>
+        <span style="white-space: pre-wrap">@(Decisions.Length == 0 || Decisions.Contains("Lo que Stratum no decide", StringComparison.Ordinal) ? L("Todavía ninguna: qué se descartó y por qué.", "None yet: what was ruled out and why.") : Decisions)</span>
+    </div>
+</div>
+
+@if (kind is not null)
+{
+    <aside class="design-drawer" role="dialog" aria-modal="false" aria-label="@Title">
+        <header class="row">
+            <b>@Title</b>
+            <button type="button" class="icon-x" aria-label="@L("Cerrar", "Close")" @onclick="Close" style="margin-left: auto">✕</button>
+        </header>
+        <div class="drawer-body stack">
+            @if (kind != "service")
+            {
+                <label class="field">@ServiceLabel
+                    <select @bind="service" @bind:after="ServiceChanged">
+                        @foreach (var s in ServicesFor(kind))
+                        {
+                            <option value="@s.Name">@s.Name@(s.IsNew ? L(" (nuevo)", " (new)") : null)</option>
+                        }
+                    </select>
+                </label>
+            }
+
+            @switch (kind)
+            {
+                case "service":
+                    <label class="field">@L("Nombre del servicio", "Service name")
+                        <input type="text" placeholder="Payments" @bind="name" @bind:event="oninput" @bind:after="SuggestFolder" />
+                    </label>
+                    <label class="field">@L("Carpeta", "Folder")
+                        <input type="text" class="mono" placeholder="payments" @bind="folder" @bind:event="oninput" />
+                    </label>
+                    <label class="field">@L("Cómo se organiza el código", "How the code is organized")
+                        <select @bind="architecture">
+                            <option value="clean-ddd">@L("Por capas (clean + DDD): reglas de negocio ricas", "Layered (clean + DDD): rich business rules")</option>
+                            <option value="vertical-slice">@L("Por funcionalidades (vertical slice): más directo", "By feature (vertical slice): more direct")</option>
+                        </select>
+                    </label>
+                    <label class="check"><input type="checkbox" @bind="messaging" /> <span><b>@L("Hablará con otros servicios", "It will talk to other services")</b><br /><span class="hint">@L("Eventos por Kafka, con outbox e inbox.", "Events over Kafka, with outbox and inbox.")</span></span></label>
+                    break;
+
+                case "entity" or "valueobject":
+                    <label class="field">@(kind == "entity" ? L("Nombre (en singular)", "Name (singular)") : L("Nombre del valor compuesto", "Name of the composite value"))
+                        <input type="text" placeholder="@(kind == "entity" ? "Payment" : "Money")" @bind="name" @bind:event="oninput" />
+                    </label>
+                    @if (kind == "valueobject")
+                    {
+                        <span class="hint">@L("Un valor hecho de varios datos que van juntos (importe y moneda, calle y ciudad…). Se compara por valor y es válido desde que se crea.", "A value made of several fields that go together (amount and currency, street and city…). Compared by value and valid from creation.")</span>
+                    }
+                    <FieldRows Rows="rows" Types="TypeOptions" Label="@L("Datos", "Fields")" />
+                    break;
+
+                case "property":
+                    <EntitySelect Entities="Entities" @bind-Value="entity" />
+                    <FieldRows Rows="rows" Types="TypeOptions" Label="@L("Datos nuevos", "New fields")" />
+                    @if (CurrentEntity is { } extended)
+                    {
+                        <span class="hint">@L("Ya tiene: ", "Already has: ")@string.Join(", ", extended.Properties.Select(p => p.Name))</span>
+                    }
+                    break;
+
+                case "values":
+                    <label class="field">@L("Nombre de la lista", "List name")
+                        <input type="text" placeholder="PaymentStatus" @bind="name" @bind:event="oninput" />
+                    </label>
+                    <label class="field">@L("Valores, separados por comas", "Values, comma separated")
+                        <input type="text" placeholder="Pending, Captured, Failed" @bind="values" @bind:event="oninput" />
+                    </label>
+                    <span class="hint">@L("Úsala como tipo de un dato (un estado, una categoría): se guarda como texto.", "Use it as a field's type (a status, a category): it's stored as text.")</span>
+                    break;
+
+                case "action":
+                    <EntitySelect Entities="Entities" @bind-Value="entity" />
+                    <label class="field">@L("Nombre (lo que hace, en una palabra y en inglés)", "Name (what it does, one word)")
+                        <input type="text" placeholder="Refund" @bind="name" @bind:event="oninput" />
+                        <small class="hint">POST /…/{id}/@(name.Length == 0 ? "refund" : name.ToLowerInvariant())</small>
+                    </label>
+                    <FieldRows Rows="rows" Types="TypeOptions" Label="@L("Datos que pide", "Data it asks for")" />
+                    @if (StateProperty is { } state)
+                    {
+                        <div class="field">@L($"Cambia el estado ({state.Name})", $"Changes the status ({state.Name})")
+                            <div class="row chips"><span class="hint">@L("desde", "from")</span>
+                                @foreach (var value in StateValues)
+                                {
+                                    <button type="button" class="chip @(from.Contains(value) ? "on" : null)" aria-pressed="@(from.Contains(value) ? "true" : "false")" @onclick="() => ToggleFrom(value)">@value</button>
+                                }
+                            </div>
+                            <div class="row chips"><span class="hint">@L("a", "to")</span>
+                                <select @bind="to">
+                                    <option value="">@L("(no cambia el estado)", "(doesn't change the status)")</option>
+                                    @foreach (var value in StateValues)
+                                    {
+                                        <option value="@value">@value</option>
+                                    }
+                                    <option value="+">@L("+ un estado nuevo…", "+ a new status…")</option>
+                                </select>
+                                @if (to == "+")
+                                {
+                                    <input type="text" placeholder="Refunded" style="width: 140px" @bind="newState" @bind:event="oninput" />
+                                }
+                            </div>
+                        </div>
+                    }
+                    else if (CurrentEntity is not null)
+                    {
+                        <span class="hint">@L("Para que la acción cambie un estado, la entidad necesita un dato cuyo tipo sea una lista de valores (por ejemplo Status: PaymentStatus).", "For the action to change a status, the entity needs a field typed as a value list (e.g. Status: PaymentStatus).")</span>
+                    }
+                    <label class="check"><input type="checkbox" @bind="publish" /> <span><b>@L("Avisar a otros servicios", "Tell other services")</b><br /><span class="hint">@L("Lo publica por Kafka (outbox). Sin marcar, solo lo oye este servicio.", "Publishes it over Kafka (outbox). Unticked, only this service hears it.")</span></span></label>
+                    <div class="card stack" style="gap: 2px; font-size: 13px">
+                        <b>@L("Lo que genera Stratum", "What Stratum generates")</b>
+                        <span class="hint">· @L("el endpoint y su comando, y el evento", "the endpoint and its command, and the event")@(publish ? L(" (también para otros servicios)", " (also for other services)") : null)</span>
+                        @if (to.Length > 0)
+                        {
+                            <span class="hint">· @L("la comprobación del estado", "the status check")</span>
+                        }
+                        <span>· @L("y una tarea para ti: la regla, en ", "and a task for you: the rule, in ")<span class="mono">@(entity).@(name.Length == 0 ? "…" : name).cs</span></span>
+                    </div>
+                    break;
+
+                case "rule":
+                    <EntitySelect Entities="Entities" @bind-Value="entity" />
+                    @if (CurrentEntity is { } ruled)
+                    {
+                        <label class="field">@L("Dato", "Field")
+                            <select @bind="property">
+                                @foreach (var p in ruled.Properties.Where(p => p.Type is "string" or "int" or "long" or "decimal"))
+                                {
+                                    <option value="@p.Name">@p.Name (@ChangeDesign.TypeName(p.Type))</option>
+                                }
+                            </select>
+                        </label>
+                        @if (ruled.Properties.FirstOrDefault(p => p.Name == property) is { Type: "string" })
+                        {
+                            <div class="row" style="gap: 8px">
+                                <label class="field">@L("Al menos (letras)", "At least (letters)")<input type="number" min="0" @bind="minLength" /></label>
+                                <label class="field">@L("Como mucho", "At most")<input type="number" min="1" @bind="maxLength" /></label>
+                            </div>
+                            <label class="field">@L("Formato", "Format")
+                                <select @bind="format"><option value="">@L("cualquiera", "any")</option><option value="email">email</option><option value="url">url</option><option value="phone">@L("teléfono", "phone")</option></select>
+                            </label>
+                        }
+                        else
+                        {
+                            <div class="row" style="gap: 8px">
+                                <label class="field">@L("Mínimo", "Minimum")<input type="number" step="any" @bind="min" /></label>
+                                <label class="field">@L("Máximo", "Maximum")<input type="number" step="any" @bind="max" /></label>
+                            </div>
+                        }
+                        <span class="hint">@L("Se comprueba en la API (400), en el dominio y en la base de datos; los tests generados se ajustan solos.", "Checked by the API (400), the domain and the database; generated tests adjust themselves.")</span>
+                    }
+                    break;
+
+                case "publish":
+                    <EntitySelect Entities="Entities" @bind-Value="entity" />
+                    <span class="hint">@L("Publica que se crea, cambia o borra para que otros servicios puedan escucharlo o copiarlo.", "Publishes that it's created, changed or deleted so other services can listen to it or copy it.")</span>
+                    break;
+
+                case "listen":
+                    <label class="field">@L("De qué servicio", "From which service")
+                        <select @bind="publisher" @bind:after="PublisherChanged">
+                            @foreach (var s in Services.Where(s => s.Name != service))
+                            {
+                                <option value="@s.Name">@s.Name</option>
+                            }
+                        </select>
+                    </label>
+                    @if (PublisherService is { } pub)
+                    {
+                        @if (pub.Published.Count == 0)
+                        {
+                            <span class="hint">@L($"{pub.Name} no avisa de nada todavía: añade antes «Avisar de cambios» o una acción que avise a otros servicios.", $"{pub.Name} doesn't announce anything yet: first add «Announce changes» or an action that tells other services.")</span>
+                        }
+                        else
+                        {
+                            <label class="field">@L("Qué evento", "Which event")
+                                <select @bind="eventKey">
+                                    @foreach (var (en, ev) in pub.Published)
+                                    {
+                                        <option value="@($"{en}.{ev}")">@en @ev</option>
+                                    }
+                                </select>
+                            </label>
+                            <span class="hint">@L("Stratum crea su contrato y un handler tuyo (con inbox): lo que hace al recibirlo lo escribes tú, y aparecerá en Tareas.", "Stratum creates its contract and a handler of yours (with inbox): what it does lives in your code, and shows up in Tasks.")</span>
+                        }
+                    }
+                    break;
+
+                case "replica":
+                    <label class="field">@L("De qué servicio", "From which service")
+                        <select @bind="publisher" @bind:after="PublisherChanged">
+                            @foreach (var s in Services.Where(s => s.Name != service))
+                            {
+                                <option value="@s.Name">@s.Name</option>
+                            }
+                        </select>
+                    </label>
+                    @if (PublisherService is { } source)
+                    {
+                        <label class="field">@L("Qué entidad", "Which entity")
+                            <select @bind="replicaEntity">
+                                @foreach (var candidate in source.Entities.Where(x => x.Publishes))
+                                {
+                                    <option value="@candidate.Name">@candidate.Name</option>
+                                }
+                            </select>
+                        </label>
+                        @if (source.Entities.FirstOrDefault(e => e.Name == replicaEntity && e.Publishes) is { } copied)
+                        {
+                            <div class="field">@L("Qué datos copia", "Which fields it copies")
+                                <div class="row chips">
+                                    @foreach (var p in copied.Properties.Where(p => ChangeDesign.BasicTypes.Any(t => t.Type == p.Type) && p.References is null))
+                                    {
+                                        <button type="button" class="chip @(fields.Contains(p.Name) ? "on" : null)" aria-pressed="@(fields.Contains(p.Name) ? "true" : "false")" @onclick="() => ToggleField(p.Name)">@p.Name</button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <span class="hint">@L($"{source.Name} no avisa de cambios de ninguna entidad: añade antes «Avisar de cambios» en {source.Name}.", $"{source.Name} doesn't announce changes of any entity: first add «Announce changes» in {source.Name}.")</span>
+                        }
+                        <span class="hint">@L("Una copia local, al día con sus eventos: este servicio la consulta sin llamar al otro.", "A local copy, kept up to date by its events: this service reads it without calling the other.")</span>
+                    }
+                    break;
+            }
+
+            @if (Commands() is { Count: > 0 } preview)
+            {
+                <details class="hint"><summary>@L("Se anota en el diseño como", "Written in the design as")</summary><pre class="plan-out">@string.Join("\n", preview.Select(p => p.Command))</pre></details>
+            }
+
+            @if (error is not null)
+            {
+                <div class="msg err" role="alert">@error</div>
+            }
+        </div>
+        <footer class="row">
+            <button type="button" class="btn" @onclick="Close">@L("Cancelar", "Cancel")</button>
+            <button type="button" class="btn btn-primary" style="margin-left: auto" disabled="@(Commands().Count == 0)" @onclick="AddSteps">@L("Añadir al diseño", "Add to the design")</button>
+        </footer>
+    </aside>
+}
+
+@code {
+    [Parameter, EditorRequired] public SpecChange Change { get; set; } = null!;
+
+    /// <summary>The design changed on disk: the page reloads the change.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    /// <summary>"Edit diseno.md": the tab shows the file.</summary>
+    [Parameter] public EventCallback EditFileRequested { get; set; }
+
+    private static readonly (string Kind, string Es, string En)[] Kinds =
+    [
+        ("service", "Servicio nuevo", "New service"),
+        ("entity", "Entidad", "Entity"),
+        ("property", "Dato", "Field"),
+        ("values", "Lista de valores", "Value list"),
+        ("valueobject", "Valor compuesto", "Composite value"),
+        ("action", "Acción", "Action"),
+        ("rule", "Regla de un dato", "Field rule"),
+        ("publish", "Avisar de cambios", "Announce changes"),
+        ("listen", "Escuchar un evento", "Listen to an event"),
+        ("replica", "Copia de otro servicio", "Copy from another service"),
+    ];
+
+    private IReadOnlyList<DesignStep> Steps = [];
+    private IReadOnlyList<DesignService> Services = [];
+    private string Decisions = string.Empty;
+
+    private string? kind, error;
+    private string service = string.Empty, entity = string.Empty, name = string.Empty, folder = string.Empty, architecture = "clean-ddd";
+    private string values = string.Empty, to = string.Empty, newState = string.Empty, property = string.Empty, format = string.Empty;
+    private string publisher = string.Empty, eventKey = string.Empty, replicaEntity = string.Empty;
+    private bool messaging = true, publish = true;
+    private int? minLength, maxLength;
+    private decimal? min, max;
+    private readonly List<FieldRows.Row> rows = [];
+    private readonly HashSet<string> from = new(StringComparer.Ordinal);
+    private readonly HashSet<string> fields = new(StringComparer.Ordinal);
+
+    protected override void OnParametersSet()
+    {
+        Steps = ChangeDesign.Steps(Change);
+        Services = ChangeDesign.Services(Change);
+        Decisions = ChangeDesign.Decisions(Change);
+    }
+
+    private string Title => Kinds.FirstOrDefault(k => k.Kind == kind) is var (_, es, en) && es is not null ? L($"Añadir: {es.ToLowerInvariant()}", $"Add: {en.ToLowerInvariant()}") : string.Empty;
+
+    private string ServiceLabel => kind is "listen" or "replica" ? L("Servicio que escucha", "Service that listens") : L("Servicio", "Service");
+
+    private DesignService? CurrentService => Services.FirstOrDefault(s => s.Name == service);
+
+    private IReadOnlyList<DesignEntity> Entities => CurrentService?.Entities ?? [];
+
+    private DesignEntity? CurrentEntity => Entities.FirstOrDefault(e => e.Name == entity);
+
+    private DesignService? PublisherService => Services.FirstOrDefault(s => s.Name == publisher);
+
+    private PropertyDefinition? StateProperty =>
+        CurrentEntity is { } e
+            ? e.Properties.FirstOrDefault(p => p.Name == e.Lifecycle?.Property) ?? e.Properties.FirstOrDefault(p => p.Enum is not null)
+            : null;
+
+    private IReadOnlyList<string> StateValues =>
+        StateProperty?.Enum is { } enumName && CurrentService?.Enums.TryGetValue(enumName, out var list) == true ? list : [];
+
+    private IReadOnlyList<(string Type, string Name)> TypeOptions =>
+    [
+        .. ChangeDesign.BasicTypes,
+        .. (CurrentService?.Enums.Keys ?? []).Select(e => (e, L($"{e} (lista)", $"{e} (list)"))),
+        .. (CurrentService?.ValueObjects ?? []).Where(v => v != name).Select(v => (v, L($"{v} (valor compuesto)", $"{v} (composite value)"))),
+        .. Entities.Where(e => e.Name != name).Select(e => (e.Name, L($"{e.Name} (referencia)", $"{e.Name} (reference)"))),
+    ];
+
+    private bool NeedsService(string k) => k != "service" && Services.Count == 0;
+
+    private IEnumerable<DesignService> ServicesFor(string k) => k is "property" or "action" or "rule" or "publish"
+        ? Services.Where(s => s.Entities.Count > 0)
+        : Services;
+
+    private static string KindName(string kind) => kind switch
+    {
+        "service" => L("servicio", "service"),
+        "messaging" => L("mensajería", "messaging"),
+        "entity" => L("entidad", "entity"),
+        "properties" => L("datos", "fields"),
+        "values" => L("lista", "list"),
+        "valueobject" => L("valor", "value"),
+        "action" => L("acción", "action"),
+        "states" => L("estados", "states"),
+        "publish" => L("avisa", "announces"),
+        "listen" => L("escucha", "listens"),
+        "replica" => L("copia", "copy"),
+        "rule" => L("regla", "rule"),
+        _ => L("comando", "command"),
+    };
+
+    private void Open(string k)
+    {
+        kind = k;
+        error = null;
+        name = folder = values = to = newState = format = string.Empty;
+        minLength = maxLength = null;
+        min = max = null;
+        messaging = publish = true;
+        architecture = Services.GroupBy(s => s.Architecture).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key ?? "clean-ddd";
+        rows.Clear();
+        if (k is "entity" or "valueobject" or "property")
+        {
+            rows.Add(new FieldRows.Row());
+        }
+
+        from.Clear();
+        fields.Clear();
+        service = (ServicesFor(k).FirstOrDefault(s => Steps.LastOrDefault()?.Service == s.Name) ?? ServicesFor(k).FirstOrDefault())?.Name ?? string.Empty;
+        ServiceChanged();
+    }
+
+    private void Close() => kind = null;
+
+    private void ServiceChanged()
+    {
+        entity = Entities.FirstOrDefault()?.Name ?? string.Empty;
+        property = CurrentEntity?.Properties.FirstOrDefault(p => p.Type is "string" or "int" or "long" or "decimal")?.Name ?? string.Empty;
+        publisher = Services.FirstOrDefault(s => s.Name != service && (kind != "listen" || s.Published.Count > 0))?.Name ?? string.Empty;
+        PublisherChanged();
+    }
+
+    private void PublisherChanged()
+    {
+        eventKey = PublisherService?.Published.Select(p => $"{p.Entity}.{p.Event}").FirstOrDefault() ?? string.Empty;
+        replicaEntity = PublisherService?.Entities.FirstOrDefault(e => e.Publishes)?.Name ?? string.Empty;
+        fields.Clear();
+    }
+
+    private void SuggestFolder() => folder = name.ToLowerInvariant();
+
+    private void ToggleFrom(string value)
+    {
+        if (!from.Remove(value))
+        {
+            from.Add(value);
+        }
+    }
+
+    private void ToggleField(string value)
+    {
+        if (!fields.Remove(value))
+        {
+            fields.Add(value);
+        }
+    }
+
+    private string Spec(IEnumerable<FieldRows.Row> list) =>
+        string.Join(", ", list.Where(r => r.Name.Trim().Length > 0).Select(r => $"{r.Name.Trim()}:{r.Type}{(r.Optional ? "?" : string.Empty)}"));
+
+    // The commands the form writes, each with the service it's for (null: the system).
+    private List<(string? Service, string Command)> Commands()
+    {
+        var list = new List<(string?, string)>();
+        var q = ChangeDesign.Quote;
+        void Messaging(string forService)
+        {
+            if (Services.FirstOrDefault(s => s.Name == forService) is { Messaging: false })
+            {
+                list.Add((forService, "stratum messaging on --broker kafka"));
+            }
+        }
+
+        switch (kind)
+        {
+            case "service" when name.Trim().Length > 0 && folder.Trim().Length > 0:
+                list.Add((null, $"stratum new {name.Trim()} -o {folder.Trim()} --architecture {architecture}"));
+                if (messaging)
+                {
+                    list.Add((folder.Trim(), "stratum messaging on --broker kafka"));
+                }
+
+                break;
+            case "entity" when name.Trim().Length > 0 && Spec(rows).Length > 0:
+                list.Add((service, $"stratum add entity {name.Trim()} --props {q(Spec(rows))}"));
+                break;
+            case "valueobject" when name.Trim().Length > 0 && Spec(rows).Length > 0:
+                list.Add((service, $"stratum valueobject add {name.Trim()} --props {q(Spec(rows))}"));
+                break;
+            case "property" when CurrentEntity is { } e && Spec(rows).Length > 0:
+                list.Add((service, $"stratum entity update {e.Name} --props {q(string.Join(", ", new[] { PropertyTypes.Spec(e.Properties), Spec(rows) }.Where(s => s.Length > 0)))}"));
+                break;
+            case "values" when name.Trim().Length > 0 && values.Trim().Length > 0:
+                list.Add((service, $"stratum enum add {name.Trim()} --values {q(string.Join(", ", values.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)))}"));
+                break;
+            case "action" when CurrentEntity is { } acting && name.Trim().Length > 0:
+                var target = to == "+" ? newState.Trim() : to;
+                if (to == "+" && target.Length > 0 && StateProperty?.Enum is { } enumName)
+                {
+                    list.Add((service, $"stratum enum update {enumName} --values {q(string.Join(", ", StateValues.Append(target)))}"));
+                }
+
+                if (publish)
+                {
+                    Messaging(service);
+                }
+
+                var parameters = Spec(rows);
+                list.Add((service, $"stratum entity operation add {acting.Name} {name.Trim()}{(parameters.Length > 0 ? $" --params {q(parameters)}" : string.Empty)}{(publish ? " --publish" : string.Empty)}"));
+                if (target.Length > 0 && from.Count > 0 && StateProperty is { } state)
+                {
+                    var transitions = (acting.Lifecycle?.Transitions ?? []).Where(t => t.Operation != name.Trim())
+                        .Select(t => $"{t.Operation}: {string.Join(", ", t.From)} -> {t.To}")
+                        .Append($"{name.Trim()}: {string.Join(", ", StateValues.Where(from.Contains))} -> {target}");
+                    list.Add((service, $"stratum entity lifecycle {acting.Name} --state {state.Name} {string.Join(" ", transitions.Select(t => $"--transition {q(t)}"))}"));
+                }
+
+                break;
+            case "rule" when CurrentEntity is { } ruled && property.Length > 0:
+                var options = new List<string>();
+                if (minLength is { } a) options.Add($"--min-length {a}");
+                if (maxLength is { } b) options.Add($"--max-length {b}");
+                if (format.Length > 0) options.Add($"--format {format}");
+                if (min is { } c) options.Add($"--min {c.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+                if (max is { } d) options.Add($"--max {d.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+                if (options.Count > 0)
+                {
+                    list.Add((service, $"stratum rule set {ruled.Name}.{property} {string.Join(" ", options)}"));
+                }
+
+                break;
+            case "publish" when CurrentEntity is { } announced:
+                Messaging(service);
+                list.Add((service, $"stratum events on {announced.Name}"));
+                break;
+            case "listen" when publisher.Length > 0 && eventKey.Length > 0:
+                Messaging(service);
+                list.Add((service, $"stratum subscribe {publisher} {eventKey}"));
+                break;
+            case "replica" when publisher.Length > 0 && replicaEntity.Length > 0 && fields.Count > 0:
+                Messaging(service);
+                list.Add((service, $"stratum replica add {publisher} {replicaEntity} --fields {q(string.Join(", ", fields))}"));
+                break;
+        }
+
+        return list;
+    }
+
+    private async Task AddSteps()
+    {
+        error = null;
+        try
+        {
+            foreach (var group in Commands().GroupBy(c => c.Service))
+            {
+                ChangeDesign.Add(Change, group.Key, group.Select(c => c.Command));
+            }
+
+            kind = null;
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or StratumException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task RemoveStep(DesignStep step)
+    {
+        ChangeDesign.Remove(Change, step.Index);
+        await Changed.InvokeAsync();
+    }
+
+    private Task EditFile() => EditFileRequested.InvokeAsync();
+}

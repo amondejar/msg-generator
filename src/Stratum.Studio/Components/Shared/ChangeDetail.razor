@@ -104,11 +104,18 @@
                     {
                         <pre class="plan-out">@planOutput</pre>
                     }
-                    else if (Change.Model.Count == 0)
-                    {
-                        <span class="hint">@L("El diseño no pide comandos todavía: escríbelos abajo, en ## Modelo, bajo ### <servicio> (o ### sistema para stratum new).", "The design asks for no commands yet: write them below, in ## Modelo, under ### <service> (or ### sistema for stratum new).")</span>
-                    }
                 </div>
+                <div class="row" style="justify-content: space-between">
+                    <div class="seg" role="group" aria-label="@L("Vista del diseño", "Design view")">
+                        <button type="button" aria-pressed="@(designView == "list" ? "true" : "false")" @onclick="@(() => designView = "list")">@L("Lista", "List")</button>
+                        <button type="button" aria-pressed="@(designView == "file" ? "true" : "false")" @onclick="@(() => designView = "file")">@L("diseno.md", "diseno.md")</button>
+                    </div>
+                    <span class="hint">@L("La lista escribe diseno.md por ti; en el archivo ves lo mismo como comandos.", "The list writes diseno.md for you; the file shows the same as commands.")</span>
+                </div>
+                @if (designView == "list")
+                {
+                    <DesignBuilder Change="Change" Changed="DesignChanged" EditFileRequested="@(() => designView = "file")" />
+                }
             }
 
             @if (Tab == "tasks")
@@ -151,6 +158,8 @@
                 </div>
             }
 
+            @if (Tab != "design" || designView == "file")
+            {
             <div class="row editor-bar">
                 <span class="mono hint">@file</span>
                 @if (dirty.Contains(file))
@@ -179,6 +188,7 @@
                     <div class="md-preview as-md">@Preview(file)</div>
                 }
             </div>
+            }
         </div>
     }
     else if (Tab == "check")
@@ -283,6 +293,7 @@
     private readonly HashSet<string> dirty = [];
     private readonly Dictionary<string, string> previews = [];
     private string mode = "split";
+    private string designView = "list";
     private string? loadedId;
     private string? planOutput, checkLog, livingFile, message, error;
     private IReadOnlyList<(ChangeRequirement Requirement, ScenarioResult Result)>? results;
@@ -459,6 +470,15 @@
         {
             error = ex.Message;
         }
+    }
+
+    // A step added or removed in the list: diseno.md changed on disk, so the editor reloads it (unless you're editing it).
+    private async Task DesignChanged()
+    {
+        dirty.Remove("diseno.md");
+        planOutput = null;
+        await Changed.InvokeAsync();
+        await RenderPreviews();
     }
 
     private async Task SetMode(string id)

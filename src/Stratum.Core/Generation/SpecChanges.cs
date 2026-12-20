@@ -941,34 +941,23 @@ public static partial class SpecChanges
         var builder = new StringBuilder()
             .Append(CultureInfo.InvariantCulture, $"# Diseño · {id}\n\n")
             .Append("## Modelo\n\n")
-            .Append("> Lo que el cambio necesita en el modelo, como comandos de Stratum, bajo el servicio que tocan (### carpeta).\n")
-            .Append("> Sin --path: Stratum lo pone. Lo que es del sistema (un servicio nuevo, el workspace) va bajo ### sistema.\n")
-            .Append(CultureInfo.InvariantCulture, $"> Stratum los convierte en el plan: stratum change plan {id} (o Cambios en el Studio).\n\n");
+            .Append("> Lo que el cambio necesita en el modelo. En el Studio (Cambios › Diseño) se añade con formularios, sin escribir\n")
+            .Append("> comandos; aquí queda como comandos de Stratum, bajo el servicio que tocan (### carpeta), en el orden en que se\n")
+            .Append(CultureInfo.InvariantCulture, $"> aplican. Lo del sistema (un servicio nuevo) va bajo ### sistema. El plan: stratum change plan {id}.\n\n");
         var created = services.Where(s => ResolveService(known, s) is null).ToList();
         if (created.Count > 0)
         {
+            var architecture = known.GroupBy(s => s.Definition.Architecture).OrderByDescending(g => g.Count()).FirstOrDefault()?.Key;
             builder.Append(CultureInfo.InvariantCulture, $"### {SystemGroup}\n\n```bash\n");
             foreach (var service in created)
             {
-                builder.Append(CultureInfo.InvariantCulture, $"stratum new {char.ToUpperInvariant(service[0])}{service[1..]} -o {service}\n");
+                builder.Append(CultureInfo.InvariantCulture, $"stratum new {char.ToUpperInvariant(service[0])}{service[1..]} -o {service}{(architecture is null ? string.Empty : $" --architecture {architecture}")}\n");
             }
 
             builder.Append("```\n\n");
         }
 
-        foreach (var service in services)
-        {
-            builder.Append(CultureInfo.InvariantCulture, $"### {service}\n\n")
-                .Append("```bash\n# stratum add entity Club --props \"Name:string, City:string\"\n```\n\n");
-        }
-
-        if (services.Count == 0)
-        {
-            builder.Append(known.Count == 0 && Directory.Exists(root)
-                ? "### sistema\n\n```bash\n# el sistema está vacío: el primer cambio crea su primer servicio\n# stratum new Clubs -o clubs\n```\n\n"
-                : "### _(servicio)_\n\n```bash\n# stratum entity operation add Booking Cancel --params \"Reason:string\"\n```\n\n");
-        }
-
+        _ = root;
         return builder
             .Append("## Decisiones\n\n")
             .Append("Lo que Stratum no decide por ti: cómo se resuelve, qué se descartó y por qué.\n")

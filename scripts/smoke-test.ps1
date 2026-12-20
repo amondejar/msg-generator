@@ -379,7 +379,7 @@ public sealed partial class Product
     $reqText = $reqText.Substring(0, $reqText.IndexOf("`n## R1") + 1) + "## R1 $dot Destacar un producto`n`n**Servicio:** Catalog`n`nCUANDO el gestor destaca un producto, EL SISTEMA DEBE marcarlo como destacado.`n`n``````gherkin`nEscenario: Destacar un producto`n  Cuando destaco un producto`n  Entonces sale destacado`n```````n"
     [System.IO.File]::WriteAllText($reqFile, $reqText)
     $designFile = Join-Path $changeDir 'diseno.md'
-    [System.IO.File]::WriteAllText($designFile, [System.IO.File]::ReadAllText($designFile).Replace('# stratum add entity Club --props "Name:string, City:string"', 'stratum entity operation add Product Promote'))
+    [System.IO.File]::WriteAllText($designFile, "# Dise" + [char]0x00F1 + "o`n`n## Modelo`n`n### Catalog`n`n``````bash`nstratum entity operation add Product Promote`n```````n")
     $tasksFile = Join-Path $changeDir 'tareas.md'
     [System.IO.File]::WriteAllText($tasksFile, [System.IO.File]::ReadAllText($tasksFile).Replace('- [ ] ' + [char]0x2026, "- [ ] R1 $dot Mostrar los destacados primero"))
     $changeTests = Join-Path $cleanDocs 'tests\Catalog.Api.Tests\Changes'
@@ -431,8 +431,10 @@ public sealed partial class Product
     Invoke-Dotnet $StratumDll change plan $packId --apply --path $cleanDocs
     $packAgain = (Get-DotnetOutput $StratumDll change plan $packId --apply --path $cleanDocs) -join "`n"
     $packAgainCode = $LASTEXITCODE
+    $packShow = (Get-DotnetOutput $StratumDll change show $packId --path $cleanDocs) -join "`n"   # 0.89: each step in words
     if ($packPlan -notlike ('*' + [char]0x2715 + '*') -and $packPlan -like '*2 cambio(s) por aplicar*' -and $packUntouched `
-        -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -match '"Parcel"' -and $packAgainCode -eq 0 -and $packAgain -like '*tiene lo que pide el cambio*') {
+        -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -match '"Parcel"' -and $packAgainCode -eq 0 -and $packAgain -like '*tiene lo que pide el cambio*' `
+        -and $packShow -like ('*1. Valor compuesto Weight: Grams (n' + [char]0x00FA + 'mero)*') -and $packShow -like '*2. Entidad Parcel: Code (texto), Weight (Weight)*') {
         Pass 'change plan: simulated in order on a copy (no false failures, system untouched), repeated blocks in order, applying twice changes nothing'
     } else { $packPlan; $packAgain; Fail 'change plan (0.88)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean

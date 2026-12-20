@@ -1,0 +1,19 @@
+@* The entity a design form is about (0.89). *@
+<label class="field">@L("Entidad", "Entity")
+    <select value="@Value" @onchange="Changed">
+        @foreach (var entity in Entities)
+        {
+            <option value="@entity.Name">@entity.Name</option>
+        }
+    </select>
+</label>
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<DesignEntity> Entities { get; set; } = [];
+
+    [Parameter] public string Value { get; set; } = string.Empty;
+
+    [Parameter] public EventCallback<string> ValueChanged { get; set; }
+
+    private Task Changed(ChangeEventArgs e) => ValueChanged.InvokeAsync(e.Value?.ToString() ?? string.Empty);
+}

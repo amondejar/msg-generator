@@ -1949,6 +1949,23 @@ Desde la 0.88:
 - La carpeta del otro servicio de `subscribe` y `replica add` se busca desde la carpeta del sistema, se lance desde
   donde se lance (el Studio, otra carpeta).
 
+Desde la 0.89, **el diseño se hace sin escribir comandos**. En **Cambios › Diseño**, la vista **Lista** enseña lo que
+el cambio añade al modelo, agrupado por servicio y en palabras («Acción Refund en Payment · pide Reason (texto) · avisa
+a otros servicios»), con su orden y un ✕ para quitar cada paso. Los botones abren un formulario en un panel lateral:
+
+| Botón | Qué añade |
+|---|---|
+| **+ Servicio nuevo** | Un servicio (nombre, carpeta, cómo se organiza el código y si habla con otros servicios). |
+| **+ Entidad** · **+ Dato** | Una entidad con sus datos, o datos nuevos en una que ya existe (tipo de una lista, opcional o no). |
+| **+ Lista de valores** · **+ Valor compuesto** | Un enumerado (para estados, categorías) o un objeto de valor (importe y moneda…). |
+| **+ Acción** | Una operación: los datos que pide, de qué estado a cuál pasa (también a un estado nuevo) y si avisa a otros servicios. |
+| **+ Regla de un dato** | Mínimo y máximo, o longitud y formato. |
+| **+ Avisar de cambios** · **+ Escuchar un evento** · **+ Copia de otro servicio** | Publicar altas, cambios y bajas; escuchar un evento de otro servicio (con tu handler); una réplica. |
+
+Cada formulario escribe en `diseno.md` los comandos que tocan, en el orden en que se aplican y bajo el servicio que
+tocan (y activa la mensajería si hace falta). La vista **diseno.md** enseña lo mismo como comandos, para git, la CLI y
+el MCP, y `stratum change show` también lo cuenta en palabras.
+
 Para la IA: el servidor MCP tiene `spec_change_list`, `spec_change_get`, `spec_change_new`, `spec_change_plan`,
 `spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y el prompt **implement_change**.
 **Copiar para Claude Code** deja en el portapapeles el prompt del cambio: pégalo en tu Claude Code (con tu cuenta, Pro o
@@ -2265,4 +2282,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 84. ✅ Cambios, spec-driven como OpenSpec (0.86): `docs/cambios/<ID>/` con propuesta, requisitos (escenarios por requisito), diseño (comandos del modelo por servicio, también para crear uno) y tareas (las del plan se añaden solas); coherencia sin IA, verificación con los tests y archivo en la spec viva (`docs/specs`). En la CLI (`stratum change`), el MCP (`spec_change_*`) y el Studio (**Cambios**, con pestañas, editor grande y ventana propia).
 85. ✅ Cambios más guiados (0.87): un servicio creado por un cambio entra solo en el AppHost; la coherencia avisa de comandos de servicio bajo `### sistema` y de títulos con espacios; el plan dice qué fallaría; Archivar dice qué falta; el diseñador de eventos dibuja las réplicas.
 86. ✅ Plan fiable (0.88): simulado en orden sobre una copia del sistema, bloques de un servicio repetidos en su sitio, aplicar dos veces no cambia nada y `subscribe`/`replica add` buscan el otro servicio desde el sistema.
+87. ✅ Diseño sin comandos (0.89): la pestaña Diseño como lista por servicio, en palabras, y formularios en un panel lateral para servicios, entidades, datos, listas de valores, valores compuestos, acciones con sus estados, reglas, avisos, escuchas y réplicas.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
