@@ -462,6 +462,30 @@ public sealed partial class Product
         -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -match '"Color"' -and $modAgain -like '*Nada que cambiar*') {
         Pass 'change mode: a model saved in the change is described in words, planned on a copy and applied once'
     } else { $modShow; $modPlan; $modAgain; Fail 'change mode (0.90)' }
+    # 0.91: a design proposal is checked on a copy: each step in words, OK or failing; with failures nothing is added;
+    # when it works it goes to diseno.md (and its reasons to ## Decisiones), the system untouched.
+    $null = Get-DotnetOutput $StratumDll change new ('Propuesta de dise' + [char]0x00F1 + 'o') --services Catalog --path $cleanDocs
+    $propDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-propuesta-de-diseno' } | Select-Object -First 1).FullName
+    $propId = ((Split-Path $propDir -Leaf) -split '-')[0..1] -join '-'
+    $propBadFile = Join-Path $Work 'proposal-bad.json'
+    $propOkFile = Join-Path $Work 'proposal-ok.json'
+    [System.IO.File]::WriteAllText($propBadFile, '{"steps":[{"service":null,"command":"stratum enum add Size --values \"S, M, L\""},{"service":"Catalog","command":"stratum entity operation add Nope Archive"}]}')
+    [System.IO.File]::WriteAllText($propOkFile, '{"steps":[{"service":"Catalog","command":"stratum enum add Size --values \"S, M, L\"","why":"R1 las tallas"}],"decisions":"Las tallas son fijas."}')
+    $propBad = (Get-DotnetOutput $StratumDll change propose $propId --from $propBadFile --apply --path $cleanDocs) -join "`n"
+    $propDesign = Join-Path $propDir 'diseno.md'
+    $propClean = -not ([System.IO.File]::ReadAllLines($propDesign) | Where-Object { $_ -like 'stratum *' })
+    $propOk = (Get-DotnetOutput $StratumDll change propose $propId --from $propOkFile --apply --path $cleanDocs) -join "`n"
+    $propAgain = (Get-DotnetOutput $StratumDll change propose $propId --from $propOkFile --path $cleanDocs) -join "`n"
+    $propText = [System.IO.File]::ReadAllText($propDesign)
+    $cross = [char]0x2715; $check = [char]0x2713
+    if ($propBad -like "*$cross 1. Lista de valores Size: S, M, L*" -and $propBad -like '*falta el servicio*' -and $propBad -like "*No existe la entidad 'Nope'*" `
+        -and $propBad -like ('*no se ha a' + [char]0x00F1 + 'adido nada*') -and $propClean `
+        -and $propOk -like "*$check 1. Lista de valores Size: S, M, L*" -and $propOk -like ('*A' + [char]0x00F1 + 'adidos 1 paso(s)*') `
+        -and ([regex]::Matches($propText, '(?m)^stratum enum add Size')).Count -eq 1 -and $propText -like '*Las tallas son fijas*' -and $propText -like '*R1 las tallas*' `
+        -and ([System.IO.File]::ReadAllText((Join-Path $cleanDocs 'stratum.json'))) -notmatch '"Size"' `
+        -and $propAgain -like ('*ya est' + [char]0x00E1 + 'n en el dise' + [char]0x00F1 + 'o*')) {
+        Pass 'change propose: a design proposal is checked on a copy (OK/failing in words), added only when it works, never repeated'
+    } else { $propBad; $propOk; $propAgain; Fail 'change propose (0.91)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

@@ -592,6 +592,30 @@ public static partial class SpecChanges
             : [];
     }
 
+    /// <summary>The design of a change from its requirements (0.91): spec_change_design checks it on a copy and adds it.</summary>
+    public const string ProposeDesignInstructions = """
+        Propón el diseño de un cambio de docs/cambios a partir de sus requisitos. Solo el diseño: no apliques el plan ni escribas código.
+        1. Lee el cambio con spec_change_get (propuesta, requisitos con sus escenarios, el diseño que ya tenga) y el modelo
+           de cada servicio tal como lo deja ese diseño con spec_change_model. Para el sistema entero, list_services y event_map.
+        2. Por cada requisito, piensa qué necesita en el modelo: datos nuevos, una lista de valores, un valor compuesto, una
+           acción con sus estados, un evento que otro servicio escucha, una copia de datos de otro servicio, una regla de un
+           dato, o un servicio nuevo. Reutiliza lo que ya existe; no rehagas lo que el diseño ya tiene. La lógica de los
+           handlers y las reglas entre entidades no son comandos: van a las decisiones.
+        3. Comprueba la propuesta con spec_change_design (sin apply): cada paso con su servicio, el comando y por qué (el
+           requisito que lo pide). Corrige los ✕ y vuelve a comprobar hasta que todos sean ✓.
+        4. Enséñamela en palabras, requisito por requisito, con las decisiones (qué hace cada handler, qué descartaste) y lo
+           que no tengas claro como preguntas. Cuando la apruebe, añádela con spec_change_design y apply (en el Studio, el
+           botón «Aplicar» lo hace). Mi sistema no cambia hasta que aplique el plan del cambio.
+        Cambio:
+        """;
+
+    /// <summary>The prompt to propose a change's design with an assistant of yours (Claude Code with your account) and Stratum's MCP.</summary>
+    public static string ProposeDesignPrompt(SpecChange change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        return ProposeDesignInstructions + $"\n{change.Id} · {change.Title} ({change.RelativeFolder})";
+    }
+
     /// <summary>
     /// The prompt to implement a change with an assistant of yours (Claude Code, Copilot…) that has Stratum's MCP server.
     /// </summary>
@@ -960,7 +984,7 @@ public static partial class SpecChanges
         _ = root;
         return builder
             .Append("## Decisiones\n\n")
-            .Append("Lo que Stratum no decide por ti: cómo se resuelve, qué se descartó y por qué.\n")
+            .Append(ChangeDesign.DecisionsPlaceholder + "\n")
             .ToString();
     }
 

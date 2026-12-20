@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using Stratum.Core;
 using Stratum.Core.Generation;
 using Stratum.Core.GitHub;
@@ -153,7 +154,7 @@ internal static partial class Cli
                                                  tareas que quedan y la verificación de cada escenario con sus tests
           stratum change list [--all] | show <ID> | new "<título>" [--services a,b] [--why <por qué>] | plan <ID> [--apply]
                        | analyze [<ID>] | check [<ID>] [--run] | task <ID> "<tarea>" [--undo] | status <ID> <estado>
-                       | archive <ID> [--force] | prompt <ID>  [--path <sistema>]
+                       | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]  [--path <sistema>]
                                                  Cambios (spec-driven, como OpenSpec): propuesta, requisitos con
                                                  escenarios, diseño (comandos del modelo por servicio) y tareas; al
                                                  verificarlos se archivan y pasan a la spec viva (docs/specs)
@@ -4646,14 +4647,14 @@ internal static partial class Cli
     /// </summary>
     private static int Change(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID>  [--path <sistema>]";
+        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]  [--path <sistema>]";
         if (args.Length == 0)
         {
             throw new StratumException(usage);
         }
 
         var path = ".";
-        string? services = null, why = null;
+        string? services = null, why = null, from = null;
         bool apply = false, run = false, all = false, force = false, undo = false;
         var positional = new List<string>();
         for (var i = 1; i < args.Length; i++)
@@ -4668,6 +4669,9 @@ internal static partial class Cli
                     break;
                 case "--why":
                     why = Value(args, ref i, args[i]);
+                    break;
+                case "--from":
+                    from = Value(args, ref i, args[i]);
                     break;
                 case "--apply":
                     apply = true;
@@ -4738,6 +4742,20 @@ internal static partial class Cli
                 var steps = PlanChange(change, apply, out var added);
                 PrintChangePlan(output, change, steps, apply, added);
                 return steps.Any(s => s.Failed) ? 1 : 0;
+            }
+
+            case "propose":
+            {
+                var change = SpecChanges.Find(root, One(positional, "propose <ID> --from <propuesta.json>"));
+                if (from is null)
+                {
+                    throw new StratumException("Falta --from <propuesta.json>: {\"steps\": [{\"service\": \"payments\", \"command\": \"stratum …\", \"why\": \"R1 · …\"}], \"decisions\": \"…\"}");
+                }
+
+                var (steps, decisions) = ReadProposal(File.ReadAllText(Path.GetFullPath(from)));
+                var result = ProposeDesign(change, steps, decisions, apply);
+                output.WriteLine(result.Text);
+                return result.Failed > 0 ? 1 : 0;
             }
 
             case "analyze":
@@ -4939,6 +4957,198 @@ internal static partial class Cli
         });
         steps = ran;
         return definitions;
+    }
+
+    /// <summary>What a design proposal gives: its text (each step in words, ✓ or ✕), and how many steps fail.</summary>
+    public sealed record ProposalResult(string Text, int Failed, bool Added);
+
+    /// <summary>A proposal as JSON: {"steps": [{"service", "command", "why"}], "decisions"}.</summary>
+    public static (IReadOnlyList<ProposedStep> Steps, string? Decisions) ReadProposal(string json)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json) ?? throw new StratumException("La propuesta está vacía.");
+        return (Proposal(node["steps"]), node["decisions"]?.GetValue<string>());
+    }
+
+    /// <summary>The steps of a proposal from JSON: an array of {"service", "command", "why"} (service null or "sistema": the system).</summary>
+    public static IReadOnlyList<ProposedStep> Proposal(System.Text.Json.Nodes.JsonNode? steps)
+    {
+        var list = new List<ProposedStep>();
+        foreach (var step in steps?.AsArray() ?? [])
+        {
+            var command = step?["command"]?.GetValue<string>()?.Trim() ?? string.Empty;
+            var service = step?["service"]?.GetValue<string>()?.Trim();
+            if (string.IsNullOrEmpty(service) || string.Equals(service, SpecChanges.SystemGroup, StringComparison.OrdinalIgnoreCase))
+            {
+                service = null;
+            }
+
+            list.Add(new ProposedStep(service, command, step?["why"]?.GetValue<string>()?.Trim()));
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// A design proposal for a change (from the assistant, Claude Code or a file): its steps go after the design there is,
+    /// on a copy of the system with the whole design, so each one says in words what it does and whether it works. With
+    /// <paramref name="add"/> and no step failing, they go to diseno.md (and the decisions to ## Decisiones). The system
+    /// isn't touched either way: it changes with the change's plan («Aplicar al modelo»).
+    /// </summary>
+    public static ProposalResult ProposeDesign(SpecChange change, IReadOnlyList<ProposedStep> steps, string? decisions, bool add)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(steps);
+        if (change.Archived)
+        {
+            throw new StratumException($"{change.Id} está archivado: su diseño ya no cambia.");
+        }
+
+        if (steps.Count == 0)
+        {
+            throw new StratumException("La propuesta no tiene pasos.");
+        }
+
+        // A step the design already has (same service, same command) isn't added twice.
+        var already = steps.Where(p => change.Model.Any(g => string.Equals(g.Service, p.Service, StringComparison.OrdinalIgnoreCase)
+                                                             && g.Commands.Any(c => string.Equals(c.Trim(), p.Command.Trim(), StringComparison.Ordinal))))
+            .ToList();
+        var repeated = already.Count;
+        steps = [.. steps.Except(already)];
+        if (steps.Count == 0)
+        {
+            return new ProposalResult($"= Los {repeated} paso(s) de la propuesta ya están en el diseño de {change.Id}: nada que añadir.", 0, false);
+        }
+
+        var problems = new Dictionary<int, string>();
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var words = SplitCommand(steps[i].Command).ToList();
+            if (words.Count < 2 || words[0] != "stratum")
+            {
+                problems[i] = "no es un comando de stratum";
+            }
+            else if (words[1] is "change" or "story" or "aspire" or "deploy" or "github" or "studio" or "mcp")
+            {
+                problems[i] = $"«stratum {words[1]}» no va en el diseño de un cambio";
+            }
+            else if (steps[i].Service is null && words[1] != "new")
+            {
+                problems[i] = "falta el servicio: solo stratum new va en ### sistema";
+            }
+            else if (steps[i].Service is not null && words[1] == "new")
+            {
+                problems[i] = "stratum new va sin servicio (### sistema)";
+            }
+        }
+
+        // Each step's result, on a copy: the design there is, then the proposal (always at the end of ## Modelo).
+        var existing = change.Model.Sum(g => g.Commands.Count);
+        var valid = steps.Where((_, i) => !problems.ContainsKey(i)).ToList();
+        var ran = valid.Count == 0 ? [] : OnCopy(change, (copy, simulated) =>
+        {
+            AddProposal(simulated, valid);
+            var reread = SpecChanges.Find(copy, change.Id) with { Status = ChangeStatus.Planned };
+            var name = Path.GetFileName(copy);
+            var system = Path.GetFileName(Path.GetFullPath(change.Root).TrimEnd(Path.DirectorySeparatorChar));
+            return ExecuteChange(reread, out _)
+                .Where(s => !s.Command.StartsWith("stratum aspire (", StringComparison.Ordinal))
+                .Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal).Replace(name, system, StringComparison.Ordinal) })
+                .ToList();
+        });
+
+        var text = new StringBuilder();
+        text.AppendLine($"Propuesta de diseño para {change.Id} · {change.Title}: {steps.Count} paso(s){(existing > 0 ? $", después de los {existing} que ya tiene" : string.Empty)}");
+        if (repeated > 0)
+        {
+            text.AppendLine($"  = {repeated} paso(s) ya estaban en el diseño: no se repiten.");
+        }
+
+        var failed = 0;
+        var simulatedIndex = 0;
+        for (var i = 0; i < steps.Count; i++)
+        {
+            var step = steps[i];
+            var result = !problems.ContainsKey(i) && ran.Count == existing + valid.Count ? ran[existing + simulatedIndex++] : null;
+            var error = problems.TryGetValue(i, out var problem) ? problem : result is { Failed: true } ? FirstLine(result.Output) : null;
+            if (error is not null)
+            {
+                failed++;
+            }
+
+            var words = ChangeDesign.Describe(step.Command, out _);
+            text.AppendLine($"  {(error is null ? "✓" : "✕")} {i + 1}. {words}{(step.Service is null ? string.Empty : $"  [{step.Service}]")}");
+            if (!string.IsNullOrWhiteSpace(step.Why))
+            {
+                text.AppendLine($"       por qué: {step.Why}");
+            }
+
+            text.AppendLine($"       {step.Command}");
+            if (error is not null)
+            {
+                text.AppendLine($"       ✕ {error}");
+            }
+        }
+
+        if (valid.Count > 0 && ran.Count != existing + valid.Count)
+        {
+            failed = Math.Max(failed, 1);
+            text.AppendLine("  ✕ La simulación no dio un resultado por paso: revisa el diseño que ya tiene el cambio (stratum change plan).");
+        }
+
+        if (!string.IsNullOrWhiteSpace(decisions))
+        {
+            text.AppendLine().AppendLine("Decisiones:").AppendLine(decisions.Trim());
+        }
+
+        var added = false;
+        if (failed > 0)
+        {
+            text.AppendLine().Append($"✕ {failed} paso(s) fallan: corrígelos antes de añadirla{(add ? " (no se ha añadido nada)" : string.Empty)}.");
+        }
+        else if (add)
+        {
+            AddProposal(change, steps);
+            ChangeDesign.AddDecisions(change, Reasons(steps, decisions));
+            added = true;
+            text.AppendLine().Append($"✔ Añadidos {steps.Count} paso(s) al diseño de {change.Id}. Tu sistema no ha cambiado: se aplica con «Aplicar al modelo» (stratum change plan {change.Id} --apply).");
+        }
+        else
+        {
+            text.AppendLine().Append($"✓ Los {steps.Count} paso(s) funcionan sobre una copia. Nada se ha escrito: añádelos con --apply (en el Studio, «Aplicar»).");
+        }
+
+        return new ProposalResult(text.ToString(), failed, added);
+
+        static string FirstLine(string output) =>
+            output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault(l => l.Contains('✕') || l.Contains("rror", StringComparison.Ordinal))
+            ?? output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "falla";
+    }
+
+    /// <summary>The proposal's steps at the end of ## Modelo, consecutive steps of a service in one block.</summary>
+    private static void AddProposal(SpecChange change, IReadOnlyList<ProposedStep> steps)
+    {
+        var i = 0;
+        while (i < steps.Count)
+        {
+            var service = steps[i].Service;
+            var commands = new List<string>();
+            while (i < steps.Count && string.Equals(steps[i].Service, service, StringComparison.OrdinalIgnoreCase))
+            {
+                commands.Add(steps[i].Command);
+                i++;
+            }
+
+            ChangeDesign.Add(change, service, commands);
+        }
+    }
+
+    /// <summary>The decisions, then why each step is there (those that say it), for ## Decisiones.</summary>
+    private static string Reasons(IReadOnlyList<ProposedStep> steps, string? decisions)
+    {
+        var why = steps.Where(s => !string.IsNullOrWhiteSpace(s.Why))
+            .Select(s => $"- {ChangeDesign.Describe(s.Command, out _)}: {s.Why}")
+            .ToList();
+        return string.Join("\n\n", new[] { decisions?.Trim() ?? string.Empty, why.Count > 0 ? "Por qué cada paso:\n" + string.Join("\n", why) : string.Empty }.Where(t => t.Length > 0));
     }
 
     private static T OnCopy<T>(SpecChange change, Func<string, SpecChange, T> run)

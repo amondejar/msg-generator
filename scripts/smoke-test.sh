@@ -352,6 +352,25 @@ MOD_AGAIN="$("${MSG[@]}" model apply --from "$MOD_DIR/modelo/catalog.json" --pat
    && "$(grep -c '"Color"' "$WORK/clean-docs/stratum.json")" -ge 1 && "$MOD_AGAIN" == *"Nada que cambiar"* ]] \
   && pass "change mode: a model saved in the change is described in words, planned on a copy and applied once" \
   || { echo "$MOD_SHOW"; echo "$MOD_PLAN"; echo "$MOD_AGAIN"; fail "change mode (0.90)"; }
+# 0.91: a design proposal (from the assistant, Claude Code or a file) is checked on a copy: each step in words, ✓ or ✕;
+# with failures nothing is added; when it works it goes to diseno.md (and its reasons to ## Decisiones), the system untouched.
+"${MSG[@]}" change new "Propuesta de diseño" --services Catalog --path "$WORK/clean-docs" >/dev/null
+PROP_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-propuesta-de-diseno)"
+PROP_ID="$(basename "$PROP_DIR" | cut -d- -f1-2)"
+printf '%s' '{"steps":[{"service":null,"command":"stratum enum add Size --values \"S, M, L\""},{"service":"Catalog","command":"stratum entity operation add Nope Archive"}]}' > "$WORK/proposal-bad.json"
+printf '%s' '{"steps":[{"service":"Catalog","command":"stratum enum add Size --values \"S, M, L\"","why":"R1 · las tallas"}],"decisions":"Las tallas son fijas."}' > "$WORK/proposal-ok.json"
+PROP_BAD="$("${MSG[@]}" change propose "$PROP_ID" --from "$WORK/proposal-bad.json" --apply --path "$WORK/clean-docs" || true)"
+PROP_CLEAN="$(grep -c '^stratum ' "$PROP_DIR/diseno.md" || true)"
+PROP_OK="$("${MSG[@]}" change propose "$PROP_ID" --from "$WORK/proposal-ok.json" --apply --path "$WORK/clean-docs")"
+PROP_AGAIN="$("${MSG[@]}" change propose "$PROP_ID" --from "$WORK/proposal-ok.json" --path "$WORK/clean-docs")"
+[[ "$PROP_BAD" == *"✕ 1. Lista de valores Size: S, M, L"*"falta el servicio"* && "$PROP_BAD" == *"No existe la entidad 'Nope'"* \
+   && "$PROP_BAD" == *"no se ha añadido nada"* && "$PROP_CLEAN" == 0 \
+   && "$PROP_OK" == *"✓ 1. Lista de valores Size: S, M, L"* && "$PROP_OK" == *"✔ Añadidos 1 paso(s)"* \
+   && "$(grep -c '^stratum enum add Size' "$PROP_DIR/diseno.md")" == 1 && "$(grep -c 'Las tallas son fijas' "$PROP_DIR/diseno.md")" == 1 \
+   && "$(grep -c 'R1 · las tallas' "$PROP_DIR/diseno.md")" == 1 && "$(grep -c '"Size"' "$WORK/clean-docs/stratum.json" || true)" == 0 \
+   && "$PROP_AGAIN" == *"ya están en el diseño"* ]] \
+  && pass "change propose: a design proposal is checked on a copy (✓/✕ in words), added only when it works, never repeated" \
+  || { echo "$PROP_BAD"; echo "$PROP_OK"; echo "$PROP_AGAIN"; fail "change propose (0.91)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

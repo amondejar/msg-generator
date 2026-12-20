@@ -542,7 +542,11 @@ public static partial class UserStories
     }
 
     internal static string Fold(string text) =>
-        string.Concat(text.Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark));
+        string.Concat(string.Concat(text.Select(c => Plain.TryGetValue(c, out var plain) ? plain : c))   // also without ICU (invariant globalization)
+            .Normalize(NormalizationForm.FormD).Where(c => CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark));
+
+    private static readonly Dictionary<char, char> Plain = "áàâäãåéèêëíìîïóòôöõúùûüñçÁÀÂÄÃÅÉÈÊËÍÌÎÏÓÒÔÖÕÚÙÛÜÑÇ"
+        .Zip("aaaaaaeeeeiiiiooooouuuuncAAAAAAEEEEIIIIOOOOOUUUUNC").ToDictionary(p => p.First, p => p.Second);
 
     private static string Template(string id, string title, string? role, string? want, string? benefit) =>
         $$"""

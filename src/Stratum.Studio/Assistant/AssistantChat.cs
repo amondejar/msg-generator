@@ -442,15 +442,24 @@ public sealed partial class AssistantChat(
                     // Without the CLI's "(Plan: … repeat with "apply": true)": here the person applies, with the button.
                     var plan = PlanNote().Replace(await Task.Run(() => stratum.Call(name, arguments), cancellationToken).ConfigureAwait(false), string.Empty).TrimEnd();
                     arguments.Remove("apply");
-                    var planId = Guid.NewGuid().ToString("N");
-                    conversation.Plans[planId] = new AssistantPlan(name, tool.Title, arguments, tool.Destructive);
-                    await emit(new JsonObject
+                    if (name == "spec_change_design" && plan.Contains("paso(s) fallan", StringComparison.Ordinal))
                     {
-                        ["type"] = "plan", ["id"] = planId, ["tool"] = name, ["title"] = tool.Title, ["text"] = Truncate(plan, 20_000), ["destructive"] = tool.Destructive,
-                    }).ConfigureAwait(false);
-                    result = plan + "\n\n" + L(
-                        "(El Studio muestra este plan al usuario con un botón «Aplicar»: NO está aplicado. No repitas la llamada; resume el plan y espera. Si lo aplica, lo verás en su siguiente mensaje.)",
-                        "(The Studio shows this plan to the user with an \"Apply\" button: it is NOT applied. Don't call it again; summarize the plan and wait. If they apply it, you'll see it in their next message.)");
+                        // A design proposal with ✕ steps isn't a plan to offer: the model fixes it and checks it again.
+                        result = plan + "\n\n" + L("(Corrige los pasos ✕ y vuelve a llamar a spec_change_design: el usuario solo ve la propuesta cuando todos salen ✓.)",
+                                                    "(Fix the ✕ steps and call spec_change_design again: the user only sees the proposal once they're all ✓.)");
+                    }
+                    else
+                    {
+                        var planId = Guid.NewGuid().ToString("N");
+                        conversation.Plans[planId] = new AssistantPlan(name, tool.Title, arguments, tool.Destructive);
+                        await emit(new JsonObject
+                        {
+                            ["type"] = "plan", ["id"] = planId, ["tool"] = name, ["title"] = tool.Title, ["text"] = Truncate(plan, 20_000), ["destructive"] = tool.Destructive,
+                        }).ConfigureAwait(false);
+                        result = plan + "\n\n" + L(
+                            "(El Studio muestra este plan al usuario con un botón «Aplicar»: NO está aplicado. No repitas la llamada; resume el plan y espera. Si lo aplica, lo verás en su siguiente mensaje.)",
+                            "(The Studio shows this plan to the user with an \"Apply\" button: it is NOT applied. Don't call it again; summarize the plan and wait. If they apply it, you'll see it in their next message.)");
+                    }
                 }
             }
             else

@@ -121,6 +121,32 @@ internal sealed class McpTools(string root, string? packageSource)
             "Ejecuta el diseño del cambio sobre una copia del sistema (no toca nada) y devuelve, en JSON, el stratum.json de cada servicio tal como queda (carpeta → definición), y los pasos que fallarían. Lo usa el modo cambio del Studio.",
             new JsonObject { ["change"] = Text("Id del cambio.") },
             ["change"], ReadOnly: true),
+        new("spec_change_design", "Proponer el diseño de un cambio",
+            "Propone pasos para ## Modelo de diseno.md (a partir de los requisitos del cambio) y los comprueba sobre una copia del sistema con todo el diseño: cada paso en palabras, ✓ o ✕ con su error. Sin apply no escribe nada; con apply, si ninguno falla, los añade al final del diseño (agrupados por servicio) y las decisiones y el porqué de cada paso a ## Decisiones. Nunca toca el sistema: se aplica con spec_change_plan. Los pasos que ya están en el diseño no se repiten.\n\n" + ChangeDesign.Reference + "\n\n" + PlanNote,
+            new JsonObject
+            {
+                ["change"] = Text("Id del cambio."),
+                ["steps"] = new JsonObject
+                {
+                    ["type"] = "array",
+                    ["minItems"] = 1,
+                    ["description"] = "Los pasos, en el orden en que se aplican.",
+                    ["items"] = new JsonObject
+                    {
+                        ["type"] = "object",
+                        ["properties"] = new JsonObject
+                        {
+                            ["service"] = Text("Carpeta del servicio al que va el paso (p. ej. payments). Vacío o \"sistema\": solo para stratum new."),
+                            ["command"] = Text("El comando, una línea: stratum …"),
+                            ["why"] = Text("Por qué: el requisito que lo pide (R1 · …) y para qué."),
+                        },
+                        ["required"] = new JsonArray("command"),
+                    },
+                },
+                ["decisions"] = Text("Lo que el modelo no dice: qué hace cada handler, qué se descartó y por qué. Va a ## Decisiones."),
+                ["apply"] = Apply(),
+            },
+            ["change", "steps"], ReadOnly: false),
         new("spec_change_analyze", "Coherencia de un cambio",
             "Comprueba el cambio sin IA: huecos por completar, requisitos sin escenario o sin servicio, escenarios sin test, servicios que no existen y que el diseño no crea, tareas que nombran un requisito que no está. Sin change, todos.",
             new JsonObject { ["change"] = Text("Id del cambio. Vacío: todos.") },
@@ -597,6 +623,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "spec_change_list" => Run(["change", "list", "--path", root, .. Flag(args, "all", "--all")]),
             "spec_change_get" => SpecChangeGet(Str(args, "change")),
             "spec_change_model" => SpecChangeModel(Str(args, "change")),
+            "spec_change_design" => SpecChangeDesign(Str(args, "change"), args["steps"], args["decisions"]?.GetValue<string>(), apply),
             "spec_change_new" => Run(["change", "new", Str(args, "title"), "--path", root,
                 .. Optional(args, "services", "--services"), .. Optional(args, "why", "--why")]),
             "spec_change_plan" => Run(["change", "plan", Str(args, "change"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
@@ -1330,6 +1357,13 @@ internal sealed class McpTools(string root, string? packageSource)
         var output = new StringWriter();
         global::Stratum.Cli.Cli.Run([.. cli], output);
         return new(output.ToString().TrimEnd());
+    }
+
+    private ToolOutcome SpecChangeDesign(string id, JsonNode? steps, string? decisions, bool apply)
+    {
+        var change = SpecChanges.Find(root, id);
+        var result = global::Stratum.Cli.Cli.ProposeDesign(change, global::Stratum.Cli.Cli.Proposal(steps), decisions, apply);
+        return new(result.Text);
     }
 
     private ToolOutcome SpecChangeModel(string id)

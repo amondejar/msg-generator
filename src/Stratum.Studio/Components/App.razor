@@ -404,6 +404,9 @@
         .as-plan footer { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line); }
         .as-plan footer .btn { min-height: 32px; padding: 0 12px; font-size: 13px; }
         .as-plan .btn-danger { background: var(--err); border-color: var(--err); color: #2A0C0C; }
+        .propose-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-left: 4px solid var(--accent); }
+        .propose-card .row { flex-wrap: nowrap; flex-shrink: 0; }
+        .propose-card .btn { white-space: nowrap; }
         .as-plan.applied { border-color: var(--ok); } .as-plan.discarded { opacity: .55; }
         .as-result { margin: 0; padding: 8px 12px; font: 12px/1.5 var(--mono); white-space: pre; border-top: 1px solid var(--line); max-height: 200px; overflow: auto; }
         .as-error { padding: 9px 12px; border-radius: 8px; border: 1px solid #5C2630; background: #2A1C22; color: #FECACA; font-size: 13px; }
@@ -794,6 +797,17 @@
         // The assistant (Claude) in a side panel: plain DOM talking to /_studio/assistant (Assistant/AssistantApi.cs).
         // The conversation lives in the Studio (its id in this tab's sessionStorage); what's shown is kept here too, so
         // reloading the page doesn't lose it.
+        // A Blazor component that wants to know when the assistant applied a plan (watch with a key, unwatch on dispose).
+        window.stratumApplied = (() => {
+            const watchers = new Map();
+            window.addEventListener("stratum:applied", (e) => {
+                for (const reference of watchers.values()) reference.invokeMethodAsync("AssistantApplied", e.detail?.tool || "").catch(() => {});
+            });
+            return {
+                watch: (key, reference) => watchers.set(key, reference),
+                unwatch: (key) => watchers.delete(key),
+            };
+        })();
         window.stratumAssistant = (() => {
             const en = document.documentElement.lang === "en";
             const T = (es, english) => en ? english : es;
@@ -899,6 +913,8 @@
                             const response = await post("apply", { conversation: conversationId(), plan: part.id });
                             const result = await response.json();
                             part.state = result.ok ? "applied" : "failed"; part.result = result.text;
+                            // The pages that show what the plan changed reload (a change's design, after spec_change_design).
+                            if (result.ok) window.dispatchEvent(new CustomEvent("stratum:applied", { detail: { tool: part.tool || "" } }));
                         } catch (error) { part.state = "failed"; part.result = String(error); }
                         e.replaceWith(renderPlan(part)); save();
                     };
@@ -1008,7 +1024,7 @@
                                     const old = part.node; old?.replaceWith(renderPart(part));
                                     break;
                                 }
-                                case "plan": text_ = null; add({ kind: "plan", id: item.id, title: item.title, text: item.text, destructive: item.destructive }); break;
+                                case "plan": text_ = null; add({ kind: "plan", id: item.id, tool: item.tool, title: item.title, text: item.text, destructive: item.destructive }); break;
                                 case "error": add({ kind: "error", message: item.message, settings: item.settings }); if (item.settings) refreshStatus(); break;
                                 case "notice": add({ kind: "notice", message: item.message }); break;
                                 case "usage": add({ kind: "usage", text: usage(item) }); break;

@@ -1,4 +1,5 @@
 @using System.Text.Json.Nodes
+@implements IAsyncDisposable
 @using Stratum.Studio.Assistant
 @inject StudioState State
 @inject IEnumerable<IStratumTools> StratumTools
@@ -113,6 +114,31 @@
                     </div>
                     <span class="hint">@L("La lista escribe diseno.md por ti; en el archivo ves lo mismo como comandos.", "The list writes diseno.md for you; the file shows the same as commands.")</span>
                 </div>
+                @if (!Change.Archived)
+                {
+                    <div class="card propose-card">
+                        <div>
+                            <b>@L("Proponer el diseño con IA", "Propose the design with AI")</b>
+                            <p class="hint" style="margin: 2px 0 0">
+                                @if (Change.Requirements.Count == 0)
+                                {
+                                    @L("Escribe antes los requisitos: la propuesta sale de ellos.", "Write the requirements first: the proposal comes from them.")
+                                }
+                                else
+                                {
+                                    @L($"Lee los {Change.Requirements.Count} requisito(s) y el modelo, y propone los pasos comprobados sobre una copia. Tú los revisas: solo se añaden al diseño si pulsas «Aplicar», y tu sistema no cambia hasta «Aplicar al modelo».",
+                                       $"Reads the {Change.Requirements.Count} requirement(s) and the model, and proposes the steps checked on a copy. You review them: they're only added to the design if you press «Apply», and your system doesn't change until «Apply to the model».")
+                                }
+                            </p>
+                        </div>
+                        <div class="row" style="gap: 8px">
+                            <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" @onclick="ProposeWithAssistant"><Icon Name="assistant" Size="15" /> @L("Pedírselo al asistente", "Ask the assistant")</button>
+                            <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" title="@L("Para tu Claude Code (Pro o Max, sin clave de API) con el MCP de Stratum", "For your Claude Code (Pro or Max, no API key) with Stratum's MCP")" @onclick="CopyProposePrompt">
+                                @(proposeCopied ? L("✔ Copiado", "✔ Copied") : L("Copiar para Claude Code", "Copy for Claude Code"))
+                            </button>
+                        </div>
+                    </div>
+                }
                 @if (!InWindow && !Change.Archived && StratumTools.Any())
                 {
                     <div class="card change-mode-card">
@@ -385,6 +411,8 @@
     {
         if (firstRender)
         {
+            appliedWatch = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("stratumApplied.watch", watchKey, appliedWatch);
             jsReady = true;
             await RenderPreviews();
             StateHasChanged();
@@ -642,6 +670,61 @@
         catch (JSException)
         {
             error = SpecChanges.Prompt(Change);
+        }
+    }
+
+    private bool proposeCopied;
+
+    /// <summary>The design from the requirements (0.91): the assistant proposes it with spec_change_design, the person applies it.</summary>
+    private async Task ProposeWithAssistant() =>
+        await JS.InvokeVoidAsync("stratumAssistant.draft",
+            L($"Propón el diseño de {Change.Id} ({Change.Title}) a partir de sus requisitos: léelo con spec_change_get y el modelo con spec_change_model, comprueba los pasos con spec_change_design hasta que todos salgan ✓, y enséñamelos requisito por requisito con las decisiones. No apliques el plan del cambio ni escribas código.",
+              $"Propose the design of {Change.Id} ({Change.Title}) from its requirements: read it with spec_change_get and the model with spec_change_model, check the steps with spec_change_design until they're all ✓, and show them to me requirement by requirement with the decisions. Don't apply the change's plan or write code."));
+
+    /// <summary>For Claude Code with the person's own account: the propose_design prompt with this change.</summary>
+    private async Task CopyProposePrompt()
+    {
+        var prompt = SpecChanges.ProposeDesignPrompt(Change);
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", prompt);
+            proposeCopied = true;
+            message = L("✔ Prompt copiado: pégalo en tu Claude Code (con tu cuenta, Pro o Max) con el MCP de Stratum configurado (stratum mcp config). Al aprobar la propuesta, la añade al diseño.",
+                        "✔ Prompt copied: paste it in your Claude Code (with your own account, Pro or Max) with Stratum's MCP set up (stratum mcp config). When you approve the proposal, it adds it to the design.");
+        }
+        catch (JSException)
+        {
+            error = prompt;
+        }
+    }
+
+    private DotNetObjectReference<ChangeDetail>? appliedWatch;
+    private readonly string watchKey = Guid.NewGuid().ToString("N");
+
+    /// <summary>The assistant applied a plan: a proposal added to this change's design shows at once.</summary>
+    [JSInvokable]
+    public async Task AssistantApplied(string tool)
+    {
+        if (tool.StartsWith("spec_change", StringComparison.Ordinal))
+        {
+            await InvokeAsync(DesignChanged);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (appliedWatch is not null)
+        {
+            try
+            {
+                await JS.InvokeVoidAsync("stratumApplied.unwatch", watchKey);
+            }
+            catch (Exception e) when (e is JSDisconnectedException or JSException or TaskCanceledException or ObjectDisposedException)
+            {
+                // the page is gone
+            }
+
+            appliedWatch.Dispose();
         }
     }
 

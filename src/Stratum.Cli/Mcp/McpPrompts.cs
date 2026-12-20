@@ -116,6 +116,14 @@ internal static class McpPrompts
         },
         new JsonObject
         {
+            ["name"] = "propose_design",
+            ["title"] = "Proponer el diseño de un cambio",
+            ["description"] = "Lee los requisitos de un cambio y el modelo de sus servicios, y propone los pasos de su diseño (entidades, estados, acciones, eventos) comprobados sobre una copia, sin tocar el sistema.",
+            ["arguments"] = new JsonArray(
+                new JsonObject { ["name"] = "change", ["description"] = "Id del cambio, p. ej. CAM-04.", ["required"] = true }),
+        },
+        new JsonObject
+        {
             ["name"] = "review_system",
             ["title"] = "Revisar el sistema",
             ["description"] = "Busca problemas en servicios, eventos y features y propone cómo resolverlos, sin cambiar nada.",
@@ -138,6 +146,7 @@ internal static class McpPrompts
                 : throw new McpProtocolException(-32602, "Missing argument: spec")),
             "implement_story" => ImplementStory + "\n" + Argument(parameters, "service") + " · " + Argument(parameters, "story"),
             "implement_change" => ImplementChange + "\n" + Argument(parameters, "change"),
+            "propose_design" => Stratum.Core.Generation.SpecChanges.ProposeDesignInstructions + "\n" + Argument(parameters, "change"),
             "review_system" => ReviewSystem,
             _ => throw new McpProtocolException(-32602, $"Unknown prompt: {name}"),
         };

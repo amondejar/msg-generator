@@ -1980,9 +1980,41 @@ del cambio, calculado sobre una copia del sistema. Una barra ámbar recuerda en 
 Fuera del Studio, `stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]` aplica un modelo entero a
 un servicio, con el mismo plan que el resto de comandos.
 
+Desde la 0.91, **la IA propone el diseño a partir de los requisitos**. En **Cambios › Diseño**, la tarjeta **Proponer
+el diseño con IA** tiene dos caminos:
+
+- **Pedírselo al asistente** (con tu clave de API de Claude o con Copilot): lee los requisitos y el modelo, prueba los
+  pasos sobre una copia, corrige los que fallan y te enseña la propuesta en palabras, requisito por requisito, como un
+  plan con **Aplicar**. Al aplicarla, los pasos se añaden al diseño y la pestaña se recarga.
+- **Copiar para Claude Code** (con tu cuenta Pro o Max, sin clave de API): copia el prompt `propose_design` para
+  pegarlo en Claude Code con el MCP de Stratum (`stratum mcp config`). Cuando apruebas la propuesta, la añade al diseño.
+
+Una propuesta se comprueba siempre sobre una copia del sistema, después del diseño que ya tiene el cambio: cada paso
+sale en palabras con ✓ o ✕ y su error. Si algún paso falla, no se añade nada. Si todo funciona, los pasos van al final
+de `## Modelo` (agrupados por servicio), y las decisiones y el porqué de cada paso a `## Decisiones`. Los pasos que ya
+están en el diseño no se repiten, y tu sistema no cambia hasta **Aplicar al modelo**.
+
+Lo mismo desde la línea de comandos, con la propuesta en un JSON:
+
+```bash
+stratum change propose CAM-04 --from propuesta.json            # la comprueba, sin escribir nada
+stratum change propose CAM-04 --from propuesta.json --apply    # la añade al diseño si ningún paso falla
+```
+
+```json
+{
+  "steps": [
+    { "service": "payments", "command": "stratum enum update PaymentStatus --values \"Pending, Captured, Failed, Refunded\"", "why": "R2 · un pago devuelto queda Refunded" },
+    { "service": "bookings", "command": "stratum subscribe payments Payment.Refunded", "why": "R3 · la reserva muestra la devolución" }
+  ],
+  "decisions": "La devolución la decide payments al recibir BookingCancelled."
+}
+```
+
 Para la IA: el servidor MCP tiene `spec_change_list`, `spec_change_get`, `spec_change_new`, `spec_change_plan`,
-`spec_change_model` (el modelo de cada servicio tal como lo deja el diseño),
-`spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y el prompt **implement_change**.
+`spec_change_model` (el modelo de cada servicio tal como lo deja el diseño), `spec_change_design` (comprueba y añade
+una propuesta de diseño),
+`spec_change_analyze`, `spec_change_check`, `spec_change_task` y `spec_change_archive`, y los prompts **implement_change** y **propose_design**.
 **Copiar para Claude Code** deja en el portapapeles el prompt del cambio: pégalo en tu Claude Code (con tu cuenta, Pro o
 Max) con el MCP de Stratum configurado (`stratum mcp config`). Stratum no inicia sesión en tu cuenta de Claude: el
 asistente integrado del Studio sigue usando una API key o GitHub Copilot.
@@ -2299,4 +2331,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 86. ✅ Plan fiable (0.88): simulado en orden sobre una copia del sistema, bloques de un servicio repetidos en su sitio, aplicar dos veces no cambia nada y `subscribe`/`replica add` buscan el otro servicio desde el sistema.
 87. ✅ Diseño sin comandos (0.89): la pestaña Diseño como lista por servicio, en palabras, y formularios en un panel lateral para servicios, entidades, datos, listas de valores, valores compuestos, acciones con sus estados, reglas, avisos, escuchas y réplicas.
 88. ✅ Modo cambio (0.90): el Studio y el diseñador de eventos trabajan sobre el modelo del cambio; guardar deja el modelo del servicio en el cambio (`stratum model apply --from`) y el sistema no cambia hasta aplicarlo.
+89. ✅ La IA propone el diseño desde los requisitos (0.91): asistente del Studio o Claude Code con tu cuenta (prompt `propose_design`), comprobado sobre una copia (`spec_change_design`, `stratum change propose`) y añadido solo si todo funciona.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

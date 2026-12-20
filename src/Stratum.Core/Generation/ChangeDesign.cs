@@ -8,6 +8,9 @@ namespace Stratum.Core.Generation;
 /// <param name="Index">Its place among the design's commands (0 first), to remove it.</param>
 /// <param name="Service">The service it's for (its ### heading); null: the system.</param>
 /// <param name="Kind">service, messaging, entity, properties, values, valueobject, action, states, publish, listen, replica, rule, other.</param>
+/// <summary>A step someone proposes for a change's design (the assistant, Claude Code): its service (null: ### sistema), command and why.</summary>
+public sealed record ProposedStep(string? Service, string Command, string? Why = null);
+
 public sealed record DesignStep(int Index, string? Service, string Command, string Kind, string Text)
 {
     /// <summary>For a model saved from the Studio (model apply / new --from): what it changes, in words.</summary>
@@ -285,6 +288,70 @@ public static class ChangeDesign
         return false;
     }
 
+    /// <summary>The sentence the design template puts under ## Decisiones (a proposal's decisions take its place).</summary>
+    public const string DecisionsPlaceholder = "Lo que Stratum no decide por ti: cómo se resuelve, qué se descartó y por qué.";
+
+    /// <summary>
+    /// Adds text to ## Decisiones (creating it at the end if missing). The template's sentence goes; what the person
+    /// wrote stays, and the new text goes after it.
+    /// </summary>
+    public static void AddDecisions(SpecChange change, string text)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        var file = Path.Combine(change.Folder, "diseno.md");
+        var all = (File.Exists(file) ? File.ReadAllText(file) : $"# Diseño · {change.Id}\n").Replace("\r\n", "\n", StringComparison.Ordinal);
+        var start = all.IndexOf("\n## Decisiones", StringComparison.OrdinalIgnoreCase);
+        if (start < 0)
+        {
+            File.WriteAllText(file, all.TrimEnd() + "\n\n## Decisiones\n\n" + text.Trim() + "\n");
+            return;
+        }
+
+        var bodyStart = all.IndexOf('\n', start + 1) + 1;
+        var next = all.IndexOf("\n## ", bodyStart, StringComparison.Ordinal);
+        var body = (next < 0 ? all[bodyStart..] : all[bodyStart..next]).Replace(DecisionsPlaceholder, string.Empty, StringComparison.Ordinal).Trim();
+        var merged = (body.Length > 0 ? body + "\n\n" : string.Empty) + text.Trim();
+        File.WriteAllText(file, all[..bodyStart] + "\n" + merged + "\n" + (next < 0 ? string.Empty : "\n" + all[(next + 1)..]));
+    }
+
+    /// <summary>
+    /// The design commands, for whoever proposes a design (the assistant, Claude Code): forms and examples, in the order
+    /// they usually go. Every command is one of these, with the service it acts on (none: ### sistema).
+    /// </summary>
+    public const string Reference = """
+        Comandos del diseño (cada paso es un comando de una línea; "servicio" es la carpeta del servicio, o ninguno para ### sistema):
+        - Servicio nuevo (sin servicio): stratum new <Nombre> -o <carpeta> --architecture clean-ddd|vertical-slice
+          (usa la arquitectura de los demás servicios; después, en ese servicio: stratum messaging on --broker kafka si habla con otros)
+        - Lista de valores: stratum enum add <Nombre> --values "A, B, C"  ·  añadir valores: stratum enum update <Nombre> --values "A, B, C, D" (la lista entera)
+        - Valor compuesto (value object): stratum valueobject add <Nombre> --props "Campo:tipo, ..."
+        - Entidad: stratum add entity <Nombre> --props "Campo:tipo, Campo:tipo?, Estado:MiEnum, Importe:MiValueObject"
+          tipos: string, int, long, decimal, bool, datetime, date, guid; ? = opcional; un enum o value object del servicio por su nombre
+        - Datos de una entidad: stratum entity update <Entidad> --props "..." (la lista ENTERA de campos, los de antes y los nuevos)
+        - Acción: stratum entity operation add <Entidad> <Acción> [--params "Motivo:string"] [--publish]  (--publish: avisa a otros servicios con <Entidad>.<Acción en pasado>)
+        - Estados: stratum entity lifecycle <Entidad> --state <CampoEnum> --transition "Acción: Origen, Origen -> Destino" ... (todas las transiciones, las de antes también)
+        - Regla de un dato: stratum rule set <Entidad>.<Campo> [--min N] [--max N] [--min-length N] [--max-length N] [--format email|url|phone]
+        - Avisar de altas, cambios y bajas: stratum events on <Entidad>
+        - Escuchar un evento de otro servicio: stratum subscribe <carpeta del publicador> <Entidad>.<Created|Updated|Deleted|Evento de una acción>
+        - Copia local de datos de otro servicio: stratum replica add <carpeta del publicador> <Entidad> --fields "Campo, Campo"
+        - Mensajería (una vez por servicio que publica o escucha): stratum messaging on --broker kafka
+        Ejemplo (bookings ya existe; payments es nuevo):
+          sistema:  stratum new Payments -o payments --architecture clean-ddd
+          payments: stratum messaging on --broker kafka
+          payments: stratum valueobject add Money --props "Amount:decimal, Currency:string"
+          payments: stratum enum add PaymentStatus --values "Pending, Captured, Failed"
+          payments: stratum add entity Payment --props "BookingId:guid, Amount:Money, Status:PaymentStatus"
+          payments: stratum entity operation add Payment Capture --publish
+          payments: stratum entity lifecycle Payment --state Status --transition "Capture: Pending -> Captured"
+          payments: stratum subscribe bookings Booking.Created
+          bookings: stratum subscribe payments Payment.Captured
+        La lógica (qué hace un handler, una regla entre entidades) no es un comando: va a ## Decisiones y a las tareas.
+        """;
+
     /// <summary>The text of ## Decisiones (or empty).</summary>
     public static string Decisions(SpecChange change)
     {
@@ -424,6 +491,13 @@ public static class ChangeDesign
         }
 
         return ServiceGenerator.Deserialize(node.ToJsonString());
+    }
+
+    /// <summary>A command in words ("Entidad Payment: …"), as the design list shows it.</summary>
+    public static string Describe(string command, out string kind)
+    {
+        (kind, var text) = Describe(command);
+        return text;
     }
 
     private static (string Kind, string Text) Describe(string command)
