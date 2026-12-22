@@ -1,4 +1,5 @@
 @using Microsoft.Extensions.Hosting
+@using Stratum.Core.Processes
 @inject StratumUpdateCheck Updates
 @inject StudioOptions Options
 @inject ProcessRunner Runner
@@ -29,7 +30,7 @@ else
         }
         else if (!confirm)
         {
-            <button type="button" class="btn btn-primary" @onclick="() => confirm = true">@L("Actualizar Stratum", "Update Stratum")</button>
+            <button type="button" class="btn btn-primary" @onclick="Confirm">@L("Actualizar Stratum", "Update Stratum")</button>
         }
         else
         {
@@ -39,8 +40,15 @@ else
                 {
                     <b> @L("Lo que esté en marcha desde el Studio (el sistema, compilaciones) se para.", "Whatever is running from the Studio (the system, builds) stops.")</b>
                 }
-                @L(" Cierra antes otros Stratum abiertos (el servidor MCP de un asistente, otra terminal): bloquean sus archivos.", " Close other running Stratum first (an assistant's MCP server, another terminal): they lock its files.")
             </span>
+            @if (others.Count > 0)
+            {
+                <span class="hint">
+                    <b>@L("Hay otros Stratum abiertos, y bloquean sus archivos:", "Other Stratum are open, and they lock its files:")</b>
+                    @string.Join(", ", others.Select(p => p.Kind == StratumProcesses.Mcp ? L($"servidor MCP de tu asistente ({p.Pid})", $"your assistant's MCP server ({p.Pid})") : $"Studio ({p.Workspace})")).
+                </span>
+                <button type="button" class="btn" @onclick="CloseOthersAsync">@L("Cerrar los otros", "Close the others")</button>
+            }
             <div class="row" style="gap: 6px">
                 <button type="button" class="btn btn-primary" @onclick="UpdateAsync">@L("Actualizar ahora", "Update now")</button>
                 <button type="button" class="btn" @onclick="() => confirm = false">@L("Cancelar", "Cancel")</button>
@@ -54,9 +62,24 @@ else
     private readonly StratumInstall install = StratumUpdates.Install();
     private string? latest;
     private bool confirm;
+    private IReadOnlyList<StratumProcess> others = [];
     private string? status;
     private bool searching;
     private string? searchResult;
+
+    private void Confirm()
+    {
+        confirm = true;
+        others = Others();
+    }
+
+    private async Task CloseOthersAsync()
+    {
+        await Task.Run(() => others.Select(StratumProcesses.Stop).ToList());
+        others = Others();
+    }
+
+    private static List<StratumProcess> Others() => [.. StratumProcesses.List().Where(p => p.Parent is null && p.Pid != Environment.ProcessId)];
 
     private async Task SearchAsync()
     {

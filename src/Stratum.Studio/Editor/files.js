@@ -1204,8 +1204,15 @@
         addEventListener("focus", onFocus);
         addEventListener("resize", onResize);
 
+        const show = async (file) => {
+            if (!state.nodes.has(file)) await refresh();
+            if (!state.nodes.has(file)) return false;
+            reveal(file);
+            await openFile(file, { pin: true, focus: true });
+            return true;
+        };
         const app = {
-            el, root, state,
+            el, root, state, show,
             get dirty() { return state.tabs.some(t => isDirty(t.file)); },
             destroy() {
                 state.destroyed = true;
@@ -1221,6 +1228,9 @@
             if (state.selected !== null && state.nodes.has(state.selected)) reveal(state.selected);
             for (const t of saved.tabs || []) if (state.nodes.has(t.file) && state.nodes.get(t.file).kind !== "other") await openFile(t.file, { pin: t.pinned, focus: false });
             if (saved.active && state.docs.has(saved.active)) activate(saved.active);
+            // A file asked for in the address (a task's "Open in Stratum"): on top of what was open.
+            const asked = el.dataset.fill && new URLSearchParams(location.search).get("file");
+            if (asked) show(asked);
             setTimeout(fit, 0);
         })();
         return app;
@@ -1243,5 +1253,5 @@
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scan); else scan();
     // Leaving the page with changes not saved: the browser asks (they're also kept in this tab, and come back when it's opened again).
     addEventListener("beforeunload", (e) => { if ([...apps].some(a => a.el.isConnected && a.dirty)) { e.preventDefault(); e.returnValue = ""; } });
-    window.stratumFiles = { apps: () => [...apps], scan };
+    window.stratumFiles = { apps: () => [...apps], scan, show: (file) => [...apps].find(a => a.el.isConnected).show(file) };
 })();

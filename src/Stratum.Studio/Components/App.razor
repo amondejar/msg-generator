@@ -273,6 +273,22 @@
         .design-drawer footer .missing { flex: 1; text-align: right; font-size: 12.5px; color: var(--warn); }
         .design-drawer .move { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
         .design-drawer .move b { color: var(--text); }
+        /* Requirements as cards, and the next thing to do in a change (0.94). */
+        .req-body { padding: 10px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+        .req-body p { margin: 0; line-height: 1.55; }
+        .req-body .kw { color: var(--accent); font-weight: 600; }
+        .req-card.editing { box-shadow: inset 3px 0 0 var(--accent); }
+        .req-scenario summary { cursor: pointer; font-size: 13.5px; }
+        .req-scenario dl { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 4px 10px; margin: 8px 0 4px 18px; font-size: 13px; }
+        .req-scenario dt { color: var(--muted); } .req-scenario dd { margin: 0; white-space: pre-line; }
+        .req-drawer textarea { font: inherit; font-size: 13.5px; font-weight: 400; line-height: 1.5; padding: 8px 10px; resize: vertical; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg, #0B0E14); color: var(--text); }
+        .req-drawer textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+        .req-drawer textarea:disabled { opacity: .5; }
+        .req-drawer textarea.mono { font-family: var(--mono); font-size: 12.5px; }
+        .icon-x:disabled { opacity: .35; cursor: default; color: var(--muted); border-color: var(--line-2); }
+        .next-step { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 16px; border: 1px solid var(--accent); border-radius: 12px; background: color-mix(in srgb, var(--accent) 8%, var(--panel)); }
+        .next-step > div { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+        .next-step small { color: var(--muted); }
         .add-groups { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
         .add-group { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 9px 14px; }
         .add-group + .add-group { border-top: 1px solid var(--line); }
@@ -805,22 +821,24 @@
         // unsaved changes stay); another folder gets a new window, and the ones already open aren't touched.
         window.stratumCodeWindow = (() => {
             const nameOf = (folder) => "stratum-code-" + String(folder || "").replace(/[^A-Za-z0-9_-]/g, "_");
-            const open = (folder) => {
-                const url = "/window/code" + (folder ? "?folder=" + encodeURIComponent(folder) : "");
+            const open = (folder, file) => {
+                const url = "/window/code" + (folder ? "?folder=" + encodeURIComponent(folder) + (file ? "&file=" + encodeURIComponent(file) : "") : "");
                 // An empty address finds the window with that name without navigating it; a new one starts blank.
                 const win = window.open("", nameOf(folder), "popup,width=1600,height=1000");
                 if (!win) { location.href = url; return false; }   // popups blocked: here, in this tab
                 let blank = true;
                 try { blank = !win.location.pathname.startsWith("/window/code"); } catch { }
                 if (blank) win.location.replace(url);
+                else if (file) { try { win.stratumFiles.show(file); } catch { win.location.replace(url); } }   // open already: another tab in it
                 win.focus();
                 return false;
             };
+            const openFile = (folder, file) => open(folder, file);
             const fromLink = (link) => open(new URL(link.href, location.href).searchParams.get("folder"));
             const own = document.querySelector("[data-code-window]");
             if (own && own.dataset.codeWindow) window.name = nameOf(own.dataset.codeWindow);
             if (own && own.dataset.title) document.title = own.dataset.title;   // minimized, each window says its folder
-            return { open, fromLink, nameOf };
+            return { open, openFile, fromLink, nameOf };
         })();
 
         // A change in a window of its own (/window/change?id=…): one window per change, brought to the front if open.

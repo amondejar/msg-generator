@@ -225,6 +225,7 @@ public sealed record CodeProjectInfo(
         try
         {
             using var process = Process.Start(start) ?? throw new CodeProjectException("dotnet msbuild no arranca.");
+            Stratum.Core.Processes.ChildProcesses.Own(process);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromMinutes(3));
             var reading = process.StandardOutput.ReadToEndAsync(timeout.Token);

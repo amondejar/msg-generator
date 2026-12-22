@@ -5,6 +5,7 @@ using Stratum.Core.Generation;
 using Stratum.Core.GitHub;
 using Stratum.Core.Import;
 using Stratum.Core.Model;
+using Stratum.Core.Processes;
 using Stratum.Core.Templating;
 using Stratum.Studio;
 using Stratum.Studio.State;
@@ -122,6 +123,8 @@ internal static partial class Cli
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
           stratum monolith [status] | on | off | extract <Servicio> | include <Servicio>  [--move-data [--yes]]  [--path <sistema>]
           stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
+          stratum ps               Lo que Stratum tiene en marcha en este equipo: Studios, servidores MCP y lo que han arrancado
+          stratum stop <PID>... | --left | --all   Lo cierra, con lo que arrancó (--left: solo lo que quedó suelto de otra sesión)
           stratum backoffice [status] | on | off | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
                                                  Backoffice del sistema (React + Vite) servido por el gateway en /backoffice/
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
@@ -260,6 +263,8 @@ internal static partial class Cli
             "scenario" or "scenarios" => Scenarios(args[1..], output),
             "backoffice" => Backoffice(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
+            "ps" => ListProcesses(args[1..], output),
+            "stop" => StopProcesses(args[1..], output),
             "identity" => Identity(args[1..], output),
             "cache" => CacheCommand(args[1..], output),
             "database" => Database(args[1..], output),
@@ -552,6 +557,8 @@ internal static partial class Cli
         using var input = new StreamReader(Console.OpenStandardInput(), utf8);
         await using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = false };
         await Console.Error.WriteLineAsync($"stratum mcp {StratumInfo.Version}: sistema {Path.GetFullPath(root)}").ConfigureAwait(false);
+        using var registered = StratumProcesses.RegisterCurrent(StratumProcesses.Mcp, "Servidor MCP", root);
+        ParentProcess.EndWithIt();
         await new Mcp.McpServer(root, packageSource).RunAsync(input, output).ConfigureAwait(false);
         return 0;
     }
@@ -2056,7 +2063,7 @@ internal static partial class Cli
         }
 
         var (started, message) = StratumUpdates.StartUpdate(latest, install, Environment.ProcessId, Directory.GetCurrentDirectory(), restartStudio: null);
-        output.WriteLine(started ? $"✔ {message} Cierra antes otros Stratum abiertos (el Studio, el servidor MCP de un asistente)." : $"✕ {message}");
+        output.WriteLine(started ? $"✔ {message} Cierra antes otros Stratum abiertos (los ves con stratum ps y los cierras con stratum stop)." : $"✕ {message}");
         output.WriteLine("  Después, en tus servicios: stratum upgrade (o el aviso «Actualizar» del Studio).");
         return started ? 0 : 1;
     }
@@ -4370,6 +4377,7 @@ internal static partial class Cli
         }
 
         using var process = System.Diagnostics.Process.Start(info)!;
+        ChildProcesses.Own(process);
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         process.WaitForExit();
@@ -5460,6 +5468,11 @@ internal static partial class Cli
         output.WriteLine($"{change.Id} · {change.Title}   ({change.RelativeFolder})");
         output.WriteLine($"Estado: {(change.Archived ? "archivado" : SpecChanges.Name(change.Status))}{(!change.Archived && change.Suggested != change.Status ? $"   (Stratum sugiere: {SpecChanges.Name(change.Suggested)})" : string.Empty)}");
         output.WriteLine($"Servicios: {(change.Services.Count == 0 ? "—" : string.Join(", ", change.Services))}");
+        if (ChangeNext.Of(change) is { } next)
+        {
+            output.WriteLine($"Ahora: {next.Text}{(next.Path is null ? string.Empty : $" ({next.Path})")}");
+        }
+
         if (change.Holes.Count > 0)
         {
             output.WriteLine();

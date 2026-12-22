@@ -68,6 +68,24 @@ public static partial class ChangeDesign
     public static IReadOnlyList<DesignStep> UsedBy(SpecChange change, int index)
     {
         ArgumentNullException.ThrowIfNull(change);
+        var users = new SortedDictionary<int, DesignStep>();
+        var pending = new Queue<int>([index]);
+        while (pending.TryDequeue(out var next))   // a list → its entity → the entity's actions and states
+        {
+            foreach (var user in DirectlyUsedBy(change, next))
+            {
+                if (user.Index != index && users.TryAdd(user.Index, user))
+                {
+                    pending.Enqueue(user.Index);
+                }
+            }
+        }
+
+        return [.. users.Values];
+    }
+
+    private static IReadOnlyList<DesignStep> DirectlyUsedBy(SpecChange change, int index)
+    {
         var steps = Steps(change);
         if (index < 0 || index >= steps.Count)
         {
@@ -202,6 +220,33 @@ public static partial class ChangeDesign
             "values" => (service.Enums ?? []).Any(e => e.Name == made.Name),
             _ => service.ValueObjects.Any(v => v.Name == made.Name),
         };
+    }
+
+    /// <summary>
+    /// How many steps of the design aren't in the system yet, without simulating it: by what each one makes or listens to.
+    /// The steps that can't be told that way (states, rules, settings) go with the others.
+    /// </summary>
+    public static int ToApply(SpecChange change, IReadOnlyList<DesignStep> steps)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(steps);
+        var services = SpecChanges.Services(change.Root);
+        bool? InSystem(DesignStep step)
+        {
+            var w = Tokens(step.Command);
+            if (step.Kind == "listen" && w.Count > 3)
+            {
+                return SpecChanges.ResolveService(services, step.Service ?? string.Empty)?.Definition.Subscriptions?.Any(s => $"{s.Entity}.{s.Event}" == w[3]) == true;
+            }
+
+            return Made(step.Kind, w) is null ? null : Applied(change, step);
+        }
+
+        var known = steps.Select(InSystem).Where(s => s is not null).ToList();
+        var missing = known.Count(s => s == false);
+        return missing > 0 ? missing
+            : known.Count > 0 || change.Status != ChangeStatus.Draft || change.Tasks.Any(t => t.FromPlan) ? 0
+            : steps.Count;
     }
 
     /// <summary>Commands written outside ## Modelo (or with that heading missing): Stratum doesn't see them.</summary>

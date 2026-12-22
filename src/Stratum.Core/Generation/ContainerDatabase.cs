@@ -570,6 +570,7 @@ public static class ContainerDatabase
             }
 
             using var process = Process.Start(info)!;
+            Processes.ChildProcesses.Own(process);
             var stdout = process.StandardOutput.ReadToEndAsync();
             var stderr = process.StandardError.ReadToEndAsync();
             if (!process.WaitForExit(timeout ?? CommandTimeout))

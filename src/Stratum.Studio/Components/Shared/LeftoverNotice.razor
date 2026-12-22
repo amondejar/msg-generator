@@ -1,0 +1,33 @@
+@using Stratum.Core.Processes
+@* What an earlier Studio left running (it was killed, or the machine): it keeps ports and files busy. *@
+
+@if (left.Count > 0)
+{
+    <div class="msg warn leftovers" role="status" style="margin: 12px 24px 0; display: flex; gap: 12px; align-items: center; flex-wrap: wrap">
+        <span>@L("De una sesión anterior queda en marcha", "Still running from an earlier session"): <b>@string.Join(", ", left.Select(p => $"{p.Title} · {Path.GetFileName(p.Workspace)}"))</b>. @L("Ocupa puertos y archivos.", "It keeps ports and files busy.")</span>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-primary" disabled="@closing" @onclick="CloseAsync">@(closing ? L("Cerrando…", "Closing…") : L("Cerrarlo", "Close it"))</button>
+        <button type="button" class="btn" disabled="@closing" @onclick="() => left = []">@L("Dejarlo", "Leave it")</button>
+    </div>
+}
+@if (failed)
+{
+    <div class="msg err" role="alert" style="margin: 12px 24px 0">@L("No se pudo cerrar todo. Míralo con «stratum ps».", "Not everything could be closed. Look at it with «stratum ps».")</div>
+}
+
+@code {
+    private IReadOnlyList<StratumProcess> left = [];
+    private bool closing;
+    private bool failed;
+
+    protected override void OnInitialized() => left = StratumProcesses.Leftovers();
+
+    private async Task CloseAsync()
+    {
+        closing = true;
+        var ended = await Task.Run(() => left.Select(StratumProcesses.Stop).ToList());
+        closing = false;
+        failed = ended.Contains(false);
+        left = [];
+    }
+}

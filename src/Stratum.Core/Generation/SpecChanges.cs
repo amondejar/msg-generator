@@ -444,6 +444,11 @@ public static partial class SpecChanges
             }
         }
 
+        foreach (var (_, text) in ChangeRequirements.Problems(change))
+        {
+            findings.Add(new ChangeFinding(true, "requisitos.md", text));
+        }
+
         // The design (0.92): commands Stratum doesn't see, states nothing leads to, names with a slip.
         foreach (var warning in ChangeDesign.Warnings(change))
         {

@@ -1,5 +1,6 @@
 @* "Open in <editor>": a solution, a folder or a file (at a line). Shows what happened, or why it couldn't. *@
 @inject EditorLauncher Editors
+@inject StudioState State
 
 <span class="row" style="gap: 8px; display: inline-flex; align-items: center">
     <button type="button" class="@(Compact ? "link-btn" : "btn")" title="@Path" disabled="@(string.IsNullOrEmpty(Path))" @onclick="Open">
@@ -9,6 +10,12 @@
         }
         @(Label ?? (Editors.Current.Id == EditorLauncher.SystemDefault ? L("Abrir", "Open") : L($"Abrir en {Editors.Current.Name}", $"Open in {Editors.Current.Name}")))
     </button>
+    @if (WithStratum && InStratum() is var (folder, file) && folder is not null)
+    {
+        @* Plain onclick: a window opened later, from the server, would be blocked as a popup. *@
+        <button type="button" class="@(Compact ? "link-btn" : "btn")" title="@L($"Abre {file} en la ventana de código de Stratum", $"Opens {file} in Stratum's code window")"
+                data-folder="@folder" data-file="@file" onclick="window.stratumCodeWindow.openFile(this.dataset.folder, this.dataset.file)">@L("Abrir en Stratum", "Open in Stratum")</button>
+    }
     @if (message is not null)
     {
         <span class="hint" style="@(failed ? "color: var(--err)" : null)">@message</span>
@@ -25,6 +32,29 @@
 
     /// <summary>A link-like button for tables.</summary>
     [Parameter] public bool Compact { get; set; }
+
+    /// <summary>Also offers Stratum's own code editor (its window), for a file of a service of the system.</summary>
+    [Parameter] public bool WithStratum { get; set; }
+
+    private (string? Folder, string File) InStratum()
+    {
+        if (string.IsNullOrEmpty(Path) || !File.Exists(Path))
+        {
+            return (null, string.Empty);
+        }
+
+        var full = System.IO.Path.GetFullPath(Path);
+        foreach (var service in State.Services)
+        {
+            var relative = System.IO.Path.GetRelativePath(State.FullPath(service.Directory), full).Replace('\\', '/');
+            if (!relative.StartsWith("..", StringComparison.Ordinal) && !System.IO.Path.IsPathRooted(relative))
+            {
+                return (service.Directory, relative);
+            }
+        }
+
+        return (null, string.Empty);
+    }
 
     private string? message;
     private bool failed;

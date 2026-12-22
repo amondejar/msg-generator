@@ -6,9 +6,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
 #   pwsh -File scripts/smoke-test.ps1
 #   -SkipE2e  skips running a system for real at the end (scripts\e2e-test.ps1, needs Docker; a few minutes)
+#   -CloseRunning closes the Studio or MCP server that is running from this repository (they lock what is built here)
 #   -KeepWork keeps the generated services (the temporary folder is printed at the end) to look into a failure
 # When a dotnet command fails, its output is saved in %TEMP%\stratum-smoke-failure.log and its errors are shown.
-param([switch]$SkipE2e, [switch]$KeepWork)
+param([switch]$SkipE2e, [switch]$KeepWork, [switch]$CloseRunning)
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8   # dotnet prints UTF-8; avoids garbled accents
@@ -21,6 +22,8 @@ $Pkgs   = Join-Path $Work 'packages'
 $Port   = 5987
 $Base   = "http://127.0.0.1:$Port"
 $App    = $null
+$studio = $null
+$badApp = $null
 $Http   = New-Object System.Net.Http.HttpClient
 $Http.Timeout = [TimeSpan]::FromSeconds(5)
 New-Item -ItemType Directory -Path $Work | Out-Null
@@ -84,7 +87,34 @@ function Get-Http([string]$path, [string]$correlationId) {
     }
 }
 
+# What is running from this repository's bin\Release: Windows doesn't let the build write over it (MSB3027).
+function Get-RunningFromHere {
+    if ($env:OS -ne 'Windows_NT') { return @() }
+    @(Get-CimInstance Win32_Process -Filter "Name='dotnet.exe' OR Name='stratum.exe'" | Where-Object {
+        $line = "$($_.ExecutablePath) $($_.CommandLine)".Replace('/', '\')
+        $here = $line.IndexOf("$Root\src\Stratum.Cli\bin\Release\", [StringComparison]::OrdinalIgnoreCase) -ge 0
+        $relative = $line -match '(^|[\s"])(\.\\)?(src\\Stratum\.Cli\\)?bin\\Release\\net[\d.]+\\stratum\.'
+        $_.ProcessId -ne $PID -and ($here -or $relative)
+    })
+}
+
 try {
+    $running = @(Get-RunningFromHere)
+    if ($running.Count -gt 0) {
+        foreach ($p in $running) {
+            $what = if ($p.CommandLine -match '\bmcp\b') { 'MCP server (your AI assistant opened it: Claude Code, Copilot...)' } elseif ($p.CommandLine -match '\bstudio\b') { 'Studio' } else { 'Stratum' }
+            Write-Host "  - $($p.ProcessId)  $what`n      $($p.CommandLine)" -ForegroundColor Yellow
+        }
+        if (-not $CloseRunning) {
+            $ids = @($running | ForEach-Object ProcessId) -join ','
+            Fail "Stratum is running from this repository and locks what has to be built. Close it (Ctrl+C in its window; the MCP server, closing the assistant), run 'Stop-Process -Id $ids', or repeat with -CloseRunning"
+        }
+        $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 1
+        if (@(Get-RunningFromHere).Count -gt 0) { Fail 'Stratum is still running: whoever opened it opens it again (close the assistant)' }
+        Pass 'closed what was running from this repository'
+    }
+
     Step 'Build, test and pack Stratum'
     $sln = Join-Path $Root 'Stratum.slnx'
     Invoke-Dotnet build $sln -c Release -v q -nologo
@@ -511,6 +541,29 @@ public sealed partial class Product
         -and $stOk -notlike '*lleva a Broken*' -and $stOk -notlike '*comandos fuera de*' -and $stAgain -like '*ya tiene todo lo que pide*') {
         Pass 'change design: states that lead nowhere and commands outside ## Modelo are said; once applied nothing is pending'
     } else { $stBad; $stOut; $stAgain; Fail 'change design warnings (0.92)' }
+    # 0.94: the next thing to do in a change, and what is badly written in its requirements.
+    $null = Get-DotnetOutput $StratumDll change new 'Siguiente paso' --services Catalog --path $cleanDocs
+    $nxDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-siguiente-paso' } | Select-Object -First 1).FullName
+    $nxId = ((Split-Path $nxDir -Leaf) -split '-')[0..1] -join '-'
+    $nxNow = { ((Get-DotnetOutput $StratumDll change show $nxId --path $cleanDocs) -split "`n" | Where-Object { $_ -like 'Ahora: *' }) -join ' ' }
+    $nxUtf8 = New-Object System.Text.UTF8Encoding($false)
+    $nx1 = & $nxNow
+    $nxProposal = Join-Path $nxDir 'propuesta.md'
+    [System.IO.File]::WriteAllText($nxProposal, [System.IO.File]::ReadAllText($nxProposal).Replace('_(por completar)_', 'Porque hace falta'), $nxUtf8)
+    $nx2 = & $nxNow
+    $nxFence = '```'
+    $nxWrong = ([string][char]0x00B4) * 3
+    $nxBody = @(('## R1 ' + [char]0x00B7 + ' Avisar'), '', '{0}CUANDO pasa algo, EL SISTEMA DEBE avisar.', '', '{1}gherkin', 'Escenario: Avisa', '  Cuando pasa', '  Entonces avisa', '{1}', '') -join "`n"
+    $nxFile = Join-Path $nxDir 'requisitos.md'
+    [System.IO.File]::WriteAllText($nxFile, "# Requisitos`n`n**Servicio:** Catalog`n`n" + ($nxBody -f '', $nxWrong), $nxUtf8)
+    $nxBad = (Get-DotnetOutput $StratumDll change analyze $nxId --path $cleanDocs) -join "`n"
+    $nx3 = & $nxNow
+    [System.IO.File]::WriteAllText($nxFile, "# Requisitos`n`n" + ($nxBody -f "**Servicio:** Catalog`n`n", $nxFence), $nxUtf8)
+    $nx4 = & $nxNow
+    if ($nx1 -like '*Completa la propuesta*' -and $nx2 -like '*primer requisito*' -and $nxBad -like '*fuera de un requisito*' -and $nxBad.Contains("usa $nxWrong") `
+        -and $nx3 -like '*Arregla los requisitos*' -and $nx4 -like ('*Haz el dise' + [char]0x00F1 + 'o*')) {
+        Pass 'change: the next thing to do, step by step; requirements badly written by hand are pointed out'
+    } else { $nx1; $nx2; $nxBad; $nx3; $nx4; Fail 'change: next step (0.94)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `
@@ -2197,13 +2250,56 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $enDialog = $enHttp.GetStringAsync("$studioBase/entities?open=orders&dialog=enum").GetAwaiter().GetResult()
     $enDesigner = $enHttp.GetStringAsync("$studioBase/designer").GetAwaiter().GetResult()
     $enHttp.Dispose()
+    # 0.93: stratum ps shows the Studio, and not once it is killed.
+    $psOn = Get-DotnetOutput $StratumDll ps
     Stop-Process -Id $studio.Id -Force
+    $studio.WaitForExit()
+    $psOff = Get-DotnetOutput $StratumDll ps
+    if ($psOn -like "*Studio (http://localhost:$studioPort)*" -and $psOff -like '*nada en marcha*') { Pass 'stratum ps: what is running, and nothing after closing the Studio' } else { Fail "stratum ps: $psOn | $psOff" }
     Remove-Item Env:STRATUM_STUDIO_LANGUAGE
     Remove-Item Env:STRATUM_HOME -ErrorAction SilentlyContinue
     $env:ANTHROPIC_API_KEY = $savedAnthropicKey
     if ($enHome -like '*System overview*' -and $enHome -like '*lang="en"*' -and $enDialog -like '*New enumeration*' -and $enDialog -like '*Add value*' -and $enDesigner -like '*Event designer*') {
         Pass 'studio in English (pages, dialogs and the events designer)'
     } else { Fail 'studio: English' }
+
+    # The Studio used with the mouse, in a real browser (scripts\studio-clicks.mjs). In CI it can't be skipped.
+    $clicksSkipped = $null
+    $npm = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if (-not $npm) { $npm = Get-Command npm -ErrorAction SilentlyContinue }
+    if (-not $npm -or -not (Get-Command node -ErrorAction SilentlyContinue)) { $clicksSkipped = 'it needs Node.js 22+' }
+    else {
+        $ck = Join-Path $Work 'clicks'
+        New-Item -ItemType Directory -Path $ck -Force | Out-Null
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        Push-Location $ck
+        try {
+            & $npm.Source init -y *> $null
+            $npmOut = & $npm.Source install --no-audit --no-fund playwright-core@1 2>&1 | ForEach-Object { "$_" }
+            $npmCode = $LASTEXITCODE
+        } finally { Pop-Location; $ErrorActionPreference = $eap }
+        if ($npmCode -ne 0) { $npmOut | Select-Object -Last 20 | Out-String -Width 400 | Write-Host; Fail 'npm install playwright-core' }
+        Copy-Item (Join-Path $PSScriptRoot 'studio-clicks.mjs') $ck
+        $ckVariables = @{ STRATUM = $StratumDll; PACKAGES = $Pkgs; ASCII = '1'; BROWSER = $env:E2E_BROWSER }
+        $ckSaved = @{}
+        foreach ($name in $ckVariables.Keys) { $ckSaved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $ckVariables[$name]) }
+        $ErrorActionPreference = 'Continue'
+        try {
+            & node (Join-Path $ck 'studio-clicks.mjs') 2>&1 | ForEach-Object { Write-Host "$_" }
+            $ckCode = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $eap
+            foreach ($name in $ckSaved.Keys) { [Environment]::SetEnvironmentVariable($name, $ckSaved[$name]) }
+        }
+        if ($ckCode -eq 0) { Pass 'studio with clicks: pages, design forms, change mode, code editor, and closing it leaves nothing running' }
+        elseif ($ckCode -eq 3) { $clicksSkipped = 'no Chrome, Edge or Chromium; $env:E2E_BROWSER = the executable' }
+        else { Fail "studio with clicks (screenshots in $(Join-Path ([IO.Path]::GetTempPath()) 'stratum-studio-clicks'))" }
+    }
+    if ($clicksSkipped) {
+        if ($env:CI) { Fail "studio with clicks: $clicksSkipped" }
+        Write-Host "  - studio with clicks: skipped ($clicksSkipped)" -ForegroundColor Yellow
+    }
 
     Step 'stratum import openapi'
     $librarySpec = @'
@@ -2440,7 +2536,10 @@ components:
     Write-Host 'Smoke test OK' -ForegroundColor Green
 }
 finally {
-    if ($App -and -not $App.HasExited) { Stop-Process -Id $App.Id -Force -ErrorAction SilentlyContinue }
+    # Whatever happened, nothing opened here stays running (it would lock the next build).
+    foreach ($opened in @($App, $studio, $badApp)) {
+        if ($opened -and -not $opened.HasExited) { Stop-Process -Id $opened.Id -Force -ErrorAction SilentlyContinue }
+    }
     $Http.Dispose()
     Start-Sleep -Milliseconds 300
     if ($KeepWork) { Write-Host "  (generated services kept in $Work)" } else { Remove-Item $Work -Recurse -Force -ErrorAction SilentlyContinue }

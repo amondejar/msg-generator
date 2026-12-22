@@ -31,3 +31,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/smoke-test.ps1
+
+      # What the page looked like when a click test failed.
+      - name: Screenshots of the Studio
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-clicks-${{ matrix.os }}
+          path: |
+            /tmp/stratum-studio-clicks
+            ~/AppData/Local/Temp/stratum-studio-clicks
+          if-no-files-found: ignore

@@ -238,12 +238,29 @@ stratum update          # ¿hay una versión nueva?
 stratum update --yes    # la instala (cuando se cierra este proceso)
 ```
 
-- Antes, cierra los otros Stratum abiertos (el servidor MCP de un asistente, otra terminal): bloquean sus archivos y la
+- Antes, cierra los otros Stratum abiertos (`stratum ps` los enseña; el Studio trae un botón para cerrarlos): bloquean sus archivos y la
   actualización fallaría (la ventana lo explica y dice el comando para repetirla).
 - Después, el Studio avisa de los servicios con paquetes `StratumKit.*` anteriores y los pone al día con su botón
   (como `stratum upgrade`).
 - Un Stratum compilado desde su código (no instalado como herramienta de .NET) se actualiza con `git pull`.
 - `STRATUM_NO_UPDATE_CHECK=1` lo desactiva.
+
+### Qué tiene Stratum en marcha
+
+Al cerrar el Studio (Ctrl+C, la ventana, o si se cae) se cierra todo lo que abrió: el sistema, las compilaciones, las
+pruebas. No toca tu editor ni el navegador. El servidor MCP termina cuando se cierra el asistente
+que lo abrió.
+
+```bash
+stratum ps               # Studios, servidores MCP y lo que han arrancado, con su PID
+stratum stop 52908       # cierra uno, con lo que arrancó
+stratum stop --left      # solo lo que quedó suelto de una sesión anterior
+stratum stop --all       # todo
+```
+
+Solo se cierra lo que Stratum anotó al arrancarlo (`~/.stratum/processes`), nunca otros procesos de .NET. En Windows, si
+el Studio se cierra de golpe, el sistema operativo cierra lo que abrió; en Linux y macOS puede quedar algo en marcha, y
+el Studio lo avisa al abrirse, con un botón para cerrarlo.
 
 ## Plantillas del equipo (`.stratum`)
 
@@ -1980,6 +1997,17 @@ del cambio, calculado sobre una copia del sistema. Una barra ámbar recuerda en 
 Fuera del Studio, `stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]` aplica un modelo entero a
 un servicio, con el mismo plan que el resto de comandos.
 
+Desde la 0.94, cada cambio dice arriba **qué hacer ahora**: una sola cosa, la primera que falta (completar la propuesta, un
+requisito, el diseño, aplicarlo, un archivo por escribir, un test, comprobar, archivar), con el botón que lleva a ella. También
+sale en `stratum change show`, en la línea «Ahora».
+
+Los **requisitos se escriben con un formulario**: título, servicio, «Cuando…», «…el sistema debe» y los escenarios (Dado,
+Cuando, Entonces, una cosa por línea). La lista escribe `requisitos.md` siempre bien formado, y deja editar, ordenar y quitar;
+cada requisito conserva su número. La vista `requisitos.md` sigue ahí para escribirlo a mano. Si algo quedó mal escrito (´´´ en
+vez de ```` ``` ````, un bloque sin cerrar, el servicio fuera de su requisito), Stratum lo dice y lo arregla con un botón.
+
+En **Tareas** y en los tests, cada archivo se abre con tu editor o con el de Stratum (**Abrir en Stratum**), directamente en ese archivo.
+
 Desde la 0.92, el diseño se hace **de principio a fin con formularios**, y se puede corregir:
 
 - Los botones van en orden: servicio, datos, lo que se puede hacer, y con otros servicios. Si el cambio crea un servicio,
@@ -1994,6 +2022,9 @@ Desde la 0.92, el diseño se hace **de principio a fin con formularios**, y se p
 
 En **Tareas**, las del plan dicen si están «por escribir» o «hechas» y se avisa de las reglas de acciones que ya no
 existen. Si un servicio no compila, **Comprobar el cambio** enseña el primer error.
+
+Al quitar un paso, los que lo usan se siguen en cadena (0.93): quitar una lista incluye la entidad que la usa y las acciones de
+esa entidad.
 
 Desde la 0.91, **la IA propone el diseño a partir de los requisitos**. En **Cambios › Diseño**, **Otras formas de hacer el diseño ›
 Proponer el diseño con IA** tiene dos caminos:
@@ -2162,6 +2193,7 @@ Test de extremo a extremo (genera, compila, arranca y prueba los endpoints):
 ```powershell
 # Windows
 powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
+powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1 -CloseRunning   # cierra antes el Studio o el MCP que estén en marcha desde este repositorio
 ```
 
 ```bash
@@ -2348,4 +2380,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 88. ✅ Modo cambio (0.90): el Studio y el diseñador de eventos trabajan sobre el modelo del cambio; guardar deja el modelo del servicio en el cambio (`stratum model apply --from`) y el sistema no cambia hasta aplicarlo.
 89. ✅ La IA propone el diseño desde los requisitos (0.91): asistente del Studio o Claude Code con tu cuenta (prompt `propose_design`), comprobado sobre una copia (`spec_change_design`, `stratum change propose`) y añadido solo si todo funciona.
 90. ✅ Diseño que se puede corregir (0.92): editar cada paso, un paso de estados por entidad, avisos antes de aplicar y formularios en orden; modo cambio con servicios nuevos; editor de código que se recupera solo y deja copiar los errores.
+91. ✅ Nada en marcha al cerrar, y el Studio probado con clics (0.93): cerrar el Studio cierra lo que abrió, aviso de lo que quedó de otra sesión, `stratum ps` y `stratum stop`; el smoke test dice qué proceso bloquea la compilación (`-CloseRunning` lo cierra) y usa el Studio en un navegador de verdad, también en el CI.
+92. ✅ Requisitos con formulario y «qué hago ahora» (0.94): los formularios escriben `requisitos.md` siempre bien formado y arreglan el que no lo está; cada cambio dice su siguiente paso (también `stratum change show`); las tareas y los tests se abren en el editor de Stratum.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

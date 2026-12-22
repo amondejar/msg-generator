@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
+using Stratum.Core.Processes;
 
 using static Stratum.Studio.Localization.I18n;
 
@@ -70,7 +71,7 @@ public sealed class ProcessJob
 
 /// <summary>
 /// Runs and tracks external processes for the whole Studio (singleton): jobs survive page reloads,
-/// and every process tree is killed when the Studio stops.
+/// and every process tree ends with the Studio, also when it is killed (see <see cref="ChildProcesses"/>).
 /// </summary>
 public sealed partial class ProcessRunner : IDisposable
 {
@@ -126,6 +127,7 @@ public sealed partial class ProcessRunner : IDisposable
         job.Append($"> {job.CommandLine}");
 
         var process = new Process { StartInfo = start, EnableRaisingEvents = true };
+        var pid = 0;
         void OnLine(object? sender, DataReceivedEventArgs e)
         {
             if (e.Data is null)
@@ -148,6 +150,7 @@ public sealed partial class ProcessRunner : IDisposable
         process.ErrorDataReceived += OnLine;
         process.Exited += (_, _) =>
         {
+            StratumProcesses.Forget(pid);
             process.WaitForExit(); // flushes the redirected output before the job is marked as finished
             job.ExitCode = SafeExitCode(process);
             if (job.Status == JobStatus.Running)
@@ -163,6 +166,9 @@ public sealed partial class ProcessRunner : IDisposable
         try
         {
             process.Start();
+            pid = process.Id;
+            ChildProcesses.Own(process);
+            StratumProcesses.RegisterChild(process, key == ServiceCommands.DashboardJob ? StratumProcesses.System : StratumProcesses.Task, title, workingDirectory);
         }
         catch (System.ComponentModel.Win32Exception ex)
         {
@@ -221,10 +227,20 @@ public sealed partial class ProcessRunner : IDisposable
         try
         {
             using var process = Process.Start(start)!;
+            ChildProcesses.Own(process);
             using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(20));
             var stdout = process.StandardOutput.ReadToEndAsync(cts.Token);
             var stderr = process.StandardError.ReadToEndAsync(cts.Token);
-            await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            try
+            {
+                await process.WaitForExitAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);   // out of time: it doesn't stay running behind
+                throw;
+            }
+
             return (process.ExitCode, (await stdout.ConfigureAwait(false)) + (await stderr.ConfigureAwait(false)));
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or OperationCanceledException or InvalidOperationException)

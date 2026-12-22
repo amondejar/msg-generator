@@ -10,7 +10,8 @@ WORK="$(mktemp -d)"
 PKGS="$WORK/packages"
 PID=""
 FAKE_PID=""
-cleanup() { [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true; [[ -n "$FAKE_PID" ]] && kill "$FAKE_PID" 2>/dev/null || true; rm -rf "$WORK"; }
+FAKE_SYSTEM=""
+cleanup() { [[ -n "$FAKE_SYSTEM" ]] && kill "$FAKE_SYSTEM" 2>/dev/null || true; [[ -n "$PID" ]] && kill "$PID" 2>/dev/null || true; [[ -n "$FAKE_PID" ]] && kill "$FAKE_PID" 2>/dev/null || true; rm -rf "$WORK"; }
 trap cleanup EXIT
 
 pass() { echo "  ✔ $1"; }
@@ -392,6 +393,23 @@ ST_AGAIN="$("${MSG[@]}" change plan "$ST_ID" --path "$WORK/clean-docs")"
    && "$ST_AGAIN" == *"ya tiene todo lo que pide"* ]] \
   && pass "change design: states that lead nowhere and commands outside ## Modelo are said; once applied nothing is pending" \
   || { echo "$ST_BAD"; echo "$ST_OUT"; echo "$ST_AGAIN"; fail "change design warnings (0.92)"; }
+# 0.94: the next thing to do in a change, and what is badly written in its requirements.
+"${MSG[@]}" change new "Siguiente paso" --services Catalog --path "$WORK/clean-docs" >/dev/null
+NX_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-siguiente-paso)"
+NX_ID="$(basename "$NX_DIR" | cut -d- -f1-2)"
+now() { "${MSG[@]}" change show "$NX_ID" --path "$WORK/clean-docs" | grep '^Ahora: '; }
+NX_1="$(now)"
+sed -i.bak 's/_(por completar)_/Porque hace falta/' "$NX_DIR/propuesta.md" && rm -f "$NX_DIR/propuesta.md.bak"
+NX_2="$(now)"
+printf '# Requisitos\n\n**Servicio:** Catalog\n\n## R1 · Avisar\n\nCUANDO pasa algo, EL SISTEMA DEBE avisar.\n\n´´´gherkin\nEscenario: Avisa\n  Cuando pasa\n  Entonces avisa\n´´´\n' > "$NX_DIR/requisitos.md"
+NX_BAD="$("${MSG[@]}" change analyze "$NX_ID" --path "$WORK/clean-docs" || true)"
+NX_3="$(now)"
+printf '# Requisitos\n\n## R1 · Avisar\n\n**Servicio:** Catalog\n\nCUANDO pasa algo, EL SISTEMA DEBE avisar.\n\n```gherkin\nEscenario: Avisa\n  Cuando pasa\n  Entonces avisa\n```\n' > "$NX_DIR/requisitos.md"
+NX_4="$(now)"
+[[ "$NX_1" == *"Completa la propuesta"* && "$NX_2" == *"primer requisito"* && "$NX_BAD" == *"fuera de un requisito"* && "$NX_BAD" == *"usa ´´´"* \
+   && "$NX_3" == *"Arregla los requisitos"* && "$NX_4" == *"Haz el diseño"* ]] \
+  && pass "change: the next thing to do, step by step; requirements badly written by hand are pointed out" \
+  || { echo "$NX_1"; echo "$NX_2"; echo "$NX_BAD"; echo "$NX_3"; echo "$NX_4"; fail "change: next step (0.94)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
@@ -2259,7 +2277,32 @@ if command -v node >/dev/null; then
   done
   [[ -z "$JS_BAD" ]] && pass "studio in English: the designers' scripts parse" || fail "studio in English: script errors in$JS_BAD"
 fi
+# 0.93: stratum ps shows the Studio, an MCP server ends with its input, and a killed Studio isn't shown any more.
+PS_ON="$(STRATUM_HOME="$WORK/home" "${MSG[@]}" ps)"
+STRATUM_HOME="$WORK/home" timeout 20 "${MSG[@]}" mcp --path "$SYS" </dev/null >/dev/null 2>&1 && MCP_CODE=0 || MCP_CODE=$?
 kill "$PID"; wait "$PID" 2>/dev/null || true; PID=""
+PS_OFF="$(STRATUM_HOME="$WORK/home" "${MSG[@]}" ps)"
+[[ "$PS_ON" == *"Studio (http://localhost:$STUDIO_PORT)"* && "$MCP_CODE" == 0 && "$PS_OFF" == *"nada en marcha"* ]] \
+  && pass "stratum ps: what is running; the MCP server ends when its input is closed; nothing is left after closing the Studio" \
+  || fail "stratum ps: $PS_ON | mcp $MCP_CODE | $PS_OFF"
+# The Studio used with the mouse, in a real browser (scripts/studio-clicks.mjs). In CI it can't be skipped.
+clicks_skipped() { [[ -z "${CI:-}" ]] && echo "  – studio with clicks: skipped ($1)" || fail "studio with clicks: $1"; }
+if [[ $ONLINE == 0 ]]; then
+  echo "  – studio with clicks: skipped (needs nuget.org and npm)"
+elif ! command -v node >/dev/null || ! command -v npm >/dev/null; then
+  clicks_skipped "it needs Node.js 22+"
+else
+  CK="$WORK/clicks"; mkdir -p "$CK"
+  (cd "$CK" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright-core@1 >"$WORK/npm.log" 2>&1) || { tail -20 "$WORK/npm.log"; fail "npm install playwright-core"; }
+  cp "$ROOT/scripts/studio-clicks.mjs" "$CK/"
+  CK_CODE=0
+  STRATUM="$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll" PACKAGES="$PKGS" BROWSER="${E2E_BROWSER:-}" node "$CK/studio-clicks.mjs" || CK_CODE=$?
+  case $CK_CODE in
+    0) pass "studio with clicks: pages, design forms, change mode, code editor, and closing it leaves nothing running" ;;
+    3) clicks_skipped "no Chrome, Edge or Chromium; E2E_BROWSER=<executable>" ;;
+    *) fail "studio with clicks (screenshots in ${TMPDIR:-/tmp}/stratum-studio-clicks)" ;;
+  esac
+fi
 
 echo "▶ Full services (need nuget.org)"
 if [[ $ONLINE == 1 ]]; then

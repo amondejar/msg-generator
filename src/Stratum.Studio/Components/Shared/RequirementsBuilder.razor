@@ -1,0 +1,420 @@
+@* The requirements of a change as forms (0.94): the list writes requisitos.md, always well formed (see ChangeRequirements in
+   Core). A panel per requirement: its service, what triggers it, what the system must do, and its scenarios. *@
+<div class="req-builder stack" style="gap: 12px">
+    @if (note is not null)
+    {
+        <div class="msg ok" role="status">@note</div>
+    }
+    @foreach (var (key, text) in ChangeRequirements.Problems(Change))
+    {
+        <div class="msg warn row" role="alert" style="justify-content: space-between; gap: 12px">
+            <span>@text</span>
+            @if (!Change.Archived)
+            {
+                <button type="button" class="btn" @onclick="() => Repair(key)">@L("Arreglarlo", "Fix it")</button>
+            }
+        </div>
+    }
+
+    @foreach (var (form, i) in forms.Select((f, i) => (f, i)))
+    {
+        var read = Change.Requirements.FirstOrDefault(r => r.Key == form.Key);
+        <article @key="form.Key" class="design-group req-card @(editing == form.Key && open ? "editing" : null)" aria-label="@form.Key">
+            <header class="row">
+                <b class="step-n" style="width: auto; padding: 0 8px; flex: none">@form.Key</b>
+                <b style="flex: 1; min-width: 0">@(form.Title.Length == 0 ? L("Sin título todavía", "No title yet") : form.Title)</b>
+                @if (form.Service is { } service)
+                {
+                    <span class="badge">@service</span>
+                }
+                else
+                {
+                    <span class="badge warn">@L("sin servicio", "no service")</span>
+                }
+                @if (!Change.Archived)
+                {
+                    <button type="button" class="icon-x" disabled="@(i == 0)" aria-label="@L($"Subir {form.Key}", $"Move {form.Key} up")" title="@L("Subir", "Move up")" @onclick="() => Move(form.Key, -1)">↑</button>
+                    <button type="button" class="icon-x" disabled="@(i == forms.Count - 1)" aria-label="@L($"Bajar {form.Key}", $"Move {form.Key} down")" title="@L("Bajar", "Move down")" @onclick="() => Move(form.Key, 1)">↓</button>
+                    <button type="button" class="btn step-edit" aria-label="@L($"Editar {form.Key}", $"Edit {form.Key}")" @onclick="() => Edit(form)">@L("Editar", "Edit")</button>
+                    <button type="button" class="icon-x" aria-label="@L($"Quitar {form.Key}", $"Remove {form.Key}")" title="@L("Quitar", "Remove")" @onclick="() => removing = removing == form.Key ? null : form.Key">✕</button>
+                }
+            </header>
+            <div class="req-body">
+                @if (removing == form.Key)
+                {
+                    var tasks = Change.Tasks.Count(t => t.Requirement == form.Key);
+                    var tests = read?.Scenarios.Count(s => s.Test is not null) ?? 0;
+                    <div class="step-confirm" role="alertdialog" aria-label="@L("Quitar el requisito", "Remove the requirement")">
+                        <span>@L($"¿Quitar {form.Key} con sus {form.Scenarios.Count} escenario(s)?", $"Remove {form.Key} with its {form.Scenarios.Count} scenario(s)?")
+                            @if (tasks > 0)
+                            {
+                                @L($" {tasks} tarea(s) dicen que lo cumplen.", $" {tasks} task(s) say they fulfil it.")
+                            }
+                            @if (tests > 0)
+                            {
+                                @L($" {tests} test(s) comprueban sus escenarios: no se borran.", $" {tests} test(s) check its scenarios: they aren't deleted.")
+                            }
+                        </span>
+                        <span class="row" style="gap: 6px">
+                            <button type="button" class="btn" @onclick="() => Remove(form.Key)">@L("Quitar", "Remove")</button>
+                            <button type="button" class="btn" @onclick="() => removing = null">@L("Cancelar", "Cancel")</button>
+                        </span>
+                    </div>
+                }
+                @if (form.Free is { } free)
+                {
+                    <p>@free</p>
+                }
+                else
+                {
+                    <p>
+                        @if (form.When.Length > 0)
+                        {
+                            <span class="kw">@L("Cuando", "When")</span>@($" {form.When}, ")
+                        }
+                        <span class="kw">@L("el sistema debe", "the system must")</span>
+                        @if (form.Must.Length > 0)
+                        {
+                            @($" {form.Must}")
+                        }
+                        else
+                        {
+                            <span class="step-warning"> @L("(por completar)", "(to complete)")</span>
+                        }
+                    </p>
+                }
+                @if (form.Scenarios.All(s => s.Raw is null && s.Title.Length == 0))
+                {
+                    <span class="step-warning">⚠ @L("Sin escenario: añade al menos uno al editarlo.", "No scenario: add at least one when you edit it.")</span>
+                }
+                @foreach (var scenario in form.Scenarios.Where(s => s.Title.Length > 0))
+                {
+                    var test = read?.Scenarios.FirstOrDefault(s => s.Title == scenario.Title)?.Test;
+                    <details class="req-scenario">
+                        <summary><span style="color: @(test is null ? "var(--muted)" : "var(--ok)")">@(test is null ? "○" : "✔")</span> @scenario.Title
+                            <small class="hint">@(scenario.Missing is { } part ? L($"le falta {part}", "not complete") : test is null ? L("sin test", "no test") : $"{test.Class}.{test.Method}")</small></summary>
+                        @if (scenario.Raw is { } raw)
+                        {
+                            <pre class="plan-out">@raw</pre>
+                        }
+                        else
+                        {
+                            <dl>
+                                @if (scenario.Given.Length > 0)
+                                {
+                                    <dt>@L("Dado", "Given")</dt><dd>@scenario.Given</dd>
+                                }
+                                <dt>@L("Cuando", "When")</dt><dd>@scenario.When</dd>
+                                <dt>@L("Entonces", "Then")</dt><dd>@scenario.Then</dd>
+                            </dl>
+                        }
+                    </details>
+                }
+            </div>
+        </article>
+    }
+
+    @if (!Change.Archived)
+    {
+        <div><button type="button" class="btn btn-dashed" @onclick="Add">+ @L("Requisito", "Requirement")</button></div>
+    }
+</div>
+
+@if (open)
+{
+    <aside class="design-drawer req-drawer" role="dialog" aria-modal="false" aria-label="@Heading">
+        <header class="row">
+            <b>@Heading</b>
+            <button type="button" class="icon-x" aria-label="@L("Cerrar", "Close")" @onclick="Close" style="margin-left: auto">✕</button>
+        </header>
+        <div class="drawer-body stack">
+            <label class="field">@L("Título: lo que consigue, en una frase corta", "Title: what it achieves, in a short sentence")
+                <input type="text" id="req-title" placeholder="@L("Una reserva cancelada avisa con el motivo", "A cancelled booking says why")" @bind="title" @bind:event="oninput" />
+            </label>
+            <label class="field">@L("Qué servicio lo cumple", "Which service fulfils it")
+                <select id="req-service" @bind="service">
+                    <option value="">@L("Elige uno", "Choose one")</option>
+                    @foreach (var s in ServiceOptions)
+                    {
+                        <option value="@s.Name">@s.Name@(s.New ? L(" (lo crea este cambio)", " (this change creates it)") : string.Empty)</option>
+                    }
+                </select>
+            </label>
+            @if (free is not null)
+            {
+                <label class="field">@L("Qué debe hacer", "What it must do")
+                    <textarea rows="4" @bind="free" @bind:event="oninput"></textarea>
+                </label>
+                <button type="button" class="link-btn" style="align-self: flex-start" @onclick="() => (must, free) = (free!.Trim(), null)">@L("Escribirlo como «Cuando…, el sistema debe…»", "Write it as «When…, the system must…»")</button>
+            }
+            else
+            {
+                <div class="field">
+                    <label for="req-when">@L("Cuando…", "When…") <span class="hint">@L("lo que lo provoca", "what triggers it")</span></label>
+                    <textarea id="req-when" rows="2" disabled="@always" placeholder="@L("bookings cancela una reserva", "bookings cancels a booking")" @bind="when" @bind:event="oninput"></textarea>
+                    <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" @bind="always" /> @L("Vale siempre: no lo provoca nada", "It's always so: nothing triggers it")</label>
+                </div>
+                <div class="field">
+                    <label for="req-must">@L("…el sistema debe", "…the system must")</label>
+                    <textarea id="req-must" rows="3" placeholder="@L("guardar un aviso pendiente para su jugador con el motivo", "keep a pending notice for its player with the reason")" @bind="must" @bind:event="oninput"></textarea>
+                </div>
+            }
+
+            <h3 class="section">@L("Escenarios", "Scenarios") <small class="hint">@L("un ejemplo concreto cada uno; será un test", "a concrete example each; it will be a test")</small></h3>
+            @foreach (var row in rows)
+            {
+                <section class="move stack scenario-form" @key="row" style="gap: 10px">
+                    @if (row.Raw is not null)
+                    {
+                        <span class="hint">@L("Este escenario tiene ejemplos o tablas: se edita como texto.", "This scenario has examples or tables: it's edited as text.")</span>
+                        <textarea class="mono" rows="8" spellcheck="false" aria-label="@L("Escenario", "Scenario")" @bind="row.Raw" @bind:event="oninput"></textarea>
+                    }
+                    else
+                    {
+                        <label class="field">@L("Título del escenario", "Scenario title")
+                            <input type="text" data-part="title" @bind="row.Title" @bind:event="oninput" />
+                        </label>
+                        @if (row.Test is { } test && row.Title.Trim() != row.OldTitle)
+                        {
+                            <span class="step-warning">⚠ @L($"Su test ({test}) lo busca por el título anterior: cambia allí su [Trait(\"Escenario\", …)].", $"Its test ({test}) looks for the old title: change its [Trait(\"Escenario\", …)] there.")</span>
+                        }
+                        <label class="field">@L("Dado: cómo está todo antes (una cosa por línea)", "Given: how things are before (one per line)")
+                            <textarea rows="2" data-part="given" placeholder="@L("una reserva de Ana el 1 de marzo a las 10:00", "a booking of Ana on March 1 at 10:00")" @bind="row.Given" @bind:event="oninput"></textarea>
+                        </label>
+                        <label class="field">@L("Cuando: lo que pasa", "When: what happens")
+                            <textarea rows="2" data-part="when" placeholder="@L("notifications recibe que se canceló con el motivo \"Lluvia\"", "notifications hears it was cancelled because of \"Rain\"")" @bind="row.When" @bind:event="oninput"></textarea>
+                        </label>
+                        <label class="field">@L("Entonces: lo que se puede comprobar (una cosa por línea)", "Then: what can be checked (one per line)")
+                            <textarea rows="2" data-part="then" placeholder="@L("hay un aviso pendiente para Ana que dice \"Lluvia\"", "there's a pending notice for Ana that says \"Rain\"")" @bind="row.Then" @bind:event="oninput"></textarea>
+                        </label>
+                    }
+                    <button type="button" class="link-btn" style="align-self: flex-start" @onclick="() => rows.Remove(row)">@L("Quitar este escenario", "Remove this scenario")</button>
+                </section>
+            }
+            <button type="button" class="btn btn-dashed" style="align-self: flex-start" @onclick="() => rows.Add(new Row())">+ @L("Otro escenario", "Another scenario")</button>
+            @if (error is not null)
+            {
+                <div class="msg err" role="alert">@error</div>
+            }
+        </div>
+        <footer class="row">
+            <button type="button" class="btn" @onclick="Close">@L("Cancelar", "Cancel")</button>
+            @{ var missing = Missing(); }
+            @if (missing is not null)
+            {
+                <span class="missing" role="status">@missing</span>
+            }
+            <button type="button" class="btn btn-primary" style="margin-left: auto" disabled="@(missing is not null)" @onclick="Save">@L("Guardar el requisito", "Save the requirement")</button>
+        </footer>
+    </aside>
+}
+
+@code {
+    [Parameter, EditorRequired] public SpecChange Change { get; set; } = null!;
+
+    /// <summary>requisitos.md changed on disk: the page reloads the change.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private sealed class Row
+    {
+        public string Title { get; set; } = string.Empty;
+        public string Given { get; set; } = string.Empty;
+        public string When { get; set; } = string.Empty;
+        public string Then { get; set; } = string.Empty;
+        public string? Raw { get; set; }
+        public string? OldTitle { get; init; }
+        public string? Test { get; init; }
+
+        public bool Empty => Raw is null && string.IsNullOrWhiteSpace(Title + Given + When + Then);
+        public ScenarioForm Form => new(Title.Trim(), Given, When, Then) { Raw = Raw };
+    }
+
+    private IReadOnlyList<RequirementForm> forms = [];
+    private readonly List<Row> rows = [];
+    private string editing = string.Empty, title = string.Empty, service = string.Empty, when = string.Empty, must = string.Empty, notes = string.Empty;
+    private string? free, removing, note, error, changeId;
+    private bool open, always;
+
+    private string Heading => editing.Length == 0 ? L("Requisito nuevo", "New requirement") : L($"Editar {editing}", $"Edit {editing}");
+
+    protected override void OnParametersSet()
+    {
+        forms = ChangeRequirements.Load(Change);
+        if (changeId != Change.Id)
+        {
+            changeId = Change.Id;
+            open = false;
+            note = removing = null;
+        }
+    }
+
+    /// <summary>The system's services and the ones this change creates; the one it already says, too.</summary>
+    private IEnumerable<(string Name, bool New)> ServiceOptions
+    {
+        get
+        {
+            var known = SpecChanges.Services(Change.Root);
+            var names = known.Select(s => (Name: SpecChanges.ServiceName(s), New: false)).ToList();
+            foreach (var other in Change.Services.Append(service).Where(s => s.Length > 0 && SpecChanges.ResolveService(known, s) is null))
+            {
+                if (!names.Any(n => string.Equals(n.Name, other, StringComparison.OrdinalIgnoreCase)))
+                {
+                    names.Add((other, true));
+                }
+            }
+
+            return names;
+        }
+    }
+
+    /// <summary>Opens the form of a requirement (from the "next step" above the tabs).</summary>
+    public void Open(string? key)
+    {
+        if (forms.FirstOrDefault(f => f.Key == key) is { } form)
+        {
+            Edit(form);
+        }
+        else
+        {
+            Add();
+        }
+    }
+
+    private void Add()
+    {
+        // The template's own R1, still empty, before adding another.
+        if (forms.FirstOrDefault(f => f.Title.Length == 0 && f.Must.Length == 0 && f.Free is null) is { } empty)
+        {
+            Edit(empty);
+            return;
+        }
+
+        var last = forms.LastOrDefault(f => f.Service is not null)?.Service;
+        Fill(new RequirementForm(string.Empty, string.Empty, last, string.Empty, string.Empty, []));
+    }
+
+    private void Edit(RequirementForm form) => Fill(form);
+
+    private void Fill(RequirementForm form)
+    {
+        note = error = removing = null;
+        (editing, title, when, must, free, notes) = (form.Key, form.Title, form.When, form.Must, form.Free, form.Notes);
+        var known = SpecChanges.Services(Change.Root);
+        var named = form.Service ?? (Change.Services.Count == 1 ? Change.Services[0] : null);
+        service = named is null ? string.Empty : SpecChanges.ResolveService(known, named) is { } found ? SpecChanges.ServiceName(found) : named;
+        always = form.When.Length == 0 && form.Must.Length > 0;
+        var read = Change.Requirements.FirstOrDefault(r => r.Key == form.Key);
+        rows.Clear();
+        rows.AddRange(form.Scenarios.Select(s => new Row
+        {
+            Title = s.Title, Given = s.Given, When = s.When, Then = s.Then, Raw = s.Raw, OldTitle = s.Title,
+            Test = read?.Scenarios.FirstOrDefault(x => x.Title == s.Title)?.Test is { } t ? $"{t.Class}.{t.Method}" : null,
+        }));
+        if (rows.Count == 0)
+        {
+            rows.Add(new Row());
+        }
+
+        open = true;
+    }
+
+    private void Close()
+    {
+        open = false;
+        editing = string.Empty;
+    }
+
+    private string? Missing()
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return L("Falta el título.", "The title is missing.");
+        }
+
+        if (service.Length == 0)
+        {
+            return L("Elige el servicio.", "Choose the service.");
+        }
+
+        if (free is null)
+        {
+            if (!always && string.IsNullOrWhiteSpace(when))
+            {
+                return L("Falta el «Cuando…» (o marca «Vale siempre»).", "«When…» is missing (or tick «It's always so»).");
+            }
+
+            if (string.IsNullOrWhiteSpace(must))
+            {
+                return L("Falta lo que el sistema debe hacer.", "What the system must do is missing.");
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(free))
+        {
+            return L("Falta lo que debe hacer.", "What it must do is missing.");
+        }
+
+        var filled = rows.Where(r => !r.Empty).ToList();
+        if (filled.Select(r => r.Form.Missing).FirstOrDefault(m => m is not null) is { } part)
+        {
+            return L($"A un escenario le falta {part}.", "A scenario isn't complete.");
+        }
+
+        var titles = filled.Where(r => r.Raw is null).Select(r => r.Title.Trim())
+            .Concat(forms.Where(f => f.Key != editing).SelectMany(f => f.Scenarios).Select(s => s.Title).Where(t => t.Length > 0));
+        return titles.GroupBy(t => t, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1) is { } twice
+            ? L($"Ya hay otro escenario «{twice.Key}»: cada test busca el suyo por el título.", $"There's another scenario «{twice.Key}»: each test finds its own by title.")
+            : null;
+    }
+
+    private async Task Save()
+    {
+        if (Missing() is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            var key = ChangeRequirements.Save(Change, new RequirementForm(editing, title, service, always ? string.Empty : when, must,
+                [.. rows.Where(r => !r.Empty).Select(r => r.Form)]) { Free = free, Notes = notes });
+            Close();
+            note = L($"✔ {key} guardado en requisitos.md.", $"✔ {key} saved in requisitos.md.");
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task Repair(string? key)
+    {
+        if (key is null)
+        {
+            ChangeRequirements.BringServiceInside(Change);
+            note = L("✔ Arreglado.", "✔ Fixed.");
+            await Changed.InvokeAsync();
+        }
+        else if (forms.FirstOrDefault(f => f.Key == key) is { } form)
+        {
+            ChangeRequirements.Save(Change, form);
+            note = L($"✔ {key} vuelve a estar bien escrito.", $"✔ {key} is well formed again.");
+            await Changed.InvokeAsync();
+        }
+    }
+
+    private async Task Move(string key, int by)
+    {
+        ChangeRequirements.Move(Change, key, by);
+        note = null;
+        await Changed.InvokeAsync();
+    }
+
+    private async Task Remove(string key)
+    {
+        ChangeRequirements.Remove(Change, key);
+        removing = null;
+        note = L($"✔ {key} quitado. Los demás conservan su número.", $"✔ {key} removed. The others keep their number.");
+        await Changed.InvokeAsync();
+    }
+}
