@@ -316,6 +316,47 @@ public static partial class SpecChanges
         return result;
     }
 
+    /// <summary>
+    /// The files with the rule of an action (Booking.MarkRefunded.cs) whose action isn't in the model: they implement a
+    /// partial method nobody declares, so the service doesn't compile. Relative to the root.
+    /// </summary>
+    public static IReadOnlyList<(string Path, string Entity, string Action)> StaleRules(string root)
+    {
+        var full = Path.GetFullPath(root);
+        var result = new List<(string, string, string)>();
+        foreach (var service in Services(full))
+        {
+            var src = Path.Combine(full, service.RelativeDirectory, "src");
+            if (!Directory.Exists(src))
+            {
+                continue;
+            }
+
+            foreach (var entity in service.Definition.Entities)
+            {
+                var actions = (entity.Operations ?? []).Select(o => o.Name).ToHashSet(StringComparer.Ordinal);
+                foreach (var file in Directory.EnumerateFiles(src, $"{entity.Name}.*.cs", SearchOption.AllDirectories))
+                {
+                    var name = Path.GetFileNameWithoutExtension(file)[(entity.Name.Length + 1)..];
+                    if (name.Contains('.', StringComparison.Ordinal) || name == "g" || actions.Contains(name)
+                        || file.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
+                        || file.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    // Only Stratum's: a partial method with its name. Any other file of yours called like that is yours.
+                    if (File.ReadAllText(file).Contains($"public partial void {name}(", StringComparison.Ordinal))
+                    {
+                        result.Add((Path.GetRelativePath(full, file).Replace('\\', '/'), entity.Name, name));
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
     /// <summary>Adds the files the design created to "## Del plan" of tareas.md (the ones not there yet).</summary>
     /// <returns>How many it added.</returns>
     public static int AddPlanTasks(SpecChange change, IEnumerable<string> files)
@@ -401,6 +442,18 @@ public static partial class SpecChanges
             {
                 findings.Add(new ChangeFinding(false, "tareas.md", $"Ninguna tarea dice que cumple {requirement.Key}."));
             }
+        }
+
+        // The design (0.92): commands Stratum doesn't see, states nothing leads to, names with a slip.
+        foreach (var warning in ChangeDesign.Warnings(change))
+        {
+            findings.Add(new ChangeFinding(true, "diseno.md", (warning.Index is { } step ? $"Diseño, paso {step + 1}: " : string.Empty) + warning.Text));
+        }
+
+        // The rule of an action that isn't in the model any more: the service doesn't compile (CS0759).
+        foreach (var (path, entity, action) in StaleRules(change.Root))
+        {
+            findings.Add(new ChangeFinding(true, "tareas.md", $"{path} tiene la regla de {entity}.{action}, pero {entity} no tiene ya esa acción: el servicio no compila. Bórralo (o vuelve a añadir la acción)."));
         }
 
         // A service's command under ### sistema: it would run on the system's folder, which isn't a service.
@@ -521,7 +574,7 @@ public static partial class SpecChanges
 
         if (change.TasksDone < change.Tasks.Count)
         {
-            missing.Add($"{change.Tasks.Count - change.TasksDone} tarea(s) sin marcar");
+            missing.Add($"{change.Tasks.Count - change.TasksDone} tarea(s) por hacer");
         }
 
         if (change.ScenariosWithTest < change.ScenarioCount)

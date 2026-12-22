@@ -167,6 +167,10 @@
                 {
                     <span class="pending" style="color: var(--err)">● @State.Errors.Count @L("problema(s)", "problem(s)")</span>
                 }
+                else if (State.ChangeMode is { } waiting && State.StagedChanges.Count > 0)
+                {
+                    <span class="pending">● @L($"{State.StagedChanges.Count} cambio(s) sin guardar en {waiting.Id}", $"{State.StagedChanges.Count} change(s) not saved in {waiting.Id}")</span>
+                }
                 else if (State.Plan is { Changes.Count: > 0 } pending)
                 {
                     <span class="pending">● @(State.Current.IsNew ? L("Servicio nuevo sin crear", "New service, not created yet") : L($"{pending.Changes.Count} cambio(s) sin aplicar", $"{pending.Changes.Count} change(s) not applied"))</span>
@@ -179,7 +183,14 @@
                 {
                     <OpenInEditor Path="@(EditorLauncher.SolutionFor(State.Workspace, State.FullPath(State.Current.Directory)) ?? State.FullPath(State.Current.Directory))" />
                 }
-                <a class="btn @(State.Plan is { Changes.Count: > 0 } ? "btn-primary" : null)" href="apply">@L("Revisar y aplicar", "Review and apply")</a>
+                @if (State.ChangeMode is { } keeping)
+                {
+                    <a class="btn @(State.StagedChanges.Count > 0 ? "btn-primary" : null)" href="apply">@L($"Guardar en {keeping.Id}", $"Save in {keeping.Id}")</a>
+                }
+                else
+                {
+                    <a class="btn @(State.Plan is { Changes.Count: > 0 } ? "btn-primary" : null)" href="apply">@L("Revisar y aplicar", "Review and apply")</a>
+                }
             }
             else
             {
@@ -191,23 +202,24 @@
             </button>
         </header>
 
+        @if (State.ChangeMode is { } mode)
+        {
+            <div class="change-mode-bar" role="status">
+                <span>● @L(@<text>Diseñando <b>@mode.Id</b> · @mode.Title. Nada se aplica a tu sistema hasta «Aplicar al modelo».</text>, @<text>Designing <b>@mode.Id</b> · @mode.Title. Nothing is applied to your system until «Apply to the model».</text>)</span>
+                @if (mode.Failed.Count > 0)
+                {
+                    <span class="hint" title="@string.Join("\n", mode.Failed)">✕ @L($"{mode.Failed.Count} paso(s) del diseño fallan", $"{mode.Failed.Count} design step(s) fail")</span>
+                }
+                <span class="spacer"></span>
+                <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(mode.Id)}")" target="stratum-designer"
+                   onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones", "Connections")</a>
+                <button type="button" class="btn" @onclick="BackToChange">@L("Volver al cambio", "Back to the change")</button>
+                <button type="button" class="btn" @onclick="ExitChangeMode">@L("Salir del modo cambio", "Leave change mode")</button>
+            </div>
+        }
+
         <div class="page">
             <MergeBanner />
-            @if (State.ChangeMode is { } mode)
-            {
-                <div class="change-mode-bar" role="status">
-                    <span>● @L(@<text>Diseñando <b>@mode.Id</b> · @mode.Title. Nada se aplica a tu sistema hasta «Aplicar al modelo».</text>, @<text>Designing <b>@mode.Id</b> · @mode.Title. Nothing is applied to your system until «Apply to the model».</text>)</span>
-                    @if (mode.Failed.Count > 0)
-                    {
-                        <span class="hint" title="@string.Join("\n", mode.Failed)">✕ @L($"{mode.Failed.Count} paso(s) del diseño fallan", $"{mode.Failed.Count} design step(s) fail")</span>
-                    }
-                    <span class="spacer"></span>
-                    <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(mode.Id)}")" target="stratum-designer"
-                       onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones", "Connections")</a>
-                    <button type="button" class="btn" @onclick="BackToChange">@L("Volver al cambio", "Back to the change")</button>
-                    <button type="button" class="btn" @onclick="ExitChangeMode">@L("Salir del modo cambio", "Leave change mode")</button>
-                </div>
-            }
             @if (State.ExternalChangePending && State.Current is { } changed)
             {
                 <div class="card row" role="alert" style="margin: 16px 24px 0; border-color: var(--warn); justify-content: space-between; gap: 12px">

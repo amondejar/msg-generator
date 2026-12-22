@@ -103,6 +103,17 @@ public static class CodeApi
             });
         });
 
+        // "Try again" in the editor: the file's project is loaded from zero, without waiting.
+        code.MapPost("/retry", (CodeRequest request, CodeWorkspace code) =>
+        {
+            if (code.ProjectOf(request.File) is { } projectFile)
+            {
+                code.Forget(projectFile);
+            }
+
+            return Results.NoContent();
+        });
+
         code.MapPost("/problems", async (CodeRequest request, CodeWorkspace code, HttpContext http) =>
         {
             if (code.ProjectOf(request.File) is not { } projectFile)

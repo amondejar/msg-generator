@@ -371,6 +371,27 @@ PROP_AGAIN="$("${MSG[@]}" change propose "$PROP_ID" --from "$WORK/proposal-ok.js
    && "$PROP_AGAIN" == *"ya están en el diseño"* ]] \
   && pass "change propose: a design proposal is checked on a copy (✓/✕ in words), added only when it works, never repeated" \
   || { echo "$PROP_BAD"; echo "$PROP_OK"; echo "$PROP_AGAIN"; fail "change propose (0.91)"; }
+# 0.92: what looks wrong in a design is said before applying it (states that lead nowhere, commands outside ## Modelo), and
+# once applied nothing is pending, although it has the states of an entity step by step.
+"${MSG[@]}" change new "Paquetes con estado" --services Catalog --path "$WORK/clean-docs" >/dev/null
+ST_DIR="$(ls -d "$WORK/clean-docs/docs/cambios/"CAM-*-paquetes-con-estado)"
+ST_ID="$(basename "$ST_DIR" | cut -d- -f1-2)"
+st_design() {   # $1: where Fail leads
+  printf '# Diseño · %s\n\n## Modelo\n\n### Catalog\n\n```bash\nstratum enum add BoxStatus --values "Open, Closed, Broken"\nstratum add entity Box --props "Code:string, Status:BoxStatus"\nstratum entity operation add Box Close\nstratum entity lifecycle Box --state Status --transition "Close: Open -> Closed"\nstratum entity operation add Box Fail\nstratum entity lifecycle Box --state Status --transition "Close: Open -> Closed" --transition "Fail: Open -> %s"\n```\n' "$ST_ID" "$1" > "$ST_DIR/diseno.md"
+}
+st_design Open
+ST_BAD="$("${MSG[@]}" change analyze "$ST_ID" --path "$WORK/clean-docs" || true)"
+sed -i.bak 's/^## Modelo$/## Otra cosa/' "$ST_DIR/diseno.md" && rm -f "$ST_DIR/diseno.md.bak"
+ST_OUT="$("${MSG[@]}" change analyze "$ST_ID" --path "$WORK/clean-docs" || true)"
+st_design Broken
+ST_OK="$("${MSG[@]}" change analyze "$ST_ID" --path "$WORK/clean-docs" || true)"
+"${MSG[@]}" change plan "$ST_ID" --apply --path "$WORK/clean-docs" >/dev/null
+ST_AGAIN="$("${MSG[@]}" change plan "$ST_ID" --path "$WORK/clean-docs")"
+[[ "$ST_BAD" == *"Fail sale de Open y vuelve a Open"* && "$ST_BAD" == *"Ninguna acción lleva a Broken"* \
+   && "$ST_OUT" == *"6 comandos fuera de «## Modelo»"* && "$ST_OK" != *"Ninguna acción"* && "$ST_OK" != *"fuera de"* \
+   && "$ST_AGAIN" == *"ya tiene todo lo que pide"* ]] \
+  && pass "change design: states that lead nowhere and commands outside ## Modelo are said; once applied nothing is pending" \
+  || { echo "$ST_BAD"; echo "$ST_OUT"; echo "$ST_AGAIN"; fail "change design warnings (0.92)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

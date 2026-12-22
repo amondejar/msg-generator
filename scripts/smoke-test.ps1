@@ -486,6 +486,31 @@ public sealed partial class Product
         -and $propAgain -like ('*ya est' + [char]0x00E1 + 'n en el dise' + [char]0x00F1 + 'o*')) {
         Pass 'change propose: a design proposal is checked on a copy (OK/failing in words), added only when it works, never repeated'
     } else { $propBad; $propOk; $propAgain; Fail 'change propose (0.91)' }
+    # 0.92: what looks wrong in a design is said before applying it (states that lead nowhere, commands outside ## Modelo),
+    # and once applied nothing is pending, although it has the states of an entity step by step.
+    $null = Get-DotnetOutput $StratumDll change new 'Paquetes con estado' --services Catalog --path $cleanDocs
+    $stDir = (Get-ChildItem (Join-Path $cleanDocs 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-*-paquetes-con-estado' } | Select-Object -First 1).FullName
+    $stId = ((Split-Path $stDir -Leaf) -split '-')[0..1] -join '-'
+    $stFile = Join-Path $stDir 'diseno.md'
+    $stText = "# $stId`n`n## Modelo`n`n### Catalog`n`n$fence" + "bash`n" + (@(
+        'stratum enum add BoxStatus --values "Open, Closed, Broken"',
+        'stratum add entity Box --props "Code:string, Status:BoxStatus"',
+        'stratum entity operation add Box Close',
+        'stratum entity lifecycle Box --state Status --transition "Close: Open -> Closed"',
+        'stratum entity operation add Box Fail',
+        'stratum entity lifecycle Box --state Status --transition "Close: Open -> Closed" --transition "Fail: Open -> DESTINO"') -join "`n") + "`n$fence`n"
+    [System.IO.File]::WriteAllText($stFile, $stText.Replace('DESTINO', 'Open'))
+    $stBad = (Get-DotnetOutput $StratumDll change analyze $stId --path $cleanDocs) -join "`n"
+    [System.IO.File]::WriteAllText($stFile, $stText.Replace('DESTINO', 'Broken').Replace('## Modelo', '## Otra cosa'))
+    $stOut = (Get-DotnetOutput $StratumDll change analyze $stId --path $cleanDocs) -join "`n"
+    [System.IO.File]::WriteAllText($stFile, $stText.Replace('DESTINO', 'Broken'))
+    $stOk = (Get-DotnetOutput $StratumDll change analyze $stId --path $cleanDocs) -join "`n"
+    Invoke-Dotnet $StratumDll change plan $stId --apply --path $cleanDocs
+    $stAgain = (Get-DotnetOutput $StratumDll change plan $stId --path $cleanDocs) -join "`n"
+    if ($stBad -like '*Fail sale de Open y vuelve a Open*' -and $stBad -like '*lleva a Broken*' -and $stOut -like '*6 comandos fuera de*' `
+        -and $stOk -notlike '*lleva a Broken*' -and $stOk -notlike '*comandos fuera de*' -and $stAgain -like '*ya tiene todo lo que pide*') {
+        Pass 'change design: states that lead nowhere and commands outside ## Modelo are said; once applied nothing is pending'
+    } else { $stBad; $stOut; $stAgain; Fail 'change design warnings (0.92)' }
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

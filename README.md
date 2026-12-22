@@ -1966,8 +1966,8 @@ Cada formulario escribe en `diseno.md` los comandos que tocan, en el orden en qu
 tocan (y activa la mensajería si hace falta). La vista **diseno.md** enseña lo mismo como comandos, para git, la CLI y
 el MCP, y `stratum change show` también lo cuenta en palabras.
 
-Desde la 0.90, **el Studio entero trabaja dentro de un cambio** (modo cambio). En **Cambios › Diseño**, **Editar en el
-Studio** abre las pantallas de siempre (entidades, datos, reglas, estados…) sobre el modelo tal como lo deja el diseño
+Desde la 0.90, **el Studio entero trabaja dentro de un cambio** (modo cambio). En **Cambios › Diseño › Otras formas**,
+**Editar en el Studio** abre las pantallas de siempre (entidades, datos, reglas, estados…) sobre el modelo tal como lo deja el diseño
 del cambio, calculado sobre una copia del sistema. Una barra ámbar recuerda en qué cambio estás:
 
 - **Guardar en CAM-NN** (en lugar de «Revisar y aplicar») enseña en palabras lo que cambias y guarda el modelo entero
@@ -1980,8 +1980,23 @@ del cambio, calculado sobre una copia del sistema. Una barra ámbar recuerda en 
 Fuera del Studio, `stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]` aplica un modelo entero a
 un servicio, con el mismo plan que el resto de comandos.
 
-Desde la 0.91, **la IA propone el diseño a partir de los requisitos**. En **Cambios › Diseño**, la tarjeta **Proponer
-el diseño con IA** tiene dos caminos:
+Desde la 0.92, el diseño se hace **de principio a fin con formularios**, y se puede corregir:
+
+- Los botones van en orden: servicio, datos, lo que se puede hacer, y con otros servicios. Si el cambio crea un servicio,
+  la pestaña marca por cuál seguir, y los formularios lo traen ya elegido.
+- Cada paso tiene **Editar**, que abre su formulario relleno y lo cambia en su sitio. Si cambias un nombre (una acción,
+  una lista, un dato…), los pasos que lo usaban cambian con él. Al quitar un paso, Stratum dice cuáles lo usan.
+- Los estados de una entidad van en **un solo paso**, que también se edita entero.
+- Mientras a un formulario le falte algo, dice qué, junto al botón.
+- Stratum avisa de lo que es válido pero no tiene sentido: una acción que no cambia el estado, un estado al que no se
+  llega, un nombre con una errata o comandos fuera de `## Modelo` (con un botón para llevarlos dentro). Sale en la lista y
+  en `stratum change analyze`.
+
+En **Tareas**, las del plan dicen si están «por escribir» o «hechas» y se avisa de las reglas de acciones que ya no
+existen. Si un servicio no compila, **Comprobar el cambio** enseña el primer error.
+
+Desde la 0.91, **la IA propone el diseño a partir de los requisitos**. En **Cambios › Diseño**, **Otras formas de hacer el diseño ›
+Proponer el diseño con IA** tiene dos caminos:
 
 - **Pedírselo al asistente** (con tu clave de API de Claude o con Copilot): lee los requisitos y el modelo, prueba los
   pasos sobre una copia, corrige los que fallan y te enseña la propuesta en palabras, requisito por requisito, como un
@@ -2332,4 +2347,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 87. ✅ Diseño sin comandos (0.89): la pestaña Diseño como lista por servicio, en palabras, y formularios en un panel lateral para servicios, entidades, datos, listas de valores, valores compuestos, acciones con sus estados, reglas, avisos, escuchas y réplicas.
 88. ✅ Modo cambio (0.90): el Studio y el diseñador de eventos trabajan sobre el modelo del cambio; guardar deja el modelo del servicio en el cambio (`stratum model apply --from`) y el sistema no cambia hasta aplicarlo.
 89. ✅ La IA propone el diseño desde los requisitos (0.91): asistente del Studio o Claude Code con tu cuenta (prompt `propose_design`), comprobado sobre una copia (`spec_change_design`, `stratum change propose`) y añadido solo si todo funciona.
+90. ✅ Diseño que se puede corregir (0.92): editar cada paso, un paso de estados por entidad, avisos antes de aplicar y formularios en orden; modo cambio con servicios nuevos; editor de código que se recupera solo y deja copiar los errores.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

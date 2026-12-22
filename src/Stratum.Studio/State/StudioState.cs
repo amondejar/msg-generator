@@ -245,15 +245,9 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     public void Open(WorkspaceService service)
     {
         Current = ServiceDraft.ForExisting(service.Directory, service.Definition);
-        try
-        {
-            Current.UsesWiring = ServicePlanner.UsesStratumWiring(Path.Combine(Workspace, service.Directory), service.Definition);
-        }
-        catch (Exception e) when (ChangeMode is not null && e is IOException or UnauthorizedAccessException or StratumException)
-        {
-            Current.UsesWiring = true;   // a service the change creates: not on disk yet
-        }
-
+        // A service the change creates isn't on disk yet: it'll have Stratum's wiring.
+        Current.UsesWiring = ChangeMode is not null && !File.Exists(Path.Combine(Workspace, service.Directory, ServiceGenerator.DefinitionFileName))
+            || ServicePlanner.UsesStratumWiring(Path.Combine(Workspace, service.Directory), service.Definition);
         SelectedEntity = Current.Entities.FirstOrDefault()?.Name;
         ExternalChangePending = false;
         opening = true;
@@ -1016,7 +1010,11 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 StratumVersion = draft.StratumVersion,
                 Messaging = draft.Broker is null ? null : new MessagingSettings { Broker = draft.Broker },
             }
+            // In change mode, the service as the change's design leaves it: on disk it may not have what the design adds
+            // (or not be there at all, if the change creates it).
+            : ChangeMode is not null && Services.FirstOrDefault(s => s.Directory == draft.Directory) is { } designed ? designed.Definition
             : ServicePlanner.Load(Path.Combine(Workspace, draft.Directory));
+        var unwritten = ChangeMode is not null && !File.Exists(Path.Combine(Workspace, draft.Directory, ServiceGenerator.DefinitionFileName));
         if (draft.IsNew && draft.IsWorker)
         {
             definition = ServiceKinds.AsWorker(definition, draft.Provider);
@@ -1073,14 +1071,14 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
         if (!draft.IsNew && draft.Features != definition.Features)
         {
-            definition = draft.ConvertWiring
+            definition = draft.ConvertWiring || unwritten
                 ? definition with { Features = draft.Features }
                 : ServicePlanner.SetFeatures(Path.Combine(Workspace, draft.Directory), definition, draft.Features);
         }
 
         if (!draft.IsNew && draft.Broker != definition.Messaging?.Broker)
         {
-            definition = draft.ConvertWiring
+            definition = draft.ConvertWiring || unwritten
                 ? definition with { Messaging = draft.Broker is null ? null : new MessagingSettings { Broker = draft.Broker } }
                 : ServicePlanner.SetMessaging(Path.Combine(Workspace, draft.Directory), definition, draft.Broker);
         }
@@ -1256,7 +1254,8 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     private Stratum.Studio.Assistant.IStratumTools? changeTools;
 
     /// <summary>Enters change mode for a change (or refreshes it): its design runs on a copy and the pages show the result.</summary>
-    public void EnterChangeMode(SpecChange change, Stratum.Studio.Assistant.IStratumTools tools)
+    /// <param name="service">The service to open (the one the change is about); null: the one that was open.</param>
+    public void EnterChangeMode(SpecChange change, Stratum.Studio.Assistant.IStratumTools tools, string? service = null)
     {
         ArgumentNullException.ThrowIfNull(change);
         ArgumentNullException.ThrowIfNull(tools);
@@ -1266,9 +1265,11 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         changeTools = tools;
         ChangeMode = new ChangeModeInfo(change.Id, change.Title, failed);
         Reload();
-        if ((Services.FirstOrDefault(s => s.Directory == open) ?? Services.FirstOrDefault()) is { } service)
+        var wanted = service is null ? null : Services.FirstOrDefault(s => string.Equals(s.Directory.Replace('\\', '/').Trim('/').Split('/')[^1], service, StringComparison.OrdinalIgnoreCase)
+                                                                          || string.Equals(s.Definition.Service.Name, service, StringComparison.OrdinalIgnoreCase));
+        if ((wanted ?? Services.FirstOrDefault(s => s.Directory == open) ?? Services.FirstOrDefault()) is { } opened)
         {
-            Open(service);
+            Open(opened);
         }
         else
         {
@@ -1317,7 +1318,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
             throw new StratumException(string.Join(" ", errors));
         }
 
-        return StageDefinition(draft.Directory, definition, draft.IsNew);
+        return StageDefinition(draft.Directory, definition, draft.IsNew);   // (a service the design creates isn't new here: it's changed after being created)
     }
 
     /// <summary>Keeps a service's whole definition in the change being designed (see <see cref="StageCurrent"/>).</summary>
@@ -1331,7 +1332,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         }
 
         var name = ChangeDesign.Stage(SpecChanges.Find(Workspace, mode.Id), directory, definition, isNew);
-        EnterChangeMode(SpecChanges.Find(Workspace, mode.Id), tools);
+        EnterChangeMode(SpecChanges.Find(Workspace, mode.Id), tools, name);
         return L($"✔ Guardado en {mode.Id}: {name}. Tu sistema no ha cambiado; se aplica con «Aplicar al modelo» en el cambio.",
                  $"✔ Saved in {mode.Id}: {name}. Your system hasn't changed; it's applied with «Apply to the model» in the change.");
     }

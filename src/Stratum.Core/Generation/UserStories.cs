@@ -433,17 +433,45 @@ public static partial class UserStories
             }
         }
 
+        // With no results, why: the first error of the build (not "does it compile?").
+        var broken = BuildError(output.ToString());
         var list = story.Scenarios.Select(s => s.Coverage switch
         {
             ScenarioCoverage.Generated => new ScenarioResult(s.Title, true, "lo comprueban los tests del código generado"),
             ScenarioCoverage.Test when outcomes.FirstOrDefault(o => o.Key.EndsWith($".{s.Test!.Class}.{s.Test.Method}", StringComparison.Ordinal)
                                                                || o.Key.EndsWith($".{s.Test.Method}", StringComparison.Ordinal)) is { Key: not null } o =>
                 new ScenarioResult(s.Title, o.Value.Passed, o.Value.Detail ?? $"{s.Test!.Class}.{s.Test.Method}"),
-            ScenarioCoverage.Test => new ScenarioResult(s.Title, false, $"{s.Test!.Class}.{s.Test.Method} no se ejecutó (¿compila el servicio?)"),
+            ScenarioCoverage.Test => new ScenarioResult(s.Title, false, broken is null
+                ? $"{s.Test!.Class}.{s.Test.Method} no se ejecutó: mira la salida de dotnet test"
+                : $"no se ejecutó, el servicio no compila: {broken}"),
             _ => new ScenarioResult(s.Title, null, "sin test: añade uno con [Trait(\"Escenario\", \"" + story.Id + " · " + s.Title + "\")]"),
         }).ToList();
         return new StoryCheck(story, withTests.Count > 0, list, output.ToString().Trim());
     }
+
+    /// <summary>
+    /// The first error of a build in its output, short: "Booking.MarkRefunded.cs(15): error CS0759: …" (and how many more
+    /// there are). Null when it has none.
+    /// </summary>
+    public static string? BuildError(string output)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        var errors = BuildErrorLine().Matches(output)
+            .Select(m => (File: m.Groups["file"].Value.Trim(), Line: m.Groups["line"].Value, Code: m.Groups["code"].Value, Text: m.Groups["text"].Value.Trim()))
+            .Distinct()
+            .ToList();
+        if (errors.Count == 0)
+        {
+            return null;
+        }
+
+        var first = errors[0];
+        var file = first.File.Replace('\\', '/').Split('/')[^1];
+        return $"{(file.Length > 0 ? $"{file}{(first.Line.Length > 0 ? $"({first.Line})" : string.Empty)}: " : string.Empty)}{first.Code} · {first.Text}{(errors.Count > 1 ? $" (y {errors.Count - 1} error(es) más)" : string.Empty)}";
+    }
+
+    [GeneratedRegex(@"^(?<file>[^\r\n]*?)(?:\((?<line>\d+)(?:,\d+)?\))?\s*:\s*error\s+(?<code>[A-Z]+\d+)\s*:\s*(?<text>[^\r\n]*?)(?:\s*\[[^\]\r\n]*\])?\s*$", RegexOptions.Multiline | RegexOptions.CultureInvariant)]
+    private static partial Regex BuildErrorLine();
 
     /// <summary>The project of a test file: the folder of the nearest .csproj above it, inside tests/.</summary>
     private static string? TestProject(string serviceDirectory, string relativeFile)

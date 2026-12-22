@@ -85,6 +85,20 @@ public sealed class CodeWorkspace(StudioOptions options, ILogger<CodeWorkspace> 
         }
     }
 
+    /// <summary>Forgets a project and the ones it references: the next request loads them again.</summary>
+    public void Forget(string projectFile)
+    {
+        projectFile = Path.GetFullPath(projectFile);
+        failures.TryRemove(projectFile, out _);
+        if (projects.TryRemove(projectFile, out var lazy) && lazy is { IsValueCreated: true, Value.IsCompletedSuccessfully: true })
+        {
+            foreach (var referenced in lazy.Value.Result.Info.ProjectReferences)
+            {
+                Forget(referenced);
+            }
+        }
+    }
+
     private async Task<CodeProject> LoadAsync(string projectFile, ImmutableHashSet<string> loading)
     {
         var info = await CodeProjectInfo.QueryAsync(projectFile, stopping.Token).ConfigureAwait(false);
@@ -97,9 +111,12 @@ public sealed class CodeWorkspace(StudioOptions options, ILogger<CodeWorkspace> 
             {
                 referenced.Add(await lazy.Value.ConfigureAwait(false));
             }
-            catch (CodeProjectException)
+            catch (CodeProjectException e)
             {
+                // Without it the project would have half its types (and every one of them marked as an error) until the
+                // Studio is restarted: better none for now, saying why, and again in a while.
                 projects.TryRemove(new KeyValuePair<string, Lazy<Task<CodeProject>>>(other, lazy));
+                throw new CodeProjectException(e.Message);
             }
         }
 
@@ -234,7 +251,9 @@ public sealed record CodeProjectInfo(
         var json = output.IndexOf('{', StringComparison.Ordinal);
         if (exitCode != 0 || json < 0)
         {
-            var reason = (output + "\n" + errors).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains("error", StringComparison.OrdinalIgnoreCase)) ?? $"exit {exitCode}";
+            var reason = (output + "\n" + errors).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains(": error ", StringComparison.OrdinalIgnoreCase)) is { } line
+                ? line[(line.IndexOf(": error ", StringComparison.OrdinalIgnoreCase) + 2)..]
+                : $"dotnet msbuild terminó con el código {exitCode}";
             throw new CodeProjectException($"{Path.GetFileName(projectFile)}: {reason}");
         }
 

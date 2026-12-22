@@ -4920,6 +4920,18 @@ internal static partial class Cli
         ArgumentNullException.ThrowIfNull(change);
         if (apply)
         {
+            // Already applied: running it again would only undo and redo the steps in between.
+            if (PlanChange(change, apply: false, out _) is { Count: > 0 } known && known.All(s => s.Applied && !s.Changed))
+            {
+                added = 0;
+                if (change.Status == ChangeStatus.Draft && change.Holes.Count == 0)
+                {
+                    SpecChanges.SetStatus(change, ChangeStatus.Planned);
+                }
+
+                return known;
+            }
+
             return ExecuteChange(change, out added);
         }
 
@@ -4929,7 +4941,20 @@ internal static partial class Cli
         var tasks = 0;
         var result = OnCopy(change, (copy, simulated) =>
         {
+            var start = Models(copy);
             var steps = ExecuteChange(simulated, out tasks);
+            // Steps that change a model and others that put it back (the states of an entity, step by step): if a service
+            // ends as it is now, none of its steps is pending.
+            var end = Models(copy);
+            if (!steps.Any(s => s.Failed))
+            {
+                steps = [.. steps.Select(s => s.Changed && s.Service is { } name
+                    && SpecChanges.ResolveService(SpecChanges.Services(copy), name)?.RelativeDirectory is { } folder
+                    && start.TryGetValue(folder, out var before) && end.TryGetValue(folder, out var now) && before == now
+                        ? s with { Changed = false, Applied = true }
+                        : s)];
+            }
+
             // Paths of the copy, absolute or relative (../stratum-plan-…), read as the system's.
             var name = Path.GetFileName(copy);
             var system = Path.GetFileName(Path.GetFullPath(change.Root).TrimEnd(Path.DirectorySeparatorChar));
@@ -4938,6 +4963,9 @@ internal static partial class Cli
         added = tasks;
         return result;
     }
+
+    private static Dictionary<string, string> Models(string root) => SpecChanges.Services(root).ToDictionary(
+        s => s.RelativeDirectory, s => File.ReadAllText(Path.Combine(root, s.RelativeDirectory, ServiceGenerator.DefinitionFileName)), StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// The services as the change's design leaves them: its commands run in order on a copy of the system, and each

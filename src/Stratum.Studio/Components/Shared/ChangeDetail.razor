@@ -114,60 +114,79 @@
                     </div>
                     <span class="hint">@L("La lista escribe diseno.md por ti; en el archivo ves lo mismo como comandos.", "The list writes diseno.md for you; the file shows the same as commands.")</span>
                 </div>
-                @if (!Change.Archived)
-                {
-                    <div class="card propose-card">
-                        <div>
-                            <b>@L("Proponer el diseño con IA", "Propose the design with AI")</b>
-                            <p class="hint" style="margin: 2px 0 0">
-                                @if (Change.Requirements.Count == 0)
-                                {
-                                    @L("Escribe antes los requisitos: la propuesta sale de ellos.", "Write the requirements first: the proposal comes from them.")
-                                }
-                                else
-                                {
-                                    @L($"Lee los {Change.Requirements.Count} requisito(s) y el modelo, y propone los pasos comprobados sobre una copia. Tú los revisas: solo se añaden al diseño si pulsas «Aplicar», y tu sistema no cambia hasta «Aplicar al modelo».",
-                                       $"Reads the {Change.Requirements.Count} requirement(s) and the model, and proposes the steps checked on a copy. You review them: they're only added to the design if you press «Apply», and your system doesn't change until «Apply to the model».")
-                                }
-                            </p>
-                        </div>
-                        <div class="row" style="gap: 8px">
-                            <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" @onclick="ProposeWithAssistant"><Icon Name="assistant" Size="15" /> @L("Pedírselo al asistente", "Ask the assistant")</button>
-                            <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" title="@L("Para tu Claude Code (Pro o Max, sin clave de API) con el MCP de Stratum", "For your Claude Code (Pro or Max, no API key) with Stratum's MCP")" @onclick="CopyProposePrompt">
-                                @(proposeCopied ? L("✔ Copiado", "✔ Copied") : L("Copiar para Claude Code", "Copy for Claude Code"))
-                            </button>
-                        </div>
-                    </div>
-                }
-                @if (!InWindow && !Change.Archived && StratumTools.Any())
-                {
-                    <div class="card change-mode-card">
-                        <div>
-                            <b>@L("Diseñar con las pantallas del Studio", "Design with the Studio's screens")</b>
-                            <p class="hint" style="margin: 2px 0 0">@L("Entidades, datos, reglas y conexiones como siempre, pero sobre una copia: lo que guardes queda en este cambio y tu sistema no cambia hasta «Aplicar al modelo».",
-                                "Entities, data, rules and connections as always, but on a copy: what you save stays in this change and your system doesn't change until «Apply to the model».")</p>
-                        </div>
-                        <div class="row" style="gap: 8px">
-                            <button type="button" class="btn" disabled="@busy" @onclick="@(() => EditInStudio("entities"))">@L("Editar en el Studio", "Edit in the Studio")</button>
-                            <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(Change.Id)}")" target="stratum-designer"
-                               onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones entre servicios", "Connections between services")</a>
-                        </div>
-                    </div>
-                    @if (changeModeError is not null)
-                    {
-                        <p class="hint" style="color: var(--err)">@changeModeError</p>
-                    }
-                }
                 @if (designView == "list")
                 {
                     <DesignBuilder Change="Change" Changed="DesignChanged" EditFileRequested="@(() => designView = "file")" />
+                }
+                @if (!Change.Archived)
+                {
+                    <details class="other-ways">
+                        <summary>@L("Otras formas de hacer el diseño: con IA, o con las pantallas del Studio", "Other ways to make the design: with AI, or with the Studio's screens")</summary>
+                        <div class="stack" style="gap: 10px">
+                    @if (!Change.Archived)
+                    {
+                        <div class="card propose-card">
+                            <div>
+                                <b>@L("Proponer el diseño con IA", "Propose the design with AI")</b>
+                                <p class="hint" style="margin: 2px 0 0">
+                                    @if (Change.Requirements.Count == 0)
+                                    {
+                                        @L("Escribe antes los requisitos: la propuesta sale de ellos.", "Write the requirements first: the proposal comes from them.")
+                                    }
+                                    else
+                                    {
+                                        @L($"Lee los {Change.Requirements.Count} requisito(s) y el modelo, y propone los pasos comprobados sobre una copia. Tú los revisas: solo se añaden al diseño si pulsas «Aplicar», y tu sistema no cambia hasta «Aplicar al modelo».",
+                                           $"Reads the {Change.Requirements.Count} requirement(s) and the model, and proposes the steps checked on a copy. You review them: they're only added to the design if you press «Apply», and your system doesn't change until «Apply to the model».")
+                                    }
+                                </p>
+                            </div>
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" @onclick="ProposeWithAssistant"><Icon Name="assistant" Size="15" /> @L("Pedírselo al asistente", "Ask the assistant")</button>
+                                <button type="button" class="btn" disabled="@(Change.Requirements.Count == 0)" title="@L("Para tu Claude Code (Pro o Max, sin clave de API) con el MCP de Stratum", "For your Claude Code (Pro or Max, no API key) with Stratum's MCP")" @onclick="CopyProposePrompt">
+                                    @(proposeCopied ? L("✔ Copiado", "✔ Copied") : L("Copiar para Claude Code", "Copy for Claude Code"))
+                                </button>
+                            </div>
+                        </div>
+                    }
+                    @if (!InWindow && !Change.Archived && StratumTools.Any())
+                    {
+                        <div class="card change-mode-card">
+                            <div>
+                                <b>@L("Diseñar con las pantallas del Studio", "Design with the Studio's screens")</b>
+                                <p class="hint" style="margin: 2px 0 0">@L("Para cambios grandes en un servicio: ves la entidad entera en una tabla y cambias varias cosas a la vez. Trabaja sobre una copia: lo que guardes queda en este cambio, como un solo paso, y tu sistema no cambia hasta «Aplicar al modelo».",
+                                    "For big changes in a service: you see the whole entity in a table and change several things at once. It works on a copy: what you save stays in this change, as a single step, and your system doesn't change until «Apply to the model».")</p>
+                            </div>
+                            <div class="row" style="gap: 8px">
+                                <button type="button" class="btn" disabled="@busy" @onclick="@(() => EditInStudio("entities"))">@L("Editar en el Studio", "Edit in the Studio")</button>
+                                <a class="btn" href="@($"/designer?change={Uri.EscapeDataString(Change.Id)}")" target="stratum-designer"
+                                   onclick="window.open(this.href, 'stratum-designer', 'popup,width=1440,height=900'); return false;">@L("Conexiones entre servicios", "Connections between services")</a>
+                            </div>
+                        </div>
+                        @if (changeModeError is not null)
+                        {
+                            <p class="hint" style="color: var(--err)">@changeModeError</p>
+                        }
+                    }
+                        </div>
+                    </details>
                 }
             }
 
             @if (Tab == "tasks")
             {
                 <div class="card stack" style="gap: 6px">
-                    <h3 class="section">@L($"{Change.TasksDone} de {Change.Tasks.Count} hechas", $"{Change.TasksDone} of {Change.Tasks.Count} done")</h3>
+                    <div class="row" style="justify-content: space-between; gap: 8px">
+                        <h3 class="section">@L($"{Change.TasksDone} de {Change.Tasks.Count} hechas", $"{Change.TasksDone} of {Change.Tasks.Count} done")</h3>
+                        <button type="button" class="btn" title="@L("Vuelve a leer los archivos: si los has cambiado fuera del Studio", "Reads the files again: if you changed them outside the Studio")" @onclick="ReloadTasks">@L("Recargar", "Reload")</button>
+                    </div>
+                    @if (Change.Tasks.Any(t => t.FromPlan))
+                    {
+                        <p class="hint" style="margin: 0">@L("Las tareas «del plan» son archivos que tienes que escribir. Se marcan solas cuando su archivo deja de ser el esqueleto que creó Stratum: por eso no tienen casilla.", "The «from the plan» tasks are files you have to write. They tick themselves once their file stops being the skeleton Stratum created: that's why they have no checkbox.")</p>
+                    }
+                    @foreach (var (path, entity, action) in SpecChanges.StaleRules(Change.Root))
+                    {
+                        <div class="msg warn">@L($"{path} tiene la regla de {entity}.{action}, pero {entity} no tiene ya esa acción: el servicio no compila. Bórralo, o vuelve a añadir la acción.", $"{path} has the rule of {entity}.{action}, but {entity} doesn't have that action any more: the service doesn't build. Delete it, or add the action again.")</div>
+                    }
                     @if (Change.Tasks.Count == 0)
                     {
                         <span class="hint">@L("Ninguna todavía: escríbelas abajo (- [ ] R1 · …) o aplica el diseño, que añade los archivos que crea.", "None yet: write them below (- [ ] R1 · …) or apply the design, which adds the files it creates.")</span>
@@ -178,7 +197,7 @@
                             <li class="@(task.Done ? "done" : null)">
                                 @if (task.FromPlan)
                                 {
-                                    <span aria-hidden="true" title="@L("Se da por hecha cuando su archivo deja de ser el esqueleto", "Done once its file stops being the skeleton")">@(task.Done ? "☑" : "☐")</span>
+                                    <span class="badge @(task.Done ? "ok" : "warn")" style="flex: 0 0 82px; justify-content: center; text-align: center">@(task.Done ? L("✔ hecha", "✔ done") : L("por escribir", "to write"))</span>
                                 }
                                 else
                                 {
@@ -529,7 +548,7 @@
         changeModeError = null;
         try
         {
-            State.EnterChangeMode(Change, StratumTools.First());
+            State.EnterChangeMode(Change, StratumTools.First(), Change.Model.LastOrDefault(g => g.Service is not null)?.Service ?? Change.Services.FirstOrDefault());
             Nav.NavigateTo(page);
         }
         catch (Exception e) when (e is StratumException or InvalidOperationException or IOException or System.Text.Json.JsonException)
@@ -564,6 +583,12 @@
 
     private static string TaskLabel(ChangeTask task) =>
         System.Text.RegularExpressions.Regex.Replace(task.Text, @"\s*`[^`]+\.cs`", string.Empty).Trim();
+
+    private async Task ReloadTasks()
+    {
+        dirty.Remove("tareas.md");
+        await Changed.InvokeAsync();
+    }
 
     private async Task ToggleTask(ChangeTask task, bool done)
     {

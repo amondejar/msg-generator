@@ -170,6 +170,11 @@
 .sf-prow:hover { background: #1A2030; }
 .sf-prow .code { font-family: var(--mono); color: var(--muted); }
 .sf-prow .where { font-family: var(--mono); color: var(--muted); white-space: nowrap; }
+.sf-prow { user-select: text; }
+.sf-prow:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sf-notice { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; font-size: 12.5px; color: #F7C873; background: #2B2212; border-bottom: 1px solid #5C4718; }
+.sf-notice .btn { min-height: 28px; padding: 2px 12px; white-space: nowrap; }
+.sf-foot .cs { color: #F7C873; }
 .sf-pnone { padding: 8px 12px; color: var(--muted); font-size: 12px; }
 .sf-foot { display: flex; gap: 14px; align-items: center; min-height: 24px; padding: 0 10px; border-top: 1px solid var(--line); background: var(--bar); font-size: 11.5px; color: var(--muted); overflow: hidden; white-space: nowrap; }
 .sf-foot .tip { overflow: hidden; text-overflow: ellipsis; flex: 1; }
@@ -296,7 +301,7 @@
             tabs: [], active: null, docs: new Map(),
             build: { issues: new Map(), loose: [], at: null, kind: null, failures: [], busy: false },
             live: new Map(), editedSinceBuild: new Set(),
-            monaco: null, problemsOpen: store.get(localStorage, "stratum.files.problems", false), problemsAll: false,
+            monaco: null, code: null, problemsOpen: store.get(localStorage, "stratum.files.problems", false), problemsAll: false,
             cursor: null, editing: null, destroyed: false,
         };
         const full = (file) => root + sep + file.replace(/\//g, sep);
@@ -337,9 +342,10 @@
         const plain = h("textarea", "code-editor"); plain.spellcheck = false; plain.hidden = true; plain.setAttribute("autocomplete", "off");
         const welcome = h("div", "sf-welcome");
         editor.append(host, plain, welcome);
+        const notice = h("div", "sf-notice"); notice.setAttribute("role", "status"); notice.hidden = true;
         const problems = h("div", "sf-problems" + (state.problemsOpen ? " open" : ""));
         const foot = h("div", "sf-foot");
-        main.append(tabs, bar, editor, problems, foot);
+        main.append(tabs, bar, notice, editor, problems, foot);
         const toasts = h("div", "sf-toasts");
         el.append(side, split, main, toasts);
 
@@ -591,7 +597,7 @@
 
         // ---------- Context menus
         const copy = async (text) => {
-            try { await navigator.clipboard.writeText(text); toast(T("Copiado: ", "Copied: ") + text); }
+            try { await navigator.clipboard.writeText(text); toast(T("Copiado: ", "Copied: ") + (text.length > 160 ? text.slice(0, 160) + "…" : text)); }
             catch { toast(text, "warn", 12000); }
         };
         const canChange = (n) => n.type === "file" ? n.kind === "user" || n.kind === "other" : n.type === "folder";
@@ -808,20 +814,61 @@
             const doc = state.docs.get(file); if (!doc || doc.readOnly) return false;
             return state.monaco ? stratumCode.dirty(editorId, file) : normalize(doc.text) !== normalize(doc.saved);
         };
+        const handlers = {
+            change: (file) => changed(file),
+            save: (file) => save(file),
+            problems: (file, list) => { state.live.set(file, list); scheduleRender(); },
+            cursor: (file, line, column) => { state.cursor = { line, column }; renderFoot(); },
+            // How the C# of the open file's project is: loading, ready, or why it can't be loaded.
+            code: (status) => { state.code = status; renderFoot(); renderNotice(); },
+            copyError: (line) => {
+                const found = issuesOf(state.active).filter(i => i.line === line);
+                if (found.length) copy(found.map(i => errorText({ ...i, file: state.active })).join("\n"));
+                else toast(T("No hay ningún error en esta línea.", "There's no error on this line."), "warn");
+            },
+        };
         const ready = (async () => {
-            state.monaco = await window.stratumCode.mount(editorId, host, {
-                change: (file) => changed(file),
-                save: (file) => save(file),
-                problems: (file, list) => { state.live.set(file, list); scheduleRender(); },
-                cursor: (file, line, column) => { state.cursor = { line, column }; renderFoot(); },
-            }).catch(() => false);
+            state.monaco = await window.stratumCode.mount(editorId, host, handlers).catch(() => false);
             if (!state.monaco) {
                 plain.addEventListener("input", () => { const doc = state.docs.get(state.active); if (doc && !doc.readOnly) { doc.text = plain.value; changed(state.active); } });
                 plain.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); e.stopPropagation(); save(state.active); } }, true);
             }
             renderFoot();
+            renderNotice();
             return state.monaco;
         })();
+        // The full editor didn't load: files are edited as plain text, it says so, and it's tried again (by itself once,
+        // and with the button). What was open and not saved goes over to it.
+        const retryEditor = async () => {
+            if (state.monaco || state.destroyed) return;
+            const loaded = await window.stratumCode.mount(editorId, host, handlers).catch(() => false);
+            if (!loaded || state.destroyed) { renderNotice(); return; }
+            for (const [file, doc] of state.docs) {
+                stratumCode.open(editorId, file, full(file), doc.saved, language(basename(file)), doc.readOnly);
+                if (normalize(doc.text) !== normalize(doc.saved)) stratumCode.replace(editorId, file, doc.text);
+                const issues = state.build.issues.get(file);
+                if (issues) stratumCode.setMarkers(editorId, file, markersOf(issues));
+            }
+            state.monaco = true; plain.hidden = true;
+            if (state.active) activate(state.active, { focus: false });
+            renderFoot(); renderNotice(); renderWelcome();
+        };
+        // Why there are no colours or suggestions, in sight (before: only in the browser's console).
+        const renderNotice = () => {
+            const code = state.active?.toLowerCase().endsWith(".cs") ? state.code : null;
+            const text = !state.monaco ? T("El editor completo no se ha cargado: puedes escribir y guardar, pero sin colores ni sugerencias.", "The full editor didn't load: you can type and save, but with no colours or suggestions.")
+                : code?.error ? T(`Sin sugerencias ni errores al escribir en este proyecto: ${code.error}`, `No suggestions or live errors in this project: ${code.error}`) : "";
+            notice.hidden = !text;
+            if (!text) return;
+            notice.innerHTML = `<span>⚠ ${escape(text)}</span><button type="button" class="btn">${escape(T("Reintentar", "Try again"))}</button>`;
+            const button = notice.querySelector("button");
+            button.onclick = async () => {
+                button.disabled = true; button.textContent = T("Cargando…", "Loading…");
+                if (!state.monaco) await retryEditor(); else await stratumCode.retry(editorId);
+                renderNotice();
+            };
+        };
+        ready.then((loaded) => { if (!loaded) setTimeout(retryEditor, 2500); });
         let renderTimer = null;
         const scheduleRender = () => { clearTimeout(renderTimer); renderTimer = setTimeout(() => { renderTree(); renderTabs(); renderBar(); renderProblems(); }, 120); };
         const draftTimers = new Map();
@@ -922,7 +969,7 @@
                 plain.value = doc.text; plain.readOnly = doc.readOnly;
                 if (focus || line) plain.focus();
             }
-            renderTabs(); renderBar(); renderWelcome(); renderProblems(); renderTree(); persist();
+            renderTabs(); renderBar(); renderWelcome(); renderProblems(); renderTree(); renderNotice(); persist();
             if (state.selected !== file && state.nodes.has(file)) select(file);
         };
         const closeTab = async (file, force, keepFocus) => {
@@ -1025,7 +1072,31 @@
             store.set(localStorage, "stratum.files.problems", open);
             renderProblems();
         };
+        // An error as text, to paste it anywhere: "Archivo.cs(12,9): error CS1061: …" (as the build says it).
+        const errorText = (i) => i.name ? `${i.name}: ${i.message}`
+            : `${i.file ? `${i.file}${i.line ? `(${i.line}${i.column ? "," + i.column : ""})` : ""}: ` : ""}${i.error ? "error" : "warning"}${i.code ? " " + i.code : ""}: ${i.message}`;
+        const errorMenu = (x, y, item, items, row) => menu(x, y, [
+            { label: T("Copiar error", "Copy error"), key: "Ctrl+C", action: () => copy(errorText(item)) },
+            { label: T(`Copiar todos (${items.length})`, `Copy all (${items.length})`), disabled: items.length < 2, action: () => copy(items.map(errorText).join("\n")) },
+            "-",
+            { label: T("Ir a la línea", "Go to the line"), disabled: !item.file, action: () => openFile(item.file, { pin: true, line: item.line, column: item.column }) },
+        ], () => row.focus());
+        // A row of the list: click goes to its line, right click (or Shift+F10) copies, and its text can be selected.
+        const errorRow = (html, item, items) => {
+            const row = h("div", "sf-prow", html);
+            row.tabIndex = 0; row.setAttribute("role", "button");
+            const go = () => { if (item.file) openFile(item.file, { pin: true, line: item.line, column: item.column }); };
+            row.onclick = () => { if (!String(getSelection() || "")) go(); };
+            row.oncontextmenu = (e) => { e.preventDefault(); e.stopPropagation(); errorMenu(e.clientX, e.clientY, item, items, row); };
+            row.onkeydown = (e) => {
+                if (e.key === "Enter") { e.preventDefault(); go(); }
+                else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && !String(getSelection() || "")) { e.preventDefault(); copy(errorText(item)); }
+                else if (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey)) { e.preventDefault(); const b = row.getBoundingClientRect(); errorMenu(b.left + 24, b.bottom, item, items, row); }
+            };
+            return row;
+        };
         const renderProblems = () => {
+            if (problems.contains(getSelection()?.anchorNode) && String(getSelection())) return;   // you're selecting an error's text
             const all = counts("");
             const loose = state.build.loose;
             problems.classList.toggle("open", state.problemsOpen);
@@ -1043,22 +1114,23 @@
             for (const file of files) for (const i of issuesOf(file)) items.push({ ...i, file });
             if (scopeAll) loose.forEach(i => items.push(i));
             items.sort((a, b) => (b.error - a.error) || (a.file || "").localeCompare(b.file || "") || (a.line || 0) - (b.line || 0));
-            for (const f of scopeAll ? state.build.failures : []) {
-                const row = h("button", "sf-prow", `${ICON.error}<span class="code">${escape(T("prueba", "test"))}</span><span>${escape(f.name)} — ${escape(f.message)}</span><span class="where"></span>`);
-                row.type = "button"; list.appendChild(row);
+            const failures = scopeAll ? state.build.failures : [];
+            const everything = [...failures, ...items];
+            for (const f of failures) {
+                list.appendChild(errorRow(`${ICON.error}<span class="code">${escape(T("prueba", "test"))}</span><span>${escape(f.name)} — ${escape(f.message)}</span><span class="where"></span>`, f, everything));
             }
             for (const i of items.slice(0, 400)) {
-                const row = h("button", "sf-prow", `${i.error ? ICON.error : ICON.warning}<span class="code">${escape(i.code || "")}</span><span>${escape(i.message)}</span><span class="where">${escape(i.file ? `${basename(i.file)}${i.line ? ":" + i.line : ""}` : "")}</span>`);
-                row.type = "button"; row.title = i.file ? `${i.file}${i.line ? ":" + i.line : ""}` : "";
-                if (i.file) row.onclick = () => openFile(i.file, { pin: true, line: i.line, column: i.column });
+                const row = errorRow(`${i.error ? ICON.error : ICON.warning}<span class="code">${escape(i.code || "")}</span><span>${escape(i.message)}</span><span class="where">${escape(i.file ? `${basename(i.file)}${i.line ? ":" + i.line : ""}` : "")}</span>`, i, everything);
+                row.title = i.file ? `${i.file}${i.line ? ":" + i.line : ""}` : "";
                 list.appendChild(row);
             }
             if (!list.children.length) list.appendChild(h("div", "sf-pnone", escape(state.build.at || state.live.size ? T("Sin errores ni avisos.", "No errors or warnings.") : T("Compila (o abre un .cs) para ver sus errores aquí.", "Build (or open a .cs) to see its errors here."))));
             problems.appendChild(list);
         };
         const renderFoot = () => {
-            if (!foot.firstChild) foot.innerHTML = `<span class="state"></span><span class="pos"></span><span class="tip"></span>`;
+            if (!foot.firstChild) foot.innerHTML = `<span class="state"></span><span class="pos"></span><span class="cs"></span><span class="tip"></span>`;
             foot.querySelector(".pos").textContent = state.active && state.cursor ? T(`Lín ${state.cursor.line}, col ${state.cursor.column}`, `Ln ${state.cursor.line}, Col ${state.cursor.column}`) : "";
+            foot.querySelector(".cs").textContent = state.monaco && state.active?.toLowerCase().endsWith(".cs") && state.code?.loading ? T("Cargando las sugerencias de C#…", "Loading C# suggestions…") : "";
             foot.querySelector(".tip").textContent = state.monaco
                 ? T("Ctrl+S guarda · Ctrl+Espacio sugiere (y las plantillas de Stratum: sendpoint, shandler, sjob, slog…) · los errores salen mientras escribes · se respetan los saltos de línea y el BOM",
                     "Ctrl+S saves · Ctrl+Space suggests (and Stratum's snippets: sendpoint, shandler, sjob, slog…) · errors show up as you type · line endings and BOM are kept")

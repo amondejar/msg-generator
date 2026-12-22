@@ -245,6 +245,7 @@
         ul.step-details { margin: 4px 0 2px; padding-left: 16px; color: var(--muted, inherit); font-size: 13px; display: grid; gap: 2px; }
         ul.step-details li.breaking { color: var(--err); }
         ul.staged { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+        ul.staged .chip { margin-left: 8px; }
         ul.staged li.breaking { color: var(--err); }
         .design-group { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
         .design-group > header { padding: 10px 14px; border-bottom: 1px solid var(--line); gap: 8px; }
@@ -257,13 +258,36 @@
         .step-text small { overflow-wrap: anywhere; font-size: 11.5px; }
         .icon-x { width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; }
         .icon-x:hover { color: var(--err); border-color: var(--err); }
-        .design-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100vw); z-index: 60; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line-2); box-shadow: -18px 0 40px rgba(0,0,0,.45); }
+        .design-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(560px, 100vw); z-index: 60; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line-2); box-shadow: -18px 0 40px rgba(0,0,0,.45); }
         .design-drawer > header { padding: 14px 18px; border-bottom: 1px solid var(--line); gap: 8px; }
         .design-drawer > footer { padding: 14px 18px; border-top: 1px solid var(--line); gap: 8px; }
         .drawer-body { flex: 1; overflow: auto; padding: 16px 18px; gap: 14px; }
         .design-drawer .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
         .design-drawer .field input, .design-drawer .field select { min-height: 36px; }
-        .field-row { display: grid; grid-template-columns: 1fr 150px auto 28px; gap: 6px; align-items: center; }
+        .field-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) 62px 28px; gap: 8px; align-items: center; }
+        .field-row.head { font-size: 11.5px; margin-bottom: -2px; }
+        .field-row > input, .field-row > select { width: 100%; min-width: 0; }
+        .field-row .optional { display: grid; place-items: center; }
+        .field-row .optional input { min-height: 0; width: 18px; height: 18px; }
+        .design-drawer textarea { width: 100%; font-size: 12.5px; }
+        .design-drawer footer .missing { flex: 1; text-align: right; font-size: 12.5px; color: var(--warn); }
+        .design-drawer .move { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+        .design-drawer .move b { color: var(--text); }
+        .add-groups { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); overflow: hidden; }
+        .add-group { display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 9px 14px; }
+        .add-group + .add-group { border-top: 1px solid var(--line); }
+        .add-group > header { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+        .add-group > small { grid-column: 1; line-height: 1.35; }
+        .add-group > .row { grid-column: 2; grid-row: 1 / span 2; gap: 6px; flex-wrap: wrap; }
+        .add-group.next { box-shadow: inset 3px 0 0 var(--accent); }
+        @@media (max-width: 760px) { .add-group { grid-template-columns: minmax(0, 1fr); } .add-group > .row { grid-column: 1; grid-row: auto; } }
+        .design-steps li.editing { box-shadow: inset 3px 0 0 var(--accent); }
+        .step-edit { min-height: 28px; padding: 0 10px; font-size: 12.5px; }
+        .step-warning { color: var(--warn); font-size: 13px; }
+        .step-confirm { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; padding: 10px 12px; border: 1px solid var(--line-2); border-radius: 10px; font-size: 13px; }
+        .step-confirm .btn { min-height: 30px; padding: 0 10px; font-size: 12.5px; }
+        details.other-ways > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+        details.other-ways[open] > summary { margin-bottom: 8px; }
         .check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
         .chips { gap: 6px; flex-wrap: wrap; align-items: center; }
         .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; }
@@ -470,7 +494,7 @@
                     window.MonacoEnvironment = { getWorkerUrl: () => "/_studio/monaco/worker.js" };
                     const script = document.createElement("script");
                     script.src = base + "/loader.js";
-                    script.onerror = () => reject(new Error("monaco loader"));
+                    script.onerror = () => { script.remove(); reject(new Error("monaco loader")); };
                     script.onload = () => {
                         window.require.config({ paths: { vs: base } });
                         window.require(["vs/editor/editor.main"], () => {
@@ -487,7 +511,7 @@
                         }, reject);
                     };
                     document.head.appendChild(script);
-                });
+                }).catch((e) => { loading = null; throw e; });   // it failed (the Studio was restarting…): the next time it's tried again
                 // Stratum's usual pieces, typed with a prefix ("s" + Tab, or Ctrl+Space).
                 const snippets = (monaco) => {
                     const items = [
@@ -597,10 +621,15 @@
                 const check = async (entry, doc) => {
                     if (!isCode(doc)) return;
                     const model = doc.model, version = model.getVersionId(), path = doc.path;
+                    const slow = setTimeout(() => entry.on.code?.({ loading: true }), 1200);   // its project is being loaded (the first time)
                     const result = await post("problems", { file: path, text: model.getValue(), line: 1, column: 1 });
+                    clearTimeout(slow);
+                    if (entry.doc === doc) entry.on.code?.({ loading: false, error: result && !result.ready ? result.error : null });
+                    clearTimeout(entry.again);
+                    // Not ready (a service just created, a restore on its way): asked again by itself until it is.
+                    if (!result?.ready && !model.isDisposed?.()) entry.again = setTimeout(() => { if (entry.doc) check(entry, entry.doc); }, 31000);
                     if (!result || doc.path !== path || model.isDisposed?.() || model.getVersionId() !== version) return;   // late: there's a newer one
                     if (!result.ready) {
-                        if (result.error && !entry.warned) { entry.warned = true; console.warn("IntelliSense:", result.error); }
                         return;
                     }
                     doc.live = result.problems;
@@ -630,6 +659,11 @@
                             });
                             editor.onDidChangeCursorPosition((e) => entry.on.cursor?.(entry.doc?.file, e.position.lineNumber, e.position.column));
                             editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => { if (entry.doc) entry.on.save?.(entry.doc.file); });
+                            // Right click in the code, on a line with an error.
+                            editor.addAction({
+                                id: "stratum.copyError", label: document.documentElement.lang === "en" ? "Copy this line's error" : "Copiar el error de esta línea",
+                                contextMenuGroupId: "9_cutcopypaste", contextMenuOrder: 9, run: (e) => entry.on.copyError?.(e.getPosition().lineNumber),
+                            });
                             editors[id] = entry;
                             return true;
                         } catch (e) {
@@ -708,10 +742,17 @@
                         editor.setPosition({ lineNumber: line, column: column || 1 });
                         editor.focus();
                     },
+                    // Loads the project of the open file again (it couldn't be loaded before).
+                    async retry(id) {
+                        const entry = editors[id]; if (!entry?.doc) return;
+                        await post("retry", { file: entry.doc.path, text: null, line: 1, column: 1 });
+                        await check(entry, entry.doc);
+                    },
                     focus(id) { editors[id]?.editor.focus(); },
                     layout(id) { editors[id]?.editor.layout(); },
                     dispose(id) {
                         const entry = editors[id]; if (!entry) return;
+                        clearTimeout(entry.again);
                         Object.values(entry.docs).forEach(d => { clearTimeout(d.checking); d.model.dispose(); });
                         entry.editor.dispose();
                         delete editors[id];

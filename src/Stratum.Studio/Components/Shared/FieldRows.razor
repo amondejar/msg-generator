@@ -2,21 +2,29 @@
    composite value's, the new fields of an entity and the data an action asks for. *@
 <div class="field">
     @Label
+    @if (Rows.Count > 0)
+    {
+        <div class="field-row head" aria-hidden="true"><span>@L("Nombre", "Name")</span><span>@L("Tipo", "Type")</span><span>@L("Opcional", "Optional")</span><span></span></div>
+    }
     @foreach (var row in Rows)
     {
-        <div class="field-row">
-            <input type="text" placeholder="@L("Nombre", "Name")" aria-label="@L("Nombre del dato", "Field name")" @bind="row.Name" @bind:event="oninput" />
-            <select aria-label="@L("Tipo", "Type")" @bind="row.Type">
+        <div class="field-row" @key="row">
+            <input type="text" placeholder="@L("Nombre", "Name")" aria-label="@L("Nombre del dato", "Field name")" @bind="row.Name" @bind:event="oninput" @bind:after="Changed.InvokeAsync" />
+            <select aria-label="@L("Tipo", "Type")" title="@row.Type" @bind="row.Type" @bind:after="Changed.InvokeAsync">
+                @if (Types.All(t => t.Type != row.Type))
+                {
+                    <option value="@row.Type">@row.Type</option>
+                }
                 @foreach (var (type, name) in Types)
                 {
                     <option value="@type">@name</option>
                 }
             </select>
-            <label class="check" title="@L("Puede quedar vacío", "Can be empty")"><input type="checkbox" @bind="row.Optional" /> @L("opcional", "optional")</label>
-            <button type="button" class="icon-x" aria-label="@L("Quitar este dato", "Remove this field")" @onclick="() => Rows.Remove(row)">✕</button>
+            <label class="optional" title="@L("Puede quedar vacío", "Can be empty")"><input type="checkbox" aria-label="@L("Opcional: puede quedar vacío", "Optional: can be empty")" @bind="row.Optional" @bind:after="Changed.InvokeAsync" /></label>
+            <button type="button" class="icon-x" aria-label="@L("Quitar este dato", "Remove this field")" @onclick="() => Remove(row)">✕</button>
         </div>
     }
-    <button type="button" class="btn add-btn" style="align-self: flex-start" @onclick="() => Rows.Add(new Row())">+ @L("Otro dato", "Another field")</button>
+    <button type="button" class="btn add-btn" style="align-self: flex-start" @onclick="Add">+ @L("Otro dato", "Another field")</button>
 </div>
 
 @code {
@@ -35,4 +43,19 @@
     [Parameter, EditorRequired] public IReadOnlyList<(string Type, string Name)> Types { get; set; } = [];
 
     [Parameter] public string Label { get; set; } = string.Empty;
+
+    /// <summary>A row was written, added or removed: the form draws itself again (its button depends on them).</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private Task Add()
+    {
+        Rows.Add(new Row());
+        return Changed.InvokeAsync();
+    }
+
+    private Task Remove(Row row)
+    {
+        Rows.Remove(row);
+        return Changed.InvokeAsync();
+    }
 }

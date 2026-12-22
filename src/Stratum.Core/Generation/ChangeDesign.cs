@@ -4,13 +4,13 @@ using Stratum.Core.Model;
 
 namespace Stratum.Core.Generation;
 
+/// <summary>A step someone proposes for a change's design (the assistant, Claude Code): its service (null: ### sistema), command and why.</summary>
+public sealed record ProposedStep(string? Service, string Command, string? Why = null);
+
 /// <summary>One model command of a change's design, with what it does in words (0.89: the design as a list).</summary>
 /// <param name="Index">Its place among the design's commands (0 first), to remove it.</param>
 /// <param name="Service">The service it's for (its ### heading); null: the system.</param>
 /// <param name="Kind">service, messaging, entity, properties, values, valueobject, action, states, publish, listen, replica, rule, other.</param>
-/// <summary>A step someone proposes for a change's design (the assistant, Claude Code): its service (null: ### sistema), command and why.</summary>
-public sealed record ProposedStep(string? Service, string Command, string? Why = null);
-
 public sealed record DesignStep(int Index, string? Service, string Command, string Kind, string Text)
 {
     /// <summary>For a model saved from the Studio (model apply / new --from): what it changes, in words.</summary>
@@ -35,7 +35,7 @@ public sealed record DesignService(
 /// The design of a change without writing commands (0.89): its steps in words, the services and entities they leave for
 /// the forms, and adding or removing a step in diseno.md (each one under its ### service, in order).
 /// </summary>
-public static class ChangeDesign
+public static partial class ChangeDesign
 {
     private static readonly Dictionary<string, string> TypeNames = new(StringComparer.Ordinal)
     {
@@ -250,42 +250,17 @@ public static class ChangeDesign
         Write(file, lines);
     }
 
-    /// <summary>Removes the design's step number <paramref name="index"/> (as <see cref="Steps"/> counts them).</summary>
+    /// <summary>Removes the design's step number <paramref name="index"/> (as <see cref="Steps"/> counts them), and only it.</summary>
     public static bool Remove(SpecChange change, int index)
     {
         ArgumentNullException.ThrowIfNull(change);
-        var file = Path.Combine(change.Folder, "diseno.md");
-        if (!File.Exists(file))
+        var found = index >= 0 && index < Steps(change).Count;
+        if (found)
         {
-            return false;
+            Rewrite(change, s => s.Index == index ? null : s.Command);
         }
 
-        var lines = File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').ToList();
-        var count = 0;
-        var inside = false;
-        for (var i = 0; i < lines.Count; i++)
-        {
-            var line = lines[i].Trim();
-            if (line.StartsWith("## ", StringComparison.Ordinal))
-            {
-                inside = string.Equals(line[3..].Trim(), "Modelo", StringComparison.OrdinalIgnoreCase);
-                continue;
-            }
-
-            if (!inside || !line.TrimStart('-', '*').Trim().Trim('`').Trim().StartsWith("stratum ", StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            if (count++ == index)
-            {
-                lines.RemoveAt(i);
-                Write(file, lines);
-                return true;
-            }
-        }
-
-        return false;
+        return found;
     }
 
     /// <summary>The sentence the design template puts under ## Decisiones (a proposal's decisions take its place).</summary>
@@ -333,7 +308,7 @@ public static class ChangeDesign
           tipos: string, int, long, decimal, bool, datetime, date, guid; ? = opcional; un enum o value object del servicio por su nombre
         - Datos de una entidad: stratum entity update <Entidad> --props "..." (la lista ENTERA de campos, los de antes y los nuevos)
         - Acción: stratum entity operation add <Entidad> <Acción> [--params "Motivo:string"] [--publish]  (--publish: avisa a otros servicios con <Entidad>.<Acción en pasado>)
-        - Estados: stratum entity lifecycle <Entidad> --state <CampoEnum> --transition "Acción: Origen, Origen -> Destino" ... (todas las transiciones, las de antes también)
+        - Estados: stratum entity lifecycle <Entidad> --state <CampoEnum> --transition "Acción: Origen, Origen -> Destino" ... (UN solo paso por entidad, después de todas sus acciones, con todas las transiciones, las de antes también)
         - Regla de un dato: stratum rule set <Entidad>.<Campo> [--min N] [--max N] [--min-length N] [--max-length N] [--format email|url|phone]
         - Avisar de altas, cambios y bajas: stratum events on <Entidad>
         - Escuchar un evento de otro servicio: stratum subscribe <carpeta del publicador> <Entidad>.<Created|Updated|Deleted|Evento de una acción>
@@ -608,10 +583,14 @@ public static class ChangeDesign
                 updated.Properties = [.. PropertyTypes.Parse(Option("--props") ?? string.Empty, enums, types)];
                 break;
             case ("entity", "operation") when w.Count > 4 && w[2] == "add" && Entity(w[3]) is { } acting:
-                acting.Operations.Add(w[4]);
-                if (w.Contains("--publish"))
+                if (!acting.Operations.Contains(w[4]))   // already there, if the design is applied
                 {
-                    acting.PublishedOperations.Add(Option("--event") ?? w[3] + Past(w[4]));
+                    acting.Operations.Add(w[4]);
+                }
+
+                if (w.Contains("--publish") && (Option("--event") ?? ModelRules.DefaultEvent(w[3], w[4])) is var told && !acting.PublishedOperations.Contains(told))
+                {
+                    acting.PublishedOperations.Add(told);
                 }
 
                 break;
@@ -649,13 +628,6 @@ public static class ChangeDesign
                 break;
         }
     }
-
-    // The event an operation publishes by default: Confirm → Confirmed, Cancel → Cancelled, Ship → Shipped…
-    private static string Past(string verb) =>
-        verb.EndsWith('e') ? verb + "d"
-        : verb.EndsWith("el", StringComparison.Ordinal) ? verb + "led"
-        : verb.EndsWith('y') && verb.Length > 1 && !"aeiou".Contains(verb[^2], StringComparison.Ordinal) ? verb[..^1] + "ied"
-        : verb + "ed";
 
     private static void Write(string file, List<string> lines)
     {
