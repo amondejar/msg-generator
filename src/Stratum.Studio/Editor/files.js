@@ -1229,7 +1229,8 @@
             for (const t of saved.tabs || []) if (state.nodes.has(t.file) && state.nodes.get(t.file).kind !== "other") await openFile(t.file, { pin: t.pinned, focus: false });
             if (saved.active && state.docs.has(saved.active)) activate(saved.active);
             // A file asked for in the address (a task's "Open in Stratum"): on top of what was open.
-            const asked = el.dataset.fill && new URLSearchParams(location.search).get("file");
+            // The last one asked for wins: a second task may be opened while this window is still connecting (and is made again).
+            const asked = el.dataset.fill && (lastAsked ?? new URLSearchParams(location.search).get("file"));
             if (asked) show(asked);
             setTimeout(fit, 0);
         })();
@@ -1238,6 +1239,7 @@
 
     // ---------- Mounting: every <div data-stratum-files> of the page (Blazor may replace it when it connects).
     const apps = new Set();
+    let lastAsked = null;
     const scan = () => {
         for (const app of [...apps]) if (!app.el.isConnected) { app.destroy(); apps.delete(app); }
         document.querySelectorAll("[data-stratum-files]").forEach(el => {
@@ -1253,5 +1255,5 @@
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scan); else scan();
     // Leaving the page with changes not saved: the browser asks (they're also kept in this tab, and come back when it's opened again).
     addEventListener("beforeunload", (e) => { if ([...apps].some(a => a.el.isConnected && a.dirty)) { e.preventDefault(); e.returnValue = ""; } });
-    window.stratumFiles = { apps: () => [...apps], scan, show: (file) => [...apps].find(a => a.el.isConnected).show(file) };
+    window.stratumFiles = { apps: () => [...apps], scan, show: (file) => { lastAsked = file; return [...apps].find(a => a.el.isConnected).show(file); } };
 })();

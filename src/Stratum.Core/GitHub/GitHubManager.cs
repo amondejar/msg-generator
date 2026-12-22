@@ -86,7 +86,12 @@ public static partial class GitHubManager
                 "No se encuentra gh, la herramienta de GitHub. Instálala (https://cli.github.com o winget install GitHub.cli) y después: gh auth login");
         }
 
-        var user = GitHubTools.Gh(Directory.GetCurrentDirectory(), "api", "user", "--jq", ".login");
+        var user = GitHubTools.GhQuick(Directory.GetCurrentDirectory(), "api", "user", "--jq", ".login");
+        if (user.ExitCode == -1)
+        {
+            return new GitHubCheck(git.Output, FirstLine(gh.Output), null, $"GitHub no contesta ({user.Problem}) Comprueba la conexión y vuelve a intentarlo.");
+        }
+
         return user.Ok && user.Output.Length > 0
             ? new GitHubCheck(git.Output, FirstLine(gh.Output), user.Output, null)
             : new GitHubCheck(git.Output, FirstLine(gh.Output), null, "gh no ha iniciado sesión en GitHub: gh auth login");

@@ -17,6 +17,9 @@ public sealed record AssistantContext(string? Page, string? Service, string? Ser
 /// <summary>A plan the model asked for, waiting for the person to apply it.</summary>
 public sealed record AssistantPlan(string Tool, string Title, JsonObject Arguments, bool Destructive)
 {
+    /// <summary>A file to save (propose_file) instead of a tool to call.</summary>
+    public FileProposal? File { get; init; }
+
     public bool Applied { get; set; }
 }
 
@@ -396,14 +399,24 @@ public sealed partial class AssistantChat(
             throw new Core.StratumException(L("Ese plan ya está aplicado.", "That plan is already applied."));
         }
 
-        if (stratum is null)
+        string result;
+        if (plan.File is { } proposal)
+        {
+            // The file as the person saw it: if it changed meanwhile, it isn't written.
+            Core.Generation.CodeWriter.Save(proposal.Service, new Core.Generation.WrittenCode([proposal.File], false));
+            result = L($"✔ Guardado: {proposal.Shown}", $"✔ Saved: {proposal.Shown}");
+        }
+        else if (stratum is null)
         {
             throw new Core.StratumException("Stratum tools are not available.");
         }
+        else
+        {
+            var arguments = (JsonObject)plan.Arguments.DeepClone();
+            arguments["apply"] = true;
+            result = stratum.Call(plan.Tool, arguments);
+        }
 
-        var arguments = (JsonObject)plan.Arguments.DeepClone();
-        arguments["apply"] = true;
-        var result = stratum.Call(plan.Tool, arguments);
         plan.Applied = true;
         lock (conversation.Notes)
         {
@@ -423,7 +436,33 @@ public sealed partial class AssistantChat(
         var failed = false;
         try
         {
-            if (studioTools.Handles(name))
+            if (name == StudioTools.ProposeFile)
+            {
+                var (proposal, errors) = await studioTools.ProposeAsync(input, cancellationToken).ConfigureAwait(false);
+                if (proposal is null)
+                {
+                    result = L("No compila: el usuario no lo ha visto. Corrige estos errores y vuelve a llamar a propose_file con el archivo completo:", "It doesn't compile: the user hasn't seen it. Fix these errors and call propose_file again with the whole file:") + "\n" + errors;
+                    failed = true;
+                }
+                else
+                {
+                    var planId = Guid.NewGuid().ToString("N");
+                    conversation.Plans[planId] = new AssistantPlan(name, proposal.Shown, [], false) { File = proposal };
+                    var text = string.Join("\n\n", new[] { proposal.Why, proposal.Note, proposal.Changes() }.Where(t => t.Length > 0));
+                    await emit(new JsonObject
+                    {
+                        ["type"] = "plan", ["id"] = planId, ["tool"] = name, ["title"] = proposal.Shown + (proposal.File.Previous is null ? L(" (nuevo)", " (new)") : string.Empty), ["text"] = text, ["destructive"] = false,
+                    }).ConfigureAwait(false);
+                    result = L(
+                        "(Compila. El Studio enseña el archivo al usuario con un botón «Guardar»: NO está guardado. No repitas la llamada ni copies el código en tu respuesta; di en una frase qué hace y espera.)",
+                        "(It compiles. The Studio shows the file to the user with a \"Save\" button: it is NOT saved. Don't call it again nor copy the code in your answer; say in a sentence what it does and wait.)");
+                    if (proposal.Note.Length > 0)
+                    {
+                        result = proposal.Note + "\n" + result.Replace("Compila. ", string.Empty, StringComparison.Ordinal).Replace("It compiles. ", string.Empty, StringComparison.Ordinal);
+                    }
+                }
+            }
+            else if (studioTools.Handles(name))
             {
                 result = await studioTools.CallAsync(name, input, cancellationToken).ConfigureAwait(false);
             }
@@ -566,7 +605,7 @@ public sealed partial class AssistantChat(
               How you work:
               - Look before answering, with the tools: list_services, get_service, event_map, get_specification, read_file, list_files, search_code, code_problems. Don't make up names of services, entities or files.
               - The tools that change something (services, entities, relations, events, features…) return a plan that the Studio shows with an "Apply" button: you never apply anything. Explain the plan in a sentence or two and wait; when the user applies it you'll see it in their next message.
-              - You can't edit code files yet: when you propose code, give the file (path) and the complete block to copy, and check the file with code_problems when the user says they changed it.
+              - You write the user's code (tests, handlers, rules) with propose_file: the whole file, one at a time. It isn't saved: Stratum checks that it compiles and the Studio shows it to the user with a "Save" button. Read before what it's based on (the requirements, the handler, the tests of another change) and follow its style. Never change a rule or a handler just to make a test pass: say what fails.
               - *.g.cs files are generated by Stratum: never edited; the model (stratum.json) is changed with the tools. The other files belong to the user.
               - Where the user is (page, open service, the editor's file) comes at the start of their message, between <context> tags.
               """
@@ -576,7 +615,7 @@ public sealed partial class AssistantChat(
               Cómo trabajas:
               - Mira antes de responder, con las herramientas: list_services, get_service, event_map, get_specification, read_file, list_files, search_code, code_problems. No inventes nombres de servicios, entidades ni archivos.
               - Las herramientas que cambian algo (servicios, entidades, relaciones, eventos, features…) devuelven un plan que el Studio enseña con un botón «Aplicar»: tú nunca aplicas nada. Explica el plan en una o dos frases y espera; cuando el usuario lo aplique, lo verás en su siguiente mensaje.
-              - Todavía no puedes editar archivos de código: cuando propongas código, da el archivo (ruta) y el bloque completo para copiar, y comprueba el archivo con code_problems cuando el usuario diga que lo ha cambiado.
+              - Escribes el código del usuario (tests, handlers, reglas) con propose_file: el archivo completo, de uno en uno. No se guarda: Stratum comprueba que compila y el Studio se lo enseña al usuario con un botón «Guardar». Lee antes en qué se basa (los requisitos, el handler, los tests de otro cambio) y sigue su estilo. No cambies una regla ni un handler solo para que pase un test: di qué falla.
               - Los *.g.cs los genera Stratum: no se tocan; el modelo (stratum.json) se cambia con las herramientas. Los demás archivos son del usuario.
               - Dónde está el usuario (página, servicio abierto, archivo del editor) llega al principio de su mensaje, entre <contexto>.
               """;

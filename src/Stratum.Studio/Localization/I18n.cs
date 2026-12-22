@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.AspNetCore.Components;
+using Microsoft.JSInterop;
 using Stratum.Studio.State;
 
 namespace Stratum.Studio.Localization;
@@ -71,6 +72,27 @@ public abstract class StudioComponent : ComponentBase
 /// <summary>Base of the Studio's layout, with the same helpers.</summary>
 public abstract class StudioLayoutComponent : LayoutComponentBase
 {
+    [Inject] private IJSRuntime Js { get; set; } = null!;
+
+    /// <summary>
+    /// The page is drawn before it answers clicks (prerendering): &lt;html data-ready&gt; says when it does.
+    /// The tests with clicks wait for it.
+    /// </summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try
+            {
+                await Js.InvokeVoidAsync("document.documentElement.setAttribute", "data-ready", "true");
+            }
+            catch (JSDisconnectedException)
+            {
+                // The page was closed before it answered.
+            }
+        }
+    }
+
     protected static bool En => I18n.IsEnglish;
 
     protected static string L(string es, string en) => I18n.L(es, en);

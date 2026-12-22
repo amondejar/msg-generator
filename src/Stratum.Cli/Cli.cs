@@ -157,10 +157,14 @@ internal static partial class Cli
                                                  tareas que quedan y la verificación de cada escenario con sus tests
           stratum change list [--all] | show <ID> | new "<título>" [--services a,b] [--why <por qué>] | plan <ID> [--apply]
                        | analyze [<ID>] | check [<ID>] [--run] | task <ID> "<tarea>" [--undo] | status <ID> <estado>
-                       | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]  [--path <sistema>]
+                       | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]
+                       | test <ID> "<escenario>" [--from <test.json>] [--apply]  [--path <sistema>]
                                                  Cambios (spec-driven, como OpenSpec): propuesta, requisitos con
                                                  escenarios, diseño (comandos del modelo por servicio) y tareas; al
                                                  verificarlos se archivan y pasan a la spec viva (docs/specs)
+          stratum handler <Entidad.Evento> [--from <handler.json>] [--apply] [--path <servicio>]
+                                                 Escribe un handler tuyo (crear una entidad o ejecutar su acción) y la
+                                                 consulta que necesita; sin --apply, solo lo enseña
           stratum model apply --from <stratum.json> [--path <servicio>] [--dry-run]
                                                  Lleva el servicio a esa definición entera (lo que guarda el modo cambio
                                                  del Studio): el mismo plan que «Revisar y aplicar»
@@ -264,6 +268,7 @@ internal static partial class Cli
             "backoffice" => Backoffice(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
             "ps" => ListProcesses(args[1..], output),
+            "handler" => WriteHandler(args[1..], output),
             "stop" => StopProcesses(args[1..], output),
             "identity" => Identity(args[1..], output),
             "cache" => CacheCommand(args[1..], output),
@@ -4655,7 +4660,7 @@ internal static partial class Cli
     /// </summary>
     private static int Change(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]  [--path <sistema>]";
+        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply] | test <ID> \"<escenario>\" [--from <test.json>] [--apply]  [--path <sistema>]";
         if (args.Length == 0)
         {
             throw new StratumException(usage);
@@ -4764,6 +4769,32 @@ internal static partial class Cli
                 var result = ProposeDesign(change, steps, decisions, apply);
                 output.WriteLine(result.Text);
                 return result.Failed > 0 ? 1 : 0;
+            }
+
+            case "test":
+            {
+                if (positional.Count != 2)
+                {
+                    throw new StratumException("Uso: stratum change test <ID> \"<escenario>\" [--from <test.json>] [--apply]");
+                }
+
+                var change = SpecChanges.Find(root, positional[0]);
+                var (requirement, scenario) = change.Requirements.SelectMany(r => r.Scenarios.Select(s => (r, s)))
+                    .FirstOrDefault(x => string.Equals(x.s.Title, positional[1].Trim(), StringComparison.OrdinalIgnoreCase));
+                if (scenario is null)
+                {
+                    throw new StratumException($"{change.Id} no tiene el escenario «{positional[1]}». Tiene: {string.Join(", ", change.Requirements.SelectMany(r => r.Scenarios).Select(s => $"«{s.Title}»"))}.");
+                }
+
+                var service = requirement.Service is { } name ? SpecChanges.ResolveService(SpecChanges.Services(change.Root), name) : null;
+                if (service is null)
+                {
+                    throw new StratumException($"{requirement.Key} no dice de qué servicio es (**Servicio:**), o ese servicio no existe todavía.");
+                }
+
+                var directory = Path.Combine(change.Root, service.RelativeDirectory);
+                var spec = from is null ? ScenarioTestWriter.Suggest(directory, service.Definition, scenario) : ReadForm<ScenarioTestSpec>(from);
+                return Written(directory, ScenarioTestWriter.Write(directory, service.Definition, change, scenario, spec), apply, force, output);
             }
 
             case "analyze":

@@ -82,6 +82,8 @@
         </div>
     }
 
+    <HandlerForm @ref="handlerForm" Saved="CodeSaved" />
+    <ScenarioTestForm @ref="testForm" Saved="CodeSaved" />
     <PageTabs Tabs="Tabs" Selected="@Tab" SelectedChanged="PickTab" Label="@L("Partes del cambio", "Parts of the change")" />
 
     @if (FileOf(Tab) is { } file)
@@ -223,6 +225,14 @@
                                 {
                                     <span class="badge link">@L("del plan", "from the plan")</span>
                                 }
+                                @if (task.Path is not null && !Change.Archived && HandlerOf(task) is { } handler)
+                                {
+                                    <button type="button" class="link-btn" aria-label="@L($"Escribir {handler.Event.EventClass}Handler con el formulario", $"Write {handler.Event.EventClass}Handler with the form")" @onclick="() => handlerForm?.Open(handler.Directory, handler.Definition, handler.Event)">@L("Con formulario", "With a form")</button>
+                                }
+                                @if (task is { Path: not null, Done: false } && !Change.Archived)
+                                {
+                                    <button type="button" class="link-btn" title="@L("Lo escribe el asistente y te lo enseña: solo se guarda si lo aceptas", "The assistant writes it and shows it to you: it's only saved if you accept it")" @onclick="() => AskForFile(task)">@L("Asistente", "Assistant")</button>
+                                }
                                 @if (task.Path is not null)
                                 {
                                     <OpenInEditor Path="@Path.Combine(Change.Root, task.Path)" Compact="true" WithStratum="true" />
@@ -292,6 +302,14 @@
                         @(checking ? L("Ejecutando tests…", "Running tests…") : L("▶ Comprobar el cambio", "▶ Check the change"))
                     </button>
                 </div>
+                @if (!Change.Archived && Change.ScenariosWithTest < Change.ScenarioCount)
+                {
+                    <div class="row" style="gap: 8px; flex-wrap: wrap">
+                        <button type="button" class="btn" @onclick="WriteTestsWithAssistant"><Icon Name="assistant" Size="15" /> @L("Escribir los tests con el asistente", "Write the tests with the assistant")</button>
+                        <button type="button" class="btn" title="@L("Para tu Claude Code (Pro o Max, sin clave de API) con el MCP de Stratum", "For your Claude Code (Pro or Max, no API key) with Stratum's MCP")" @onclick="CopyTestsPrompt">@L("Copiar el prompt de los tests", "Copy the tests' prompt")</button>
+                        <span class="hint">@L("Te enseña los tests antes de guardarlos. O créalos uno a uno, con su formulario.", "It shows you the tests before saving them. Or create them one by one, with their form.")</span>
+                    </div>
+                }
                 <ul class="checks">
                     @foreach (var requirement in Change.Requirements)
                     {
@@ -310,6 +328,10 @@
                                 @if (scenario.Test is { } test && ServiceDir(requirement) is { } dir)
                                 {
                                     <OpenInEditor Path="@Path.Combine(dir, test.File)" Compact="true" WithStratum="true" />
+                                }
+                                else if (scenario.Test is null && !Change.Archived && requirement.Service is { } owner && SpecChanges.ResolveService(SpecChanges.Services(Change.Root), owner) is { } tested)
+                                {
+                                    <button type="button" class="link-btn" aria-label="@L($"Crear el test de {scenario.Title}", $"Create the test of {scenario.Title}")" @onclick="() => testForm?.Open(Change, scenario, Path.Combine(Change.Root, tested.RelativeDirectory), tested.Definition)">@L("Crear test", "Create test")</button>
                                 }
                             </li>
                         }
@@ -813,7 +835,7 @@
     [JSInvokable]
     public async Task AssistantApplied(string tool)
     {
-        if (tool.StartsWith("spec_change", StringComparison.Ordinal))
+        if (tool.StartsWith("spec_change", StringComparison.Ordinal) || tool == StudioTools.ProposeFile)
         {
             await InvokeAsync(DesignChanged);
         }
@@ -838,8 +860,55 @@
 
     private async Task AskAssistant() =>
         await JS.InvokeVoidAsync("stratumAssistant.draft",
-            L($"Implementa el cambio {Change.Id} ({Change.Title}): léelo con spec_change_get, mira su coherencia con spec_change_analyze, pregúntame sus huecos, aplica su diseño con spec_change_plan cuando lo apruebe, haz sus tareas y un test por escenario, y compruébalo con spec_change_check.",
-              $"Implement change {Change.Id} ({Change.Title}): read it with spec_change_get, check its coherence with spec_change_analyze, ask me about its gaps, apply its design with spec_change_plan once I approve it, do its tasks and a test per scenario, and check it with spec_change_check."));
+            L($"Ayúdame con el cambio {Change.Id} ({Change.Title}): léelo con spec_change_get, mira su coherencia con spec_change_analyze y pregúntame sus huecos. Después propón, por orden, lo que falte: su diseño con spec_change_plan, los archivos de sus tareas y un test por escenario con propose_file. Yo apruebo cada paso.",
+              $"Help me with change {Change.Id} ({Change.Title}): read it with spec_change_get, check its coherence with spec_change_analyze and ask me about its gaps. Then propose, in order, what's missing: its design with spec_change_plan, the files of its tasks and a test per scenario with propose_file. I approve each step."));
+
+    private async Task WriteTestsWithAssistant() => await JS.InvokeVoidAsync("stratumAssistant.draft", SpecChanges.TestsPrompt(Change, studio: true));
+
+    private async Task AskForFile(ChangeTask task) => await JS.InvokeVoidAsync("stratumAssistant.draft", SpecChanges.FilePrompt(Change, task, studio: true));
+
+    private async Task CopyTestsPrompt()
+    {
+        var prompt = SpecChanges.TestsPrompt(Change, studio: false);
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", prompt);
+            message = L("✔ Prompt copiado: pégalo en tu Claude Code, abierto en la carpeta del sistema.", "✔ Prompt copied: paste it in your Claude Code, open in the system's folder.");
+        }
+        catch (JSException)
+        {
+            message = prompt;   // no clipboard permission: to copy by hand
+        }
+    }
+
+    /// <summary>The handler a task is about, with its service: it can be written with the form.</summary>
+    private (string Directory, ServiceDefinition Definition, Subscription Event)? HandlerOf(ChangeTask task)
+    {
+        if (task.Path?.EndsWith("Handler.cs", StringComparison.Ordinal) != true)
+        {
+            return null;
+        }
+
+        foreach (var service in SpecChanges.Services(Change.Root))
+        {
+            var folder = service.RelativeDirectory is "." or "" ? string.Empty : service.RelativeDirectory.Replace('\\', '/') + "/";
+            if (task.Path.StartsWith(folder, StringComparison.Ordinal) && HandlerForm.Of(service.Definition, task.Path[folder.Length..]) is { } handler)
+            {
+                return (Path.Combine(Change.Root, service.RelativeDirectory), service.Definition, handler);
+            }
+        }
+
+        return null;
+    }
+
+    private HandlerForm? handlerForm;
+    private ScenarioTestForm? testForm;
+
+    private async Task CodeSaved(string files)
+    {
+        message = L($"✔ Guardado: {files}. Compílalo o comprueba el cambio.", $"✔ Saved: {files}. Build it or check the change.");
+        await Changed.InvokeAsync();
+    }
 
     private IEnumerable<(string Title, string Detail, string State)> Steps()
     {

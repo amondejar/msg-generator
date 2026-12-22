@@ -214,9 +214,26 @@ try {
         -RedirectStandardOutput (Join-Path $Work 'bad.out.log') -RedirectStandardError (Join-Path $Work 'bad.err.log')
     Remove-Item Env:Service__Version
     $null = $badApp.Handle   # PowerShell 5.1 needs this to read ExitCode later
-    if (-not $badApp.WaitForExit(15000)) { Stop-Process -Id $badApp.Id -Force; Fail 'service started with invalid config' }
+    # It ends with an unhandled exception: Windows (error reporting, the antivirus) can take a while to let it go.
+    # What fails the test at once is that it answers; that it's slow to close, only after a minute, and saying so.
+    $badAnswers = $false
+    $badLimit = (Get-Date).AddSeconds(60)
+    while (-not $badApp.WaitForExit(500) -and -not $badAnswers -and (Get-Date) -lt $badLimit) {
+        try { $null = $Http.GetAsync("http://127.0.0.1:$($Port + 1)/health/live").GetAwaiter().GetResult(); $badAnswers = $true } catch { }
+    }
+    $badClosed = $badApp.HasExited
+    if (-not $badClosed) { Stop-Process -Id $badApp.Id -Force -ErrorAction SilentlyContinue; $null = $badApp.WaitForExit(10000) }
     $badLog = (Get-Content (Join-Path $Work 'bad.out.log') -Raw) + (Get-Content (Join-Path $Work 'bad.err.log') -Raw)
-    if ($badApp.ExitCode -ne 0 -and $badLog -like '*SemVer*') { Pass 'invalid Service:Version stops startup with a clear message' } else { Fail 'no validation message' }
+    if ($badClosed -and $badApp.ExitCode -ne 0 -and $badLog -like '*SemVer*') {
+        Pass 'invalid Service:Version stops startup with a clear message'
+    } else {
+        Write-Host "  --- log of the service with the invalid configuration (port $($Port + 1)) ---"
+        Write-Host $badLog
+        Remove-Item (Join-Path $Work 'app.out.log') -ErrorAction SilentlyContinue   # the good service's log says nothing here
+        if ($badAnswers) { Fail 'service started with invalid config' }
+        elseif (-not $badClosed) { Fail 'the service with invalid config did not close in 60 s (it never answered)' }
+        else { Fail "no validation message (exit code $($badApp.ExitCode))" }
+    }
 
     Step 'stratum upgrade'
     $upgraded = Join-Path $Work 'upgraded'
@@ -564,6 +581,35 @@ public sealed partial class Product
         -and $nx3 -like '*Arregla los requisitos*' -and $nx4 -like ('*Haz el dise' + [char]0x00F1 + 'o*')) {
         Pass 'change: the next thing to do, step by step; requirements badly written by hand are pointed out'
     } else { $nx1; $nx2; $nxBad; $nx3; $nx4; Fail 'change: next step (0.94)' }
+    # 0.95: a handler from a form (with its repository query) and the test of a scenario, filled in from its own words.
+    # The service is built and the test run: what the guides write has to compile and pass.
+    $gd = Join-Path $Work 'guides'
+    New-Item -ItemType Directory -Path $gd -Force | Out-Null
+    $gdSales = Join-Path $gd 'sales'
+    $gdNotices = Join-Path $gd 'notices'
+    foreach ($pair in @(@('Sales', $gdSales), @('Notices', $gdNotices))) { $null = Get-DotnetOutput $StratumDll new $pair[0] -o $pair[1] --architecture clean-ddd --package-source $Pkgs }
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Total:decimal' --path $gdSales
+    $null = Get-DotnetOutput $StratumDll add entity Notice --props 'OrderId:guid, Message:string' --path $gdNotices
+    foreach ($s in @($gdSales, $gdNotices)) { $null = Get-DotnetOutput $StratumDll messaging on --broker inMemory --path $s }
+    $null = Get-DotnetOutput $StratumDll events on Order --path $gdSales
+    $null = Get-DotnetOutput $StratumDll subscribe $gdSales Order.Created --path $gdNotices
+    $gdForm = Join-Path $gd 'handler.json'
+    [System.IO.File]::WriteAllText($gdForm, '{"entity":"Notice","once":["OrderId"],"values":{"OrderId":"event:Id","Message":"text:Pedido {Number}: {Total:0.00} EUR"}}', $nxUtf8)
+    Invoke-Dotnet $StratumDll handler Order.Created --from $gdForm --apply --path $gdNotices
+    $null = Get-DotnetOutput $StratumDll change new 'Avisos' --services Notices --path $gd
+    $gdChange = (Get-ChildItem (Join-Path $gd 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-01-*' } | Select-Object -First 1).FullName
+    $gdDot = [char]0x00B7
+    $gdText = @("# Requisitos", '', "## R1 $gdDot Un pedido avisa", '', '**Servicio:** notices', '', 'CUANDO sales crea un pedido, EL SISTEMA DEBE avisar.', '', ($nxFence + 'gherkin'),
+        'Escenario: Un pedido avisa', ('  Cuando notices recibe que se cre' + [char]0x00F3 + ' el pedido'), '  Entonces hay un aviso que dice "Pedido"', $nxFence, '') -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $gdChange 'requisitos.md'), $gdText, $nxUtf8)
+    Invoke-Dotnet $StratumDll change test CAM-01 'Un pedido avisa' --apply --path $gd
+    $gdHandler = [System.IO.File]::ReadAllText((Join-Path $gdNotices 'src\Notices.Application\Events\Sales\OrderCreatedHandler.cs'))
+    $gdTest = [System.IO.File]::ReadAllText((Join-Path $gdNotices 'tests\Notices.Api.Tests\Changes\Cam01Tests.cs'))
+    if ($gdHandler.Contains('ExistsAsync(integrationEvent.Id, cancellationToken)') -and $gdTest.Contains("CAM-01 $gdDot Un pedido avisa") -and $gdTest.Contains('Assert.Contains("Pedido", notice.Message')) {
+        Pass 'stratum handler and change test: written from a form'
+    } else { $gdHandler; $gdTest; Fail 'handler and test guides (0.95)' }
+    Invoke-Dotnet test $gdNotices -v quiet --nologo --filter 'FullyQualifiedName~Changes'
+    Pass 'what the guides write compiles, and its test passes'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

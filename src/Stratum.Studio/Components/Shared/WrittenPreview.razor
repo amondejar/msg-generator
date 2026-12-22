@@ -1,0 +1,25 @@
+@* What a guide is going to write (0.95), file by file, before it's saved. *@
+@if (Code is { } code)
+{
+    <details class="written" open="@Open">
+        <summary>@L("Ver el código", "See the code") <small class="hint">@L($"{code.Files.Count} archivo(s)", $"{code.Files.Count} file(s)")</small></summary>
+        @foreach (var file in code.Files)
+        {
+            <div class="mono hint" style="margin-top: 8px; overflow-wrap: anywhere">@file.Path @(file.Previous is null ? L("(nuevo)", "(new)") : null)</div>
+            <pre class="code">@foreach (var line in Lines(file))
+{<span class="@(line.Kind switch { DiffKind.Added => "tok-add", DiffKind.Removed => "tok-del", _ => null })">@((line.Kind switch { DiffKind.Added => "+ ", DiffKind.Removed => "- ", _ => "  " }) + line.Text + "\n")</span>}</pre>
+        }
+    </details>
+}
+
+@code {
+    [Parameter] public WrittenCode? Code { get; set; }
+
+    [Parameter] public bool Open { get; set; }
+
+    /// <summary>A new file (or one that is only Stratum's skeleton), as it is; one with your code, what changes.</summary>
+    private IEnumerable<DiffLine> Lines(WrittenFile file) =>
+        file.Previous is null || file == Code!.Files[0] && !Code.Replaces && !file.Path.StartsWith("tests/", StringComparison.Ordinal)
+            ? file.Content.TrimEnd().Split('\n').Select(l => new DiffLine(DiffKind.Same, l))
+            : CodeView.Diff(file.Previous.TrimEnd(), file.Content.TrimEnd());
+}

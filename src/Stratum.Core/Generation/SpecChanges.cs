@@ -690,6 +690,44 @@ public static partial class SpecChanges
             """;
     }
 
+    /// <summary>
+    /// The prompt for the tests of the scenarios that don't have one (0.95): for the Studio's assistant, or for an
+    /// assistant of yours (Claude Code, Copilot…) with Stratum's MCP server.
+    /// </summary>
+    public static string TestsPrompt(SpecChange change, bool studio)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        var services = Services(change.Root);
+        var files = change.Requirements.Where(r => r.Service is not null && r.Scenarios.Any(s => s.Test is null))
+            .Select(r => ResolveService(services, r.Service!)).OfType<AspireService>().DistinctBy(s => s.RelativeDirectory)
+            .Select(s => $"{s.RelativeDirectory}/{ScenarioTestWriter.PathOf(change, s.Definition)}");
+        var missing = change.Requirements.SelectMany(r => r.Scenarios.Where(s => s.Test is null).Select(s => $"   - {r.Key} · {s.Title}"));
+        return $"""
+            Escribe los tests que faltan del cambio {change.Id} · {change.Title} de Stratum. No cambies nada más.
+            1. Lee sus requisitos con spec_change_get, y el código que cumple cada uno (handlers, reglas, endpoints).
+            2. Si hay tests de otro cambio (tests/*/Changes/Cam*Tests.cs), sigue su estilo: ApiFactory, el evento entregado al handler y el guardado después.
+            3. Un test por escenario, con [Trait("Escenario", "{change.Id} · <título exacto del escenario>")], en:
+            {string.Join('\n', files.Select(f => "   - " + f))}
+               Faltan:
+            {string.Join('\n', missing)}
+            4. Cada test comprueba lo que dice su «Entonces». No cambies los *.g.cs, ni un handler o una regla para que un test pase: si algo no cumple el requisito, dilo.
+            5. {(studio ? "Enséñame cada archivo con propose_file; yo lo guardo y compruebo el cambio." : "Compruébalo con spec_change_check (run) y enséñame el resultado.")}
+            """;
+    }
+
+    /// <summary>The prompt for a file of the change that is still to be written (a handler, a rule).</summary>
+    public static string FilePrompt(SpecChange change, ChangeTask task, bool studio)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(task);
+        return $"""
+            Escribe {task.Path} del cambio {change.Id} · {change.Title} de Stratum{(task.Requirement is null ? string.Empty : $" (cumple {task.Requirement})")}.
+            Lee antes sus requisitos con spec_change_get, el esqueleto que hay en ese archivo y los que se le parecen, y sigue su estilo.
+            Si necesita una consulta nueva del repositorio, añádela también. No cambies los *.g.cs. Si el requisito no aclara algo, pregúntamelo.
+            {(studio ? "Enséñame cada archivo con propose_file; yo lo guardo." : "Al terminar, compila el servicio.")}
+            """;
+    }
+
     private static string Merge(string spec, ChangeRequirement requirement, string id, DateOnly today)
     {
         var block = new StringBuilder()

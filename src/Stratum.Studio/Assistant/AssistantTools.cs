@@ -1,13 +1,36 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Stratum.Core;
+using Stratum.Core.Generation;
 using Stratum.Studio.Editor;
+using Stratum.Studio.Localization;
 using Stratum.Studio.State;
 
 namespace Stratum.Studio.Assistant;
 
 /// <summary>A tool the model can call: name, what it does and its parameters (JSON Schema).</summary>
 public sealed record AssistantTool(string Name, string Title, string Description, JsonObject InputSchema, bool ReadOnly, bool Destructive = false);
+
+/// <summary>A file the model proposed, for the person to see: Service is its service's folder, Shown its path in the system.</summary>
+public sealed record FileProposal(string Service, WrittenFile File, string Shown, string Why, string Note)
+{
+    /// <summary>What changes, to be read: "+" new, "-" gone, and three lines around each change.</summary>
+    public string Changes()
+    {
+        var lines = CodeView.Diff(File.Previous?.TrimEnd(), File.Content.TrimEnd());
+        var near = new bool[lines.Count];
+        for (var i = 0; i < lines.Count; i++)
+        {
+            for (var k = Math.Max(0, i - 3); lines[i].Kind != DiffKind.Same && k <= Math.Min(lines.Count - 1, i + 3); k++)
+            {
+                near[k] = true;
+            }
+        }
+
+        return string.Join('\n', lines.Select((l, i) => near[i] ? $"{(l.Kind switch { DiffKind.Added => '+', DiffKind.Removed => '-', _ => ' ' })} {l.Text}"
+            : i == 0 || near[i - 1] ? "  …" : null).OfType<string>());
+    }
+}
 
 /// <summary>
 /// Stratum's tools (the same as "stratum mcp": the CLI provides them, the Studio can't reference the CLI). Those that
@@ -69,7 +92,87 @@ public sealed class StudioTools(StudioOptions options, CodeWorkspace code)
                 ["path"] = Text("Ruta del archivo .cs, relativa al sistema o absoluta."),
             }, "path"),
             ReadOnly: true),
+        new(ProposeFile, "Escribir un archivo",
+            "Propone un archivo de código del usuario (nuevo, o uno que ya existe con otro contenido): un test, un handler, una regla. No lo guarda: Stratum comprueba que compila y, si es así, el Studio enseña los cambios al usuario con un botón «Guardar». Da siempre el contenido COMPLETO del archivo; si ya existe, léelo antes con read_file y conserva lo que no cambia. No sirve para los *.g.cs ni para stratum.json.",
+            Schema(new JsonObject
+            {
+                ["path"] = Text("Ruta del archivo, relativa al sistema, p. ej. \"orders/tests/Orders.Api.Tests/Changes/Cam01Tests.cs\"."),
+                ["content"] = Text("El contenido completo del archivo."),
+                ["why"] = Text("Qué hace, en una frase, para el usuario."),
+                ["anyway"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: enséñalo aunque el compilador dé errores que no son de este archivo o que no puedes arreglar (el usuario los ve)." },
+            }, "path", "content", "why"),
+            ReadOnly: false),
     ];
+
+    public const string ProposeFile = "propose_file";
+
+    private static readonly TimeSpan CheckLimit = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// A file the model wants to write: checked (inside a service, the person's, it compiles), not saved. Errors: what
+    /// the model has to fix before the person sees it.
+    /// </summary>
+    public async Task<(FileProposal? Proposal, string Errors)> ProposeAsync(JsonObject arguments, CancellationToken cancellationToken)
+    {
+        var full = Resolve(Str(arguments, "path"));
+        var content = Str(arguments, "content").Replace("\r\n", "\n", StringComparison.Ordinal);
+        content = content.EndsWith('\n') ? content : content + "\n";
+        var service = SpecChanges.Services(workspace).Select(s => Path.GetFullPath(Path.Combine(workspace, s.RelativeDirectory)))
+            .Where(d => full.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)).OrderByDescending(d => d.Length).FirstOrDefault()
+            ?? throw new StratumException($"{Relative(full)} no está en ningún servicio: aquí solo se escribe el código de los servicios.");
+        var relative = Path.GetRelativePath(service, full).Replace('\\', '/');
+        if (UserCode.Problem(relative) is { } problem)
+        {
+            throw new StratumException($"{Relative(full)} no se escribe aquí: {problem}.");
+        }
+
+        var previous = File.Exists(full) ? await File.ReadAllTextAsync(full, cancellationToken).ConfigureAwait(false) : null;
+        if (previous is not null && previous.Replace("\r\n", "\n", StringComparison.Ordinal) == content)
+        {
+            throw new StratumException($"{Relative(full)} ya es así: no hay nada que cambiar.");
+        }
+
+        var errors = string.Empty;
+        var note = string.Empty;
+        if (full.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+        {
+            // The first time it restores the project: without network that can wait for minutes, and the person is waiting too.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(CheckLimit);
+            CodeProject? loaded = null;
+            try
+            {
+                loaded = code.ProjectOf(full) is { } project ? await code.ProjectAsync(project, limit.Token).ConfigureAwait(false) : null;
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                // Not in time: it's said below.
+            }
+
+            if (loaded is not null)
+            {
+                var (compilation, tree) = await loaded.SnapshotAsync(full, content, cancellationToken).ConfigureAwait(false);
+                errors = tree is null ? string.Empty : string.Join('\n', CodeFeatures.Problems(compilation.GetSemanticModel(tree), cancellationToken).Where(p => p.Error)
+                    .Select(p => $"{Relative(full)}:{p.Line}:{p.Column}: {p.Code}: {p.Message}"));
+            }
+            else
+            {
+                note = I18n.L("No se ha podido comprobar si compila: compila el servicio después de guardarlo.", "It couldn't be checked whether it compiles: build the service after saving it.");
+            }
+        }
+
+        if (errors.Length > 0 && arguments["anyway"]?.GetValue<bool>() != true)
+        {
+            return (null, errors);
+        }
+
+        if (errors.Length > 0)
+        {
+            note = I18n.L("⚠ El compilador da errores:", "⚠ The compiler gives errors:") + "\n" + errors;
+        }
+
+        return (new FileProposal(service, new WrittenFile(relative, content, previous), Relative(full), Str(arguments, "why"), note), string.Empty);
+    }
 
     public bool Handles(string name) => Definitions.Any(d => d.Name == name);
 

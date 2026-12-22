@@ -1,0 +1,215 @@
+@* The test of a scenario from a form (0.95): what triggers it, with which data, and what is checked. The answers come filled
+   in from the scenario's own words; ScenarioTestWriter (Core) writes it. *@
+@if (scenario is { } current && definition is { } service)
+{
+    var code = Preview();
+    <aside class="design-drawer code-drawer" role="dialog" aria-modal="false" aria-label="@L("Crear test", "Create test")">
+        <header class="row">
+            <b>@L("Crear test", "Create test") · @current.Title</b>
+            <button type="button" class="icon-x" aria-label="@L("Cerrar", "Close")" @onclick="Close" style="margin-left: auto">✕</button>
+        </header>
+        <div class="drawer-body stack">
+            <pre class="plan-out" style="margin: 0">@current.Body.Trim()</pre>
+            <label class="field">@L("Cuando: qué lo provoca", "When: what triggers it")
+                <select id="tf-trigger" value="@TriggerValue" @onchange="e => PickTrigger(e.Value?.ToString())">
+                    @foreach (var s in Handled)
+                    {
+                        <option value="@($"event:{s.EventClass}")">@L($"Llega el evento {s.EventClass}", $"The event {s.EventClass} arrives")</option>
+                    }
+                    @foreach (var (e, o) in service.Entities.SelectMany(e => (e.Operations ?? []).Select(o => (e, o))))
+                    {
+                        <option value="@($"api:{e.Name}.{o.Name}")">@L($"Se pide a la API {o.Name} de {e.Name}", $"{o.Name} of {e.Name} is asked to the API")</option>
+                    }
+                    <option value="other">@L("Otra cosa: la escribo yo", "Something else: I write it")</option>
+                </select>
+            </label>
+            @if (spec.Trigger == ScenarioTestSpec.OnEvent && Event is { } subscription)
+            {
+                <h3 class="section">@L("Los datos del evento", "The event's data") <small class="hint">@L("vacío: uno de ejemplo", "empty: a sample")</small></h3>
+                <div class="test-grid">
+                    @foreach (var f in CodeWriter.EventFields(subscription).Where(f => f.Property.Type != "guid"))
+                    {
+                        <label>@f.Name <input type="text" data-event="@f.Name" value="@spec.Data.GetValueOrDefault(f.Name)" @oninput="e => spec = spec with { Data = With(spec.Data, f.Name, e.Value) }" /></label>
+                    }
+                </div>
+                <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" checked="@spec.Twice" @onchange="e => spec = spec with { Twice = e.Value is true }" /> @L("Llega dos veces", "It arrives twice")</label>
+                @foreach (var copy in service.Replicas ?? [])
+                {
+                    <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" checked="@(spec.Copy == copy.Entity)" @onchange="e => spec = spec with { Copy = e.Value is true ? copy.Entity : null }" /> @L($"{copy.Entity} ya está en la copia local", $"{copy.Entity} is already in the local copy")</label>
+                    @if (spec.Copy == copy.Entity)
+                    {
+                        <div class="test-grid">
+                            @foreach (var p in copy.Properties.Where(p => !p.IsList && !p.IsObject && p.Type != "guid"))
+                            {
+                                <label>@p.Name <input type="text" value="@spec.CopyData.GetValueOrDefault(p.Name)" @oninput="e => spec = spec with { CopyData = With(spec.CopyData, p.Name, e.Value) }" /></label>
+                            }
+                        </div>
+                    }
+                }
+                <h3 class="section">@L("Entonces: qué se comprueba", "Then: what is checked")</h3>
+                <div class="row" style="gap: 8px; flex-wrap: wrap">
+                    <select aria-label="@L("Entidad", "Entity")" value="@spec.Entity" @onchange="e => spec = spec with { Entity = e.Value?.ToString(), By = null, Expect = Nothing }">
+                        @foreach (var e in service.Entities)
+                        {
+                            <option value="@e.Name">@e.Name</option>
+                        }
+                    </select>
+                    @L("cuyo", "whose")
+                    <select id="tf-by" aria-label="@L("Dato que la une al evento", "The data that joins it to the event")" value="@(spec.By ?? string.Empty)" @onchange="@(e => spec = spec with { By = e.Value?.ToString() is { Length: > 0 } by ? by : null })">
+                        <option value="">@L("elige", "choose")</option>
+                        @foreach (var p in Entity?.Properties.Where(p => p.Type == "guid" && !p.IsList) ?? [])
+                        {
+                            <option value="@p.Name">@p.Name</option>
+                        }
+                    </select>
+                    @L("es el del evento", "is the event's")
+                </div>
+                <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" checked="@spec.Before" @onchange="e => spec = spec with { Before = e.Value is true }" /> @L($"Ya hay un {spec.Entity} antes del evento", $"There's a {spec.Entity} before the event")</label>
+                <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" checked="@spec.None" @onchange="e => spec = spec with { None = e.Value is true }" /> @L("Después no tiene que haber ninguno", "There must be none afterwards")</label>
+                @if (!spec.None && Entity is { } entity)
+                {
+                    <div class="test-grid">
+                        @foreach (var f in CodeWriter.EntityFields(service, entity).Where(f => f.Property.Type != "guid"))
+                        {
+                            <label>@f.Name
+                                @if (f.Property.Type == PropertyTypes.EnumType)
+                                {
+                                    <select data-expect="@f.Name" value="@(spec.Expect.GetValueOrDefault(f.Name) ?? string.Empty)" @onchange="e => spec = spec with { Expect = With(spec.Expect, f.Name, e.Value) }">
+                                        <option value="">@L("no se comprueba", "not checked")</option>
+                                        @foreach (var v in service.Enums?.FirstOrDefault(e => e.Name == f.Property.Enum)?.Values ?? [])
+                                        {
+                                            <option value="@v">@v</option>
+                                        }
+                                    </select>
+                                }
+                                else
+                                {
+                                    <input type="text" data-expect="@f.Name" placeholder="@(f.Property.Type == "string" && !f.Name.EndsWith("Name", StringComparison.Ordinal) ? L("contiene…", "contains…") : L("no se comprueba", "not checked"))" value="@spec.Expect.GetValueOrDefault(f.Name)" @oninput="e => spec = spec with { Expect = With(spec.Expect, f.Name, e.Value) }" />
+                                }
+                            </label>
+                        }
+                    </div>
+                }
+            }
+            else if (spec.Trigger == ScenarioTestSpec.OnApi)
+            {
+                <label class="field">@L("Entonces: qué responde", "Then: what it answers")
+                    <select id="tf-status" value="@spec.Status" @onchange="@(e => spec = spec with { Status = int.Parse(e.Value?.ToString() ?? "204", System.Globalization.CultureInfo.InvariantCulture) })">
+                        <option value="204">@L("204 · hecho", "204 · done")</option>
+                        <option value="422">@L("422 · una regla lo rechaza", "422 · a rule rejects it")</option>
+                        <option value="404">@L("404 · no existe", "404 · it doesn't exist")</option>
+                    </select>
+                </label>
+                <div class="msg">@L("El «Dado» lo terminas tú: el test crea uno nuevo, y tienes que dejarlo como dice el escenario. Hasta entonces falla y dice qué falta.", "You finish the «Given»: the test creates a new one, and you have to leave it as the scenario says. Until then it fails, saying what's missing.")</div>
+            }
+            else
+            {
+                <div class="msg">@L("Se crea el test con el escenario dentro, para que lo escribas tú. Hasta entonces falla y dice qué falta.", "The test is created with the scenario inside, for you to write. Until then it fails, saying what's missing.")</div>
+            }
+            <WrittenPreview Code="code" />
+            @if (error is not null)
+            {
+                <div class="msg err" role="alert">@error</div>
+            }
+        </div>
+        <footer class="row">
+            <button type="button" class="btn" @onclick="Close">@L("Cancelar", "Cancel")</button>
+            @if (code is not null && code.Files[0].Content.Contains($"[Trait(\"Escenario\", \"{change!.Id} · {current.Title}\")]", StringComparison.Ordinal) && Unfinished(code))
+            {
+                <span class="missing" role="status">@L("Queda una parte por escribir en el test.", "Part of the test is left for you to write.")</span>
+            }
+            <button type="button" class="btn btn-primary" style="margin-left: auto" disabled="@(code is null)" @onclick="Save">@L("Crear el test", "Create the test")</button>
+        </footer>
+    </aside>
+}
+
+@code {
+    [Parameter] public EventCallback<string> Saved { get; set; }
+
+    private static readonly IReadOnlyDictionary<string, string> Nothing = new Dictionary<string, string>();
+
+    private SpecChange? change;
+    private ChangeScenario? scenario;
+    private ServiceDefinition? definition;
+    private string directory = string.Empty;
+    private ScenarioTestSpec spec = new();
+    private string? error;
+
+    private IEnumerable<Subscription> Handled => (definition!.Subscriptions ?? []).Where(s => s.HasHandler);
+
+    private Subscription? Event => Handled.FirstOrDefault(s => s.EventClass == spec.Event);
+
+    private EntityDefinition? Entity => definition!.Entities.FirstOrDefault(e => e.Name == spec.Entity);
+
+    private string TriggerValue => spec.Trigger switch
+    {
+        ScenarioTestSpec.OnEvent => "event:" + spec.Event,
+        ScenarioTestSpec.OnApi => $"api:{spec.Entity}.{spec.Operation}",
+        _ => "other",
+    };
+
+    public void Open(SpecChange owner, ChangeScenario which, string serviceDirectory, ServiceDefinition service)
+    {
+        (change, scenario, directory, definition, error) = (owner, which, serviceDirectory, service, null);
+        spec = ScenarioTestWriter.Suggest(serviceDirectory, service, which);
+        StateHasChanged();
+    }
+
+    private void Close() => scenario = null;
+
+    private void PickTrigger(string? value)
+    {
+        var parts = (value ?? "other").Split(':', 2);
+        spec = parts[0] switch
+        {
+            "event" => spec with { Trigger = ScenarioTestSpec.OnEvent, Event = parts[1], Entity = spec.Entity ?? definition!.Entities.FirstOrDefault()?.Name },
+            "api" => spec with { Trigger = ScenarioTestSpec.OnApi, Entity = parts[1].Split('.')[0], Operation = parts[1].Split('.')[1] },
+            _ => spec with { Trigger = ScenarioTestSpec.Other },
+        };
+    }
+
+    private static Dictionary<string, string> With(IReadOnlyDictionary<string, string> data, string name, object? value) => new(data) { [name] = value?.ToString() ?? string.Empty };
+
+    /// <summary>Whether this test (not another of the file) is left with something to write.</summary>
+    private bool Unfinished(WrittenCode code)
+    {
+        var text = code.Files[0].Content;
+        var from = text.IndexOf($"{change!.Id} · {scenario!.Title}\"", StringComparison.Ordinal);
+        var to = text.IndexOf("\n    }\n", from, StringComparison.Ordinal);
+        return text[from..(to < 0 ? text.Length : to)].Contains("Assert.Fail(", StringComparison.Ordinal);
+    }
+
+    private WrittenCode? Preview()
+    {
+        try
+        {
+            var written = ScenarioTestWriter.Write(directory, definition!, change!, scenario!, spec);
+            error = null;
+            return written;
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = e.Message;
+            return null;
+        }
+    }
+
+    private async Task Save()
+    {
+        if (Preview() is not { } code)
+        {
+            return;
+        }
+
+        try
+        {
+            CodeWriter.Save(directory, code);
+            Close();
+            await Saved.InvokeAsync(Path.GetFileName(code.Files[0].Path));
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = e.Message;
+        }
+    }
+}

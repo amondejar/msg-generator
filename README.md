@@ -2006,6 +2006,21 @@ Cuando, Entonces, una cosa por línea). La lista escribe `requisitos.md` siempre
 cada requisito conserva su número. La vista `requisitos.md` sigue ahí para escribirlo a mano. Si algo quedó mal escrito (´´´ en
 vez de ```` ``` ````, un bloque sin cerrar, el servicio fuera de su requisito), Stratum lo dice y lo arregla con un botón.
 
+Desde la 0.95, **los handlers y los tests se pueden escribir con un formulario**:
+
+- **Un handler** (Tareas › **Con formulario**): crear algo o ejecutar una acción, de dónde sale cada dato (el evento, la copia
+  local, un valor o un texto con datos entre llaves, `{StartAt:dd/MM/yyyy}`), qué hacer si el evento llega repetido y qué
+  hacer si falta algo. Stratum escribe el handler y la consulta del repositorio que necesita.
+- **Un test** (Verificación › **Crear test**): viene relleno con lo que dice el escenario. Lo que no se puede saber queda
+  por escribir, y el test falla diciendo qué falta.
+
+En la terminal, `stratum handler <Entidad.Evento>` y `stratum change test <ID> "<escenario>"`: sin `--apply`, solo lo enseñan.
+
+**El asistente del Studio también los escribe** (botones **Asistente** en cada tarea y **Escribir los tests con el
+asistente**). Stratum comprueba que el archivo compila antes de enseñártelo, y solo se guarda si pulsas **Guardar el
+archivo**. Escribe únicamente código de tus servicios, nunca los `*.g.cs`. Sin clave de API, **Copiar el prompt de los tests** lo
+prepara para tu Claude Code.
+
 En **Tareas** y en los tests, cada archivo se abre con tu editor o con el de Stratum (**Abrir en Stratum**), directamente en ese archivo.
 
 Desde la 0.92, el diseño se hace **de principio a fin con formularios**, y se puede corregir:
@@ -2382,4 +2397,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 90. ✅ Diseño que se puede corregir (0.92): editar cada paso, un paso de estados por entidad, avisos antes de aplicar y formularios en orden; modo cambio con servicios nuevos; editor de código que se recupera solo y deja copiar los errores.
 91. ✅ Nada en marcha al cerrar, y el Studio probado con clics (0.93): cerrar el Studio cierra lo que abrió, aviso de lo que quedó de otra sesión, `stratum ps` y `stratum stop`; el smoke test dice qué proceso bloquea la compilación (`-CloseRunning` lo cierra) y usa el Studio en un navegador de verdad, también en el CI.
 92. ✅ Requisitos con formulario y «qué hago ahora» (0.94): los formularios escriben `requisitos.md` siempre bien formado y arreglan el que no lo está; cada cambio dice su siguiente paso (también `stratum change show`); las tareas y los tests se abren en el editor de Stratum.
+93. ✅ Handlers y tests guiados (0.95): un formulario escribe el handler con su consulta del repositorio (`stratum handler`) y el test de un escenario a partir de lo que dice (`stratum change test`); el asistente propone archivos de código, comprobados antes de enseñarlos y guardados solo si los aceptas.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

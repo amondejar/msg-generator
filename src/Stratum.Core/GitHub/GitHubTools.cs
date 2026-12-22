@@ -52,6 +52,9 @@ public static class GitHubTools
 
     public static ToolResult Gh(string directory, params string[] arguments) => Run(GhExecutable, directory, arguments, null, DefaultTimeout);
 
+    /// <summary>gh for a quick question (who is signed in): it doesn't wait two minutes for a connection that doesn't work.</summary>
+    internal static ToolResult GhQuick(string directory, params string[] arguments) => Run(GhExecutable, directory, arguments, null, TimeSpan.FromSeconds(30));
+
     public static ToolResult GhWithInput(string directory, string input, params string[] arguments) =>
         Run(GhExecutable, directory, arguments, input, DefaultTimeout);
 

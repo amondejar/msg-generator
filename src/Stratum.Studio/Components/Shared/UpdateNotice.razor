@@ -95,6 +95,11 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        if (!RendererInfo.IsInteractive)
+        {
+            return;   // nuget.org can be slow: no page waits for it to be drawn
+        }
+
         var found = await Updates.LatestAsync();
         latest = StratumUpdates.IsNewer(found, StratumInfo.Version) ? found : null;
     }

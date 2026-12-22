@@ -8,6 +8,7 @@
 // Exit code: 0 passed, 1 something failed, 3 no browser.
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -33,8 +34,49 @@ mkdirSync(home, { recursive: true });
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
 
+// A Claude that isn't: the assistant's API, answering what the test needs (no key, no network).
+const asked = [];
+let answers = [];
+const claude = createServer((request, response) => {
+  let body = "";
+  request.on("data", (d) => { body += d; });
+  request.on("end", () => {
+    asked.push(JSON.parse(body));
+    const answer = answers.shift() ?? { text: "Nada más." };
+    const block = answer.tool
+      ? [{ type: "content_block_start", index: 0, content_block: { type: "tool_use", id: `toolu_${asked.length}`, name: answer.tool, input: {} } },
+         { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: JSON.stringify(answer.input) } }]
+      : [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+         { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: answer.text } }];
+    const events = [
+      { type: "message_start", message: { id: "m", type: "message", role: "assistant", model: "fake", content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 1 } } },
+      ...block, { type: "content_block_stop", index: 0 },
+      { type: "message_delta", delta: { stop_reason: answer.tool ? "tool_use" : "end_turn", stop_sequence: null }, usage: { output_tokens: 1 } }, { type: "message_stop" }];
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.end(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(""));
+  });
+});
+await new Promise((resolve) => claude.listen(0, "127.0.0.1", resolve));
+env.ANTHROPIC_BASE_URL = `http://127.0.0.1:${claude.address().port}`;
+env.ANTHROPIC_API_KEY = "test-key";
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Tries again for a while: on Windows a file can't be opened while something else (the Studio, the antivirus) has it. */
+function insist(run) {
+  for (const end = Date.now() + 15000; ; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)) {
+    try { return run(); } catch (e) { if (!["EBUSY", "EPERM", "EACCES", "EMFILE"].includes(e.code) || Date.now() > end) throw e; }
+  }
+}
+const write = (path, text) => insist(() => writeFileSync(path, text));
+/** A file the Studio writes: for an instant it is empty. */
+function read(path) {
+  for (let i = 0; ; i++) {
+    const text = insist(() => readFileSync(path, "utf8"));
+    if (text.length > 0 || i >= 40) return text;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+  }
+}
 function check(condition, message) { if (!condition) throw new Error(message); }
 async function until(condition, message, ms = 20000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) {
@@ -84,7 +126,7 @@ if (process.env.BLAZOR_JS) {
   await context.route("**/_framework/blazor.web.js*", (route) => route.fulfill({ body, contentType: "text/javascript" }));
 }
 const page = await context.newPage();
-page.setDefaultTimeout(15000);
+page.setDefaultTimeout(30000);
 let pageErrors = [];
 page.on("pageerror", (e) => pageErrors.push(String(e)));
 page.on("console", (m) => { if (m.type() === "error" && !/ERR_FAILED/.test(m.text())) pageErrors.push(`${m.text()} (${m.location().url})`); });
@@ -109,11 +151,13 @@ async function step(name, run) {
 
 /** Opens a page and waits until it answers clicks (Blazor's circuit), not just until it is drawn. */
 async function open(path) {
-  const connected = page.waitForEvent("websocket", { timeout: 20000 });
   await page.goto(base + path);
-  const socket = await connected;
-  await socket.waitForEvent("framereceived", { timeout: 20000 });
-  await sleep(400);
+  await ready(page);
+}
+/** The Studio marks <html data-ready> once it answers: a fixed wait loses the click on a busy computer. */
+async function ready(where) {
+  await where.locator("html[data-ready]").waitFor({ state: "attached", timeout: 60000 });
+  await sleep(200);
 }
 
 // ---- the design's forms ----
@@ -146,7 +190,7 @@ let design = "";
 let tasks = "";
 let requirements = "";
 let proposal = "";
-const commands = () => readFileSync(design, "utf8").split("\n").filter((l) => l.startsWith("stratum "));
+const commands = () => read(design).split("\n").filter((l) => l.startsWith("stratum "));
 
 try {
   cli("new", "Sales", "-o", join(system, "sales"), "--architecture", "clean-ddd", ...(process.env.PACKAGES ? ["--package-source", process.env.PACKAGES] : []));
@@ -165,7 +209,7 @@ try {
     for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/scenarios"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
-      await sleep(700);
+      if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
       check(!(await page.locator("#blazor-error-ui").isVisible().catch(() => false)), `/${path} stopped with an error`);
     }
     await open("");
@@ -183,7 +227,7 @@ try {
     const now = page.locator(".next-step");
     await open(`changes?id=${change}&tab=design`);
     check((await now.innerText()).includes("Completa la propuesta"), `the next step isn't the proposal: ${await now.innerText()}`);
-    writeFileSync(proposal, readFileSync(proposal, "utf8").replaceAll("_(por completar)_", "Porque sí"));
+    write(proposal, read(proposal).replaceAll("_(por completar)_", "Porque sí"));
     await open(`changes?id=${change}&tab=design`);
     check((await now.innerText()).includes("primer requisito"), `the next step isn't the requirements: ${await now.innerText()}`);
     await now.locator(".btn-primary").click();   // it goes to the tab and opens the form
@@ -199,7 +243,7 @@ try {
     check(!(await saveButton.isEnabled()), "the button is on with a scenario without its result");
     await part("then").fill("hay un aviso para Ana");
     await save();
-    const text = readFileSync(requirements, "utf8");
+    const text = read(requirements);
     for (const expected of ["## R1 · Un pedido pagado avisa al cliente\n", "**Servicio:** sales\n", "CUANDO se paga un pedido, EL SISTEMA DEBE guardar un aviso con su número.\n",
       "```gherkin\nEscenario: Pagar avisa\n  Dado un pedido de Ana\n  Y sin pagar\n  Cuando se paga\n  Entonces hay un aviso para Ana\n```"]) {
       check(text.toLowerCase().includes(expected.toLowerCase()), `requisitos.md hasn't «${expected}»:\n${text}`);
@@ -207,7 +251,7 @@ try {
     await until(async () => (await now.innerText()).includes("Haz el diseño"), `the next step isn't the design: ${await now.innerText()}`);
     await button("Editar R1").click();
     await save();
-    check(readFileSync(requirements, "utf8") === text, "opening it and saving changed the file");
+    check(read(requirements) === text, "opening it and saving changed the file");
 
     await page.getByRole("button", { name: "+ Requisito" }).click();
     await drawer.locator("#req-title").fill("Dos avisos no se repiten");
@@ -215,20 +259,20 @@ try {
     await drawer.locator("#req-must").fill("guardar un solo aviso por pedido");
     await save();
     await button("Subir R2").click();
-    await until(() => /^## R2 [^]*^## R1 /m.test(readFileSync(requirements, "utf8")), "R2 doesn't go up");
+    await until(() => /^## R2 [^]*^## R1 /m.test(read(requirements)), "R2 doesn't go up");
     await button("Quitar R2").click();
     await button("Quitar", page.locator(".req-card .step-confirm")).click();
-    await until(() => !readFileSync(requirements, "utf8").includes("## R2"), "R2 is still there");
-    check(readFileSync(requirements, "utf8") === text, `moving and removing changed R1:\n${readFileSync(requirements, "utf8")}`);
+    await until(() => !read(requirements).includes("## R2"), "R2 is still there");
+    check(read(requirements) === text, `moving and removing changed R1:\n${read(requirements)}`);
   });
 
   await step("a requirement badly written by hand is pointed out and fixed with a click", async () => {
-    const good = readFileSync(requirements, "utf8");
-    writeFileSync(requirements, good.replace("```gherkin", "´´´gherkin").replace("  Cuando se paga", "  Cuandose paga").replace(/```\s*$/, "´´´\n"));
+    const good = read(requirements);
+    write(requirements, good.replace("```gherkin", "´´´gherkin").replace("  Cuando se paga", "  Cuandose paga").replace(/```\s*$/, "´´´\n"));
     await open(`changes?id=${change}&tab=req`);
     check((await page.locator(".next-step").innerText()).includes("Arregla los requisitos"), "the next step doesn't say it");
     await button("Arreglarlo").click();
-    await until(() => readFileSync(requirements, "utf8") === good, `it isn't as it was:\n${readFileSync(requirements, "utf8")}`);
+    await until(() => read(requirements) === good, `it isn't as it was:\n${read(requirements)}`);
   });
 
   await step("design with forms: a new service with its list, entity, actions and states", async () => {
@@ -269,13 +313,13 @@ try {
     await save();
     check(!commands().some((c) => c.includes("NoticeStatus")), `the old name is still there: ${commands().join("\n")}`);
     check(commands().some((c) => c.includes("Status:NoticeState")), `the entity doesn't follow it: ${commands().join("\n")}`);
-    const saved = readFileSync(design, "utf8").trim();
+    const saved = read(design).trim();
     for (let i = 1; i <= await steps.count(); i++) {
       await edit(i);
       if (await saveButton.isEnabled()) await saveButton.click(); else await button("Cancelar", drawer).click();
       await drawer.waitFor({ state: "detached" });
     }
-    check(readFileSync(design, "utf8").trim() === saved, `saving without touching changed the design:\n${readFileSync(design, "utf8")}`);
+    check(read(design).trim() === saved, `saving without touching changed the design:\n${read(design)}`);
   });
 
   await step("removing a step asks first, saying which ones would fail without it (also through others)", async () => {
@@ -290,7 +334,7 @@ try {
   });
 
   await step("change mode: a service edited on its page is kept in the change, the system untouched", async () => {
-    const model = readFileSync(join(system, "sales", "stratum.json"), "utf8");
+    const model = read(join(system, "sales", "stratum.json"));
     await page.locator("details.other-ways summary").click();
     await button("Editar en el Studio").click();
     await page.locator(".change-mode-bar").waitFor();
@@ -308,7 +352,7 @@ try {
     await until(() => keep.isEnabled(), "it can't be saved in the change");
     await keep.click();
     await until(() => commands().some((c) => c.includes("model apply --from")), "the design has no step with the model");
-    check(readFileSync(join(system, "sales", "stratum.json"), "utf8") === model, "the system changed before applying");
+    check(read(join(system, "sales", "stratum.json")) === model, "the system changed before applying");
   });
 
   await step("the plan, applying it, and ticking a task", async () => {
@@ -318,14 +362,14 @@ try {
     check(!(await page.locator(".plan-out").first().innerText()).includes("✕"), await page.locator(".plan-out").first().innerText());
     await button("Aplicar al modelo").click();
     await until(() => existsSync(join(system, "notices", "stratum.json")), "the new service isn't there", 120000);
-    await until(() => readFileSync(join(system, "sales", "stratum.json"), "utf8").includes("Notes"), "Sales isn't changed");
+    await until(() => read(join(system, "sales", "stratum.json")).includes("Notes"), "Sales isn't changed");
     await sleep(1500);
-    writeFileSync(tasks, readFileSync(tasks, "utf8").replace("- [ ] …", "- [ ] R1 · Revisar los textos"));
+    write(tasks, read(tasks).replace("- [ ] …", "- [ ] R1 · Revisar los textos"));
     await open(`changes?id=${change}&tab=tasks`);
     check(!(await page.locator(".change-steps, main, .main").first().innerText()).includes("por aplicar"), "it still says «por aplicar»");
     const own = page.getByRole("checkbox", { name: "R1 · Revisar los textos" });
     await own.click();
-    await until(() => readFileSync(tasks, "utf8").includes("- [x] R1 · Revisar los textos"), "the task isn't ticked in tareas.md");
+    await until(() => read(tasks).includes("- [x] R1 · Revisar los textos"), "the task isn't ticked in tareas.md");
     check(await own.isChecked(), "the page doesn't show it ticked");
   });
 
@@ -344,13 +388,89 @@ try {
     await code.close();
   });
 
+  let second = "";
+  const notices = join(system, "notices");
+  const handler = join(notices, "src", "Notices.Application", "Events", "Sales", "OrderCreatedHandler.cs");
+  const tests = join(notices, "tests", "Notices.Api.Tests", "Changes", "Cam02Tests.cs");
+  await step("a handler with a form: what it creates, from which data, once per event; and its repository query", async () => {
+    for (const service of ["sales", "notices"]) cli("messaging", "on", "--broker", "inMemory", "--path", join(system, service));
+    cli("events", "on", "Order", "--path", join(system, "sales"));
+    cli("entity", "update", "Notice", "--props", "Message:string, Status:NoticeState, OrderId:guid", "--path", notices);
+    cli("change", "new", "Avisos de pedidos", "--services", "Notices", "--path", system);
+    const folder = join(system, "docs", "cambios", readdirSync(join(system, "docs", "cambios")).find((f) => f.startsWith("CAM-02")));
+    second = "CAM-02";
+    write(join(folder, "propuesta.md"), read(join(folder, "propuesta.md")).replaceAll("_(por completar)_", "Porque sí"));
+    write(join(folder, "requisitos.md"), "# Requisitos · CAM-02\n\n## R1 · Un pedido nuevo avisa\n\n**Servicio:** notices\n\nCUANDO sales crea un pedido, EL SISTEMA DEBE guardar un aviso con su número.\n\n"
+      + '```gherkin\nEscenario: Un pedido nuevo avisa\n  Dado un pedido de Ana\n  Cuando notices recibe que se creó el pedido\n  Entonces hay un aviso que dice "Pedido"\n```\n');
+    write(join(folder, "diseno.md"), "# Diseño · CAM-02\n\n## Modelo\n\n### notices\n\nstratum subscribe sales Order.Created\n\n## Decisiones\n\nNinguna.\n");
+    cli("change", "plan", second, "--apply", "--path", system);
+    await open(`changes?id=${second}&tab=tasks`);
+    check((await page.locator(".next-step").innerText()).includes("OrderCreatedHandler"), `next step: ${await page.locator(".next-step").innerText()}`);
+    await button("Escribir OrderCreatedHandler con el formulario").click();
+    await drawer.waitFor();
+    check(!(await saveButton.isEnabled()), "the button is on without the text of the notice");
+    check((await drawer.locator(".missing").innerText()).includes("Message"), "it doesn't say what's missing");
+    check(await drawer.locator("#hf-OrderId").inputValue() === "event:Id", "OrderId isn't proposed from the event");
+    await drawer.locator("[data-target=Message] textarea").fill("Pedido {Number} de {Total:0.00} EUR");
+    await until(() => saveButton.isEnabled(), "the button doesn't turn on");
+    await saveButton.click();
+    await drawer.waitFor({ state: "detached" });
+    const text = read(handler);
+    check(text.includes("$\"Pedido {integrationEvent.Number} de {integrationEvent.Total:0.00} EUR\"") && text.includes("ExistsAsync(integrationEvent.Id, cancellationToken)"), text);
+    check(read(join(notices, "src", "Notices.Domain", "Notices", "INoticeRepository.cs")).includes("Task<bool> ExistsAsync(Guid orderId, CancellationToken cancellationToken);"), "the repository hasn't the query");
+    await until(async () => (await page.locator(".next-step").innerText()).includes("Falta el test"), `the task isn't done: ${await page.locator(".next-step").innerText()}`);
+  });
+
+  await step("the test of a scenario with a form, filled in from its own words", async () => {
+    await open(`changes?id=${second}&tab=check`);
+    await button("Crear el test de Un pedido nuevo avisa").click();
+    await drawer.waitFor();
+    check(await drawer.locator("#tf-trigger").inputValue() === "event:OrderCreated", `it proposes ${await drawer.locator("#tf-trigger").inputValue()}`);
+    check(await drawer.locator("[data-expect=Message]").inputValue() === "Pedido", "it doesn't propose what the scenario says");
+    await drawer.locator("[data-event=Number]").fill("P-7");
+    await saveButton.click();
+    await drawer.waitFor({ state: "detached" });
+    const text = read(tests);
+    for (const expected of ['[Trait("Escenario", "CAM-02 · Un pedido nuevo avisa")]', 'Number: "P-7"', "DeliverAsync<OrderCreatedHandler, OrderCreated>", 'Assert.Contains("Pedido", notice.Message']) {
+      check(text.includes(expected), `the test hasn't «${expected}»:\n${text}`);
+    }
+    await until(async () => (await page.locator(".next-step").innerText()).includes("comprueba el cambio"), `next step: ${await page.locator(".next-step").innerText()}`);
+  });
+
+  await step("the assistant writes the tests: it shows the file, and it's saved only when it's accepted", async () => {
+    const mine = read(tests);
+    insist(() => rmSync(tests));
+    await open(`changes?id=${second}&tab=check`);
+    await button("Escribir los tests con el asistente").click();
+    const input = page.locator(".as-input textarea");
+    await until(async () => (await input.inputValue()).includes("Cam02Tests.cs"), "the message isn't prepared");
+    const path = "notices/tests/Notices.Api.Tests/Changes/Cam02Tests.cs";
+    answers = [
+      { tool: "propose_file", input: { path: "notices/src/Notices.Domain/Notices/Notice.g.cs", content: "// no", why: "No" } },
+      { tool: "propose_file", input: { path, content: mine, why: "El test del pedido nuevo." } },
+      { text: "Listo: guárdalo y comprueba el cambio." }];
+    await input.press("Enter");
+    const plan = page.locator(".as-plan");
+    await plan.waitFor({ timeout: 120000 });
+    await page.getByText("Listo: guárdalo").waitFor({ timeout: 60000 });
+    const refused = JSON.stringify(asked.at(-2).messages.at(-1));
+    check(refused.includes("is_error") && refused.includes("no se escribe aquí"), `a .g.cs isn't refused: ${refused}`);
+    check(await plan.count() === 1 && (await plan.innerText()).includes("+     [Fact]"), "it doesn't show the file");
+    check(!existsSync(tests), "it was saved without asking");
+    await button("Guardar el archivo", plan).click();
+    await until(() => existsSync(tests), "it isn't saved");
+    check(read(tests).replaceAll("\r\n", "\n") === mine.replaceAll("\r\n", "\n"), "it isn't what was shown");
+    await until(async () => (await page.locator(".next-step").innerText()).includes("comprueba el cambio"), "the change doesn't see the test");
+    await page.evaluate(() => stratumAssistant.toggle(false));
+  });
+
   await step("the code editor: it says when it can't load, recovers with a click and keeps what was typed; errors can be copied", async () => {
     let blocked = true;
     await page.route("**/_studio/monaco/vs/loader.js", (route) => (blocked ? route.abort() : route.continue()));
     await page.goto(base + "window/code?folder=sales");
     await page.locator(".sf-notice").waitFor();
     await page.locator(".sf-row").first().waitFor();
-    await sleep(1500);   // the page is drawn once, and again when it starts to answer
+    await ready(page);   // the page is drawn once, and again when it starts to answer
     await page.locator(".sf-filter input").fill("Order.cs");
     await page.locator(".sf-row", { hasText: "Order.cs" }).first().dblclick();
     await page.locator("textarea.code-editor").click();
@@ -390,7 +510,7 @@ try {
     const left = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
     try {
       mkdirSync(join(home, "processes"), { recursive: true });
-      writeFileSync(join(home, "processes", `${left.pid}.json`), JSON.stringify({
+      write(join(home, "processes", `${left.pid}.json`), JSON.stringify({
         Pid: left.pid, StartedAt: new Date().toISOString(), Kind: "system", Title: "Sistema (Aspire)", Workspace: system, Version: "0", Port: null, Parent: 2147480000,
       }));
       await openStudio();
@@ -416,9 +536,15 @@ try {
   console.log(`  ${ko} clicks: ${e.message}`);
 } finally {
   await browser.close();
+  claude.closeAllConnections();
+  claude.close();
   if (studio && !closed()) studio.kill();
   if (failed && studioLog.trim()) console.log(`    the Studio's output: ${studioLog.trim().slice(-1500)}`);
-  if (!process.env.WORK) { await sleep(500); rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); }
+  if (!process.env.WORK) {
+    await sleep(500);
+    // Windows doesn't let a folder go while something still uses it: that's no reason to hide the result.
+    try { rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); } catch (e) { console.log(`    ${work} is still in use: ${e.code}`); }
+  }
 }
 
 function running() {

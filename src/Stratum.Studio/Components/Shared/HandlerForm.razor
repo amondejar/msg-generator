@@ -1,0 +1,271 @@
+@* A handler of yours written from a form (0.95): what it does with the event, where each piece of data comes from and what
+   happens if the event is repeated. HandlerWriter (Core) writes it, with the repository query it needs. *@
+@if (subscription is { } sub && definition is { } service)
+{
+    var problems = HandlerWriter.Problems(service, sub, spec);
+    var code = problems.Count == 0 ? Preview() : null;
+    <aside class="design-drawer code-drawer" role="dialog" aria-modal="false" aria-label="@Heading">
+        <header class="row">
+            <b>@Heading</b>
+            <button type="button" class="icon-x" aria-label="@L("Cerrar", "Close")" @onclick="Close" style="margin-left: auto">✕</button>
+        </header>
+        <div class="drawer-body stack">
+            <p class="hint" style="margin: 0">@L($"Cuando {sub.Service} publica {sub.EventClass}, que trae: {string.Join(", ", Fields.Select(f => f.Name))}.", $"When {sub.Service} publishes {sub.EventClass}, which carries: {string.Join(", ", Fields.Select(f => f.Name))}.")</p>
+            @if (service.Entities.Count == 0)
+            {
+                <div class="msg warn">@L($"{service.Service.Name} no tiene entidades: escribe este handler a mano o con el asistente.", $"{service.Service.Name} has no entities: write this handler by hand or with the assistant.")</div>
+            }
+            <div class="field">
+                <span>@L("Qué hace", "What it does")</span>
+                <div class="seg" role="group" aria-label="@L("Qué hace", "What it does")">
+                    <button type="button" aria-pressed="@(spec.Action == HandlerSpec.Create ? "true" : "false")" @onclick="() => Start(spec.Entity, HandlerSpec.Create)">@L("Crear algo", "Create something")</button>
+                    <button type="button" aria-pressed="@(spec.Action == HandlerSpec.Run ? "true" : "false")" disabled="@(!service.Entities.Any(e => e.Operations is { Count: > 0 }))" @onclick="() => Start(service.Entities.FirstOrDefault(e => e.Name == spec.Entity && e.Operations is { Count: > 0 })?.Name ?? service.Entities.First(e => e.Operations is { Count: > 0 }).Name, HandlerSpec.Run)">@L("Ejecutar una acción", "Run an action")</button>
+                </div>
+            </div>
+            <label class="field">@(spec.Action == HandlerSpec.Create ? L("Qué crea", "What it creates") : L("De quién es la acción", "Whose action it is"))
+                <select id="hf-entity" value="@spec.Entity" @onchange="e => Start(e.Value?.ToString(), spec.Action)">
+                    @foreach (var e in service.Entities.Where(e => spec.Action == HandlerSpec.Create || e.Operations is { Count: > 0 }))
+                    {
+                        <option value="@e.Name">@e.Name</option>
+                    }
+                </select>
+            </label>
+            @if (spec.Action == HandlerSpec.Run && Entity is { } owner)
+            {
+                <label class="field">@L("La acción", "The action")
+                    <select id="hf-operation" value="@spec.Operation" @onchange="e => PickOperation(e.Value?.ToString())">
+                        @foreach (var o in owner.Operations ?? [])
+                        {
+                            <option value="@o.Name">@o.Name</option>
+                        }
+                    </select>
+                </label>
+                <div class="field">
+                    <span>@L($"Cómo se encuentra {owner.Name}", $"How {owner.Name} is found")</span>
+                    <span class="row" style="gap: 8px; flex-wrap: wrap">
+                        @L("su", "its")
+                        <select aria-label="@L("Dato de la entidad", "The entity's data")" value="@spec.Find" @onchange="e => spec = spec with { Find = e.Value?.ToString() }">
+                            <option value="Id">Id</option>
+                            @foreach (var p in owner.Properties.Where(p => p.Type == "guid" && !p.IsList))
+                            {
+                                <option value="@p.Name">@p.Name</option>
+                            }
+                        </select>
+                        @L("es el", "is the event's")
+                        <select aria-label="@L("Dato del evento", "The event's data")" value="@spec.FindKey" @onchange="e => spec = spec with { FindKey = e.Value?.ToString() }">
+                            @foreach (var f in Fields.Where(f => f.Property.Type == "guid"))
+                            {
+                                <option value="@f.Name">@f.Name</option>
+                            }
+                        </select>
+                        @L("del evento", "")
+                    </span>
+                </div>
+            }
+
+            @if (Targets.Count > 0)
+            {
+                <h3 class="section">@L("De dónde sale cada dato", "Where each piece of data comes from")</h3>
+                @foreach (var target in Targets)
+                {
+                    var source = spec.Values.GetValueOrDefault(target.Name) ?? string.Empty;
+                    var kind = source.Split(':')[0];
+                    <div class="source-row" @key="target.Name" data-target="@target.Name">
+                        <label for="@($"hf-{target.Name}")"><b>@target.Name</b> <small class="hint">@ChangeDesign.TypeName(target.Property.Enum ?? target.Property.Type)@(target.Property.Nullable ? L(" · opcional", " · optional") : null)</small></label>
+                        <select id="@($"hf-{target.Name}")" value="@(kind is "text" ? "text:" : kind is "value" && target.Property.Type != PropertyTypes.EnumType && source != "value:null" ? "value:" : source)" @onchange="e => Set(target, e.Value?.ToString())">
+                            <option value="">@L("Elige", "Choose")</option>
+                            @foreach (var f in Fields.Where(f => HandlerWriter.Fits(f.Property, target.Property)))
+                            {
+                                <option value="@($"event:{f.Name}")">@L($"{f.Name} del evento", $"{f.Name} of the event")</option>
+                            }
+                            @foreach (var (copy, key) in copies)
+                            {
+                                foreach (var p in copy.Properties.Where(p => HandlerWriter.Fits(p, target.Property) && (spec.Copy is null || spec.Copy == copy.Entity || !UsesCopy(target.Name))))
+                                {
+                                    <option value="@($"copy:{p.Name}")">@L($"{p.Name} de la copia local de {copy.Entity}", $"{p.Name} of the local copy of {copy.Entity}")</option>
+                                }
+                            }
+                            @if (target.Property.Type == PropertyTypes.EnumType)
+                            {
+                                @foreach (var v in service.Enums?.FirstOrDefault(e => e.Name == target.Property.Enum)?.Values ?? [])
+                                {
+                                    <option value="@($"value:{v}")">@v</option>
+                                }
+                            }
+                            else
+                            {
+                                @if (target.Property.Type == "string")
+                                {
+                                    <option value="text:">@L("Un texto que escribo yo", "A text I write")</option>
+                                }
+                                else
+                                {
+                                    <option value="value:">@L("Un valor fijo", "A fixed value")</option>
+                                }
+                            }
+                            @if (target.Property.Nullable)
+                            {
+                                <option value="value:null">@L("Vacío", "Empty")</option>
+                            }
+                        </select>
+                        @if (kind == "text")
+                        {
+                            <textarea rows="2" aria-label="@L($"Texto de {target.Name}", $"Text of {target.Name}")" placeholder="@TextExample" value="@source[5..]" @oninput="@(e => Set(target, "text:" + e.Value))"></textarea>
+                            <small class="hint">@L("Pon datos entre llaves:", "Put data between braces:") @string.Join(" ", Placeholders)</small>
+                        }
+                        else if (kind == "value" && target.Property.Type != PropertyTypes.EnumType && source != "value:null")
+                        {
+                            <input type="text" aria-label="@L($"Valor de {target.Name}", $"Value of {target.Name}")" value="@source[6..]" @oninput="@(e => Set(target, "value:" + e.Value))" />
+                        }
+                    </div>
+                }
+            }
+
+            @if (spec.Action == HandlerSpec.Create && Entity is { } created)
+            {
+                <h3 class="section">@L("Si el evento llega repetido", "If the event arrives twice")</h3>
+                <span class="hint">@L($"No crea otro {created.Name} si ya hay uno con el mismo:", $"It doesn't create another {created.Name} if there's one with the same:")</span>
+                <div class="row" style="gap: 12px; flex-wrap: wrap">
+                    @foreach (var p in created.Properties.Where(p => !p.IsList && !p.IsObject && p.Type is "guid" or "enum" or "string" or "int"))
+                    {
+                        <label class="row" style="gap: 6px"><input type="checkbox" style="min-height: 0" checked="@spec.Once.Contains(p.Name)" @onchange="e => Once(p.Name, e.Value is true)" /> @p.Name</label>
+                    }
+                </div>
+                @if (spec.Once.Count == 0)
+                {
+                    <span class="step-warning">⚠ @L("Sin marcar nada, un evento repetido crea otro.", "With nothing ticked, a repeated event creates another.")</span>
+                }
+            }
+
+            @if (spec.Copy is not null || spec.Action == HandlerSpec.Run)
+            {
+                <div class="field">
+                    <span>@(spec.Action == HandlerSpec.Run ? L($"Si no existe ese {spec.Entity}", $"If that {spec.Entity} doesn't exist") : L($"Si {spec.Copy} aún no está en la copia local", $"If {spec.Copy} isn't in the local copy yet"))</span>
+                    <div class="seg" role="group">
+                        <button type="button" aria-pressed="@(spec.RetryWhenMissing ? "true" : "false")" @onclick="() => spec = spec with { RetryWhenMissing = true }">@L("Reintentar el evento", "Retry the event")</button>
+                        <button type="button" aria-pressed="@(spec.RetryWhenMissing ? "false" : "true")" @onclick="() => spec = spec with { RetryWhenMissing = false }">@L("No hacer nada", "Do nothing")</button>
+                    </div>
+                    @if (spec.RetryWhenMissing)
+                    {
+                        <small class="hint">@L("Tras varios intentos va a dead-letter: no se pierde.", "After several attempts it goes to dead-letter: it isn't lost.")</small>
+                    }
+                </div>
+            }
+
+            <WrittenPreview Code="code" />
+            @if (code?.Replaces == true)
+            {
+                <label class="msg warn row" style="gap: 8px"><input type="checkbox" style="min-height: 0" @bind="replace" /> @L("Este handler ya tiene código tuyo: sustituirlo por este.", "This handler already has code of yours: replace it with this.")</label>
+            }
+            @if (error is not null)
+            {
+                <div class="msg err" role="alert">@error</div>
+            }
+        </div>
+        <footer class="row">
+            <button type="button" class="btn" @onclick="Close">@L("Cancelar", "Cancel")</button>
+            @if (problems.Count > 0)
+            {
+                <span class="missing" role="status">@problems[0]</span>
+            }
+            <button type="button" class="btn btn-primary" style="margin-left: auto" disabled="@(code is null || code.Replaces && !replace)" @onclick="Save">@L("Guardar el handler", "Save the handler")</button>
+        </footer>
+    </aside>
+}
+
+@code {
+    /// <summary>It was saved: which file.</summary>
+    [Parameter] public EventCallback<string> Saved { get; set; }
+
+    private Subscription? subscription;
+    private ServiceDefinition? definition;
+    private string directory = string.Empty;
+    private HandlerSpec spec = new();
+    private IReadOnlyList<(ReplicaDefinition Copy, string Key)> copies = [];
+    private bool replace;
+    private string? error;
+
+    private string Heading => L($"Handler de {subscription?.EventClass}", $"{subscription?.EventClass}'s handler");
+
+    private IReadOnlyList<CodeField> Fields => CodeWriter.EventFields(subscription!);
+
+    private IReadOnlyList<CodeField> Targets => HandlerWriter.Targets(definition!, spec);
+
+    private EntityDefinition? Entity => definition!.Entities.FirstOrDefault(e => e.Name == spec.Entity);
+
+    private IEnumerable<string> Placeholders =>
+        Fields.Where(f => f.Property.Type != "guid").Select(f => "{" + f.Name + (f.Property.Type switch { "datetime" => ":dd/MM/yyyy HH:mm", "date" => ":dd/MM/yyyy", "decimal" => ":0.00", _ => string.Empty }) + "}")
+            .Concat(copies.SelectMany(c => c.Copy.Properties.Where(p => p.Type is "string" or "datetime" && !p.IsList).Select(p => "{copia." + p.Name + (p.Type == "datetime" ? ":dd/MM/yyyy HH:mm" : string.Empty) + "}")));
+
+    private string TextExample => L("Tu reserva se ha cancelado. Motivo: ", "Your booking was cancelled. Reason: ") + (Fields.FirstOrDefault(f => f.Property.Type == "string") is { } f ? "{" + f.Name + "}" : string.Empty);
+
+    /// <summary>The handler a file is (relative to the service), or null.</summary>
+    public static Subscription? Of(ServiceDefinition definition, string path) =>
+        definition.Subscriptions?.FirstOrDefault(s => s.HasHandler && HandlerWriter.PathOf(definition, s) == path);
+
+    public void Open(string serviceDirectory, ServiceDefinition service, Subscription handler)
+    {
+        (directory, definition, subscription) = (serviceDirectory, service, handler);
+        copies = HandlerWriter.Copies(service, handler);
+        spec = HandlerWriter.Suggest(service, handler);
+        (replace, error) = (false, null);
+        StateHasChanged();
+    }
+
+    private void Close() => subscription = null;
+
+    private void Start(string? entity, string action) => spec = HandlerWriter.Suggest(definition!, subscription!, entity, action);
+
+    private void PickOperation(string? operation)
+    {
+        spec = spec with { Operation = operation };
+        spec = spec with { Values = HandlerWriter.Targets(definition!, spec).ToDictionary(t => t.Name, t => Fields.FirstOrDefault(f => f.Name == t.Name && HandlerWriter.Fits(f.Property, t.Property)) is { } f ? "event:" + f.Name : t.Property.Type == "string" ? "text:" : string.Empty) };
+    }
+
+    private void Set(CodeField target, string? source)
+    {
+        spec = spec with { Values = new Dictionary<string, string>(spec.Values) { [target.Name] = source ?? string.Empty } };
+        // The copy it reads: only while something comes from it.
+        var used = copies.FirstOrDefault(c => spec.Values.Values.Any(v => v.StartsWith("copy:", StringComparison.Ordinal) && c.Copy.Properties.Any(p => "copy:" + p.Name == v)
+            || v.StartsWith("text:", StringComparison.Ordinal) && (v.Contains("{copia.", StringComparison.Ordinal) || v.Contains("{copy.", StringComparison.Ordinal))));
+        spec = spec with { Copy = used.Copy?.Entity, CopyKey = used.Key };
+    }
+
+    private bool UsesCopy(string except) => spec.Values.Any(v => v.Key != except && v.Value.StartsWith("copy:", StringComparison.Ordinal));
+
+    private void Once(string property, bool on) => spec = spec with { Once = on ? [.. Entity!.Properties.Select(p => p.Name).Where(p => p == property || spec.Once.Contains(p))] : [.. spec.Once.Where(o => o != property)] };
+
+    private WrittenCode? Preview()
+    {
+        try
+        {
+            var written = HandlerWriter.Write(directory, definition!, subscription!, spec);
+            error = null;
+            return written;
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = e.Message;
+            return null;
+        }
+    }
+
+    private async Task Save()
+    {
+        if (Preview() is not { } code)
+        {
+            return;
+        }
+
+        try
+        {
+            CodeWriter.Save(directory, code);
+            Close();
+            await Saved.InvokeAsync(string.Join(", ", code.Files.Select(f => Path.GetFileName(f.Path))));
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = e.Message;
+        }
+    }
+}

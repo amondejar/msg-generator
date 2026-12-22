@@ -948,7 +948,7 @@ public static partial class SpecGenerator
     private static ReplicaDefinition? ReplicaOf(ServiceDefinition d, Subscription x) =>
         (d.Replicas ?? []).FirstOrDefault(r => r.Service == x.Service && r.Entity == x.Entity && Subscription.Events.Contains(x.Event));
 
-    private static string HandlerPath(ServiceDefinition d, Subscription x) =>
+    internal static string HandlerPath(ServiceDefinition d, Subscription x) =>
         d.Architecture == Architectures.CleanDdd
             ? $"src/{d.Service.Name}.Application/Events/{x.Service}/{x.EventClass}Handler.cs"
             : $"src/{d.Service.Name}.Api/Events/{x.Service}/{x.EventClass}Handler.cs";

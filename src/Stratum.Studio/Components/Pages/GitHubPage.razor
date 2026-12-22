@@ -323,7 +323,15 @@
     private readonly List<string> log = [];
     private readonly HashSet<string> selected = [];
 
-    protected override async Task OnInitializedAsync() => await CheckAsync();
+    // gh asks GitHub: seconds, or minutes with a bad connection. Never while prerendering: the page is drawn at once
+    // ("Checking...") and it's asked only once.
+    protected override async Task OnInitializedAsync()
+    {
+        if (RendererInfo.IsInteractive)
+        {
+            await CheckAsync();
+        }
+    }
 
     private async Task CheckAsync()
     {

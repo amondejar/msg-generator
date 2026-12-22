@@ -410,6 +410,29 @@ NX_4="$(now)"
    && "$NX_3" == *"Arregla los requisitos"* && "$NX_4" == *"Haz el diseño"* ]] \
   && pass "change: the next thing to do, step by step; requirements badly written by hand are pointed out" \
   || { echo "$NX_1"; echo "$NX_2"; echo "$NX_BAD"; echo "$NX_3"; echo "$NX_4"; fail "change: next step (0.94)"; }
+# 0.95: a handler from a form (with its repository query) and the test of a scenario, filled in from its own words.
+GD="$WORK/guides"; mkdir -p "$GD"
+"${MSG[@]}" new Sales -o "$GD/sales" --architecture clean-ddd >/dev/null
+"${MSG[@]}" new Notices -o "$GD/notices" --architecture clean-ddd >/dev/null
+"${MSG[@]}" add entity Order --props "Number:string, Total:decimal" --path "$GD/sales" >/dev/null
+"${MSG[@]}" add entity Notice --props "OrderId:guid, Message:string" --path "$GD/notices" >/dev/null
+for s in sales notices; do "${MSG[@]}" messaging on --broker inMemory --path "$GD/$s" >/dev/null; done
+"${MSG[@]}" events on Order --path "$GD/sales" >/dev/null
+"${MSG[@]}" subscribe "$GD/sales" Order.Created --path "$GD/notices" >/dev/null
+GD_MISSING="$("${MSG[@]}" handler Order.Created --path "$GD/notices" 2>&1 || true)"
+echo '{"entity":"Notice","once":["OrderId"],"values":{"OrderId":"event:Id","Message":"text:Pedido {Number}: {Total:0.00} EUR"}}' > "$GD/handler.json"
+"${MSG[@]}" handler Order.Created --from "$GD/handler.json" --apply --path "$GD/notices" >/dev/null
+GD_AGAIN="$("${MSG[@]}" handler Order.Created --from "$GD/handler.json" --apply --path "$GD/notices" 2>&1 || true)"
+GD_HANDLER="$(cat "$GD/notices/src/Notices.Application/Events/Sales/OrderCreatedHandler.cs")"
+"${MSG[@]}" change new "Avisos" --services Notices --path "$GD" >/dev/null
+printf '# Requisitos\n\n## R1 · Un pedido avisa\n\n**Servicio:** notices\n\nCUANDO sales crea un pedido, EL SISTEMA DEBE avisar.\n\n```gherkin\nEscenario: Un pedido avisa\n  Cuando notices recibe que se creó el pedido\n  Entonces hay un aviso que dice "Pedido"\n```\n' > "$(ls -d "$GD/docs/cambios/"CAM-01-*)/requisitos.md"
+"${MSG[@]}" change test CAM-01 "Un pedido avisa" --apply --path "$GD" >/dev/null
+GD_TEST="$(cat "$GD/notices/tests/Notices.Api.Tests/Changes/Cam01Tests.cs")"
+[[ "$GD_MISSING" == *"Escribe el texto de Message"* && "$GD_AGAIN" == *"ya tiene código tuyo"* && "$GD_HANDLER" == *'{integrationEvent.Total:0.00} EUR'* && "$GD_HANDLER" == *'ExistsAsync(integrationEvent.Id, cancellationToken)'* \
+   && "$GD_TEST" == *'[Trait("Escenario", "CAM-01 · Un pedido avisa")]'* && "$GD_TEST" == *'Assert.Contains("Pedido", notice.Message'* ]] \
+  && grep -q "ExistsAsync(Guid orderId" "$GD/notices/src/Notices.Infrastructure/Persistence/Notices/NoticeRepository.cs" \
+  && pass "stratum handler and change test: written from a form, never over your code" \
+  || { echo "$GD_MISSING"; echo "$GD_AGAIN"; echo "$GD_HANDLER"; echo "$GD_TEST"; fail "handler and test guides (0.95)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

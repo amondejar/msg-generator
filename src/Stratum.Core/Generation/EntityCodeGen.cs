@@ -298,7 +298,7 @@ public static partial class EntityCodeGen
         entity.Lifecycle?.Transitions.FirstOrDefault(t => t.Operation == operation.Name);
 
     /// <summary>The enum of the lifecycle's state and its first value (where a new aggregate starts).</summary>
-    private static (string Enum, string Initial)? LifecycleState(ServiceDefinition definition, EntityDefinition entity) =>
+    internal static (string Enum, string Initial)? LifecycleState(ServiceDefinition definition, EntityDefinition entity) =>
         entity.Lifecycle is { } lifecycle && entity.Properties.FirstOrDefault(p => p.Name == lifecycle.Property)?.Enum is { } enumName
         && definition.Enums?.FirstOrDefault(e => e.Name == enumName)?.Values is { Count: > 0 } values
             ? (enumName, values[0])
