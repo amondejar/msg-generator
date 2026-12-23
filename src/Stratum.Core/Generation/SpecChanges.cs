@@ -638,6 +638,7 @@ public static partial class SpecChanges
         var target = Path.Combine(change.Root, ArchiveFolder, name);
         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
         Directory.Move(change.Folder, target);
+        ChangeUndo.Forget(change);
         return (specs, $"{ArchiveFolder}/{name}");
     }
 

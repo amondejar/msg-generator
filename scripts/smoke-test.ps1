@@ -608,6 +608,26 @@ public sealed partial class Product
     if ($gdHandler.Contains('ExistsAsync(integrationEvent.Id, cancellationToken)') -and $gdTest.Contains("CAM-01 $gdDot Un pedido avisa") -and $gdTest.Contains('Assert.Contains("Pedido", notice.Message')) {
         Pass 'stratum handler and change test: written from a form'
     } else { $gdHandler; $gdTest; Fail 'handler and test guides (0.95)' }
+    # 0.96: undoing an applied change: the system exactly as it was; your code, only with --force, and a copy of it kept.
+    function Get-UndoFiles {
+        (Get-ChildItem $gd -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](docs|bin|obj)[\\/]' } | Sort-Object FullName |
+            ForEach-Object { $_.FullName + ' ' + (Get-FileHash $_.FullName -Algorithm MD5).Hash }) -join "`n"
+    }
+    $null = Get-DotnetOutput $StratumDll change new 'Clientes' --services clients --path $gd
+    $unBefore = Get-UndoFiles
+    $null = Get-DotnetOutput $StratumDll change plan CAM-02 --apply --path $gd
+    $unProgram = Join-Path $gd 'clients\src\Clients.Api\Program.cs'
+    $unMade = Test-Path $unProgram
+    Add-Content -Path $unProgram -Value '// mine' -Encoding Ascii
+    $unPlan = (Get-DotnetOutput $StratumDll change undo CAM-02 --path $gd) -join "`n"
+    $unStill = Test-Path $unProgram
+    $null = Get-DotnetOutput $StratumDll change undo CAM-02 --apply --force --path $gd
+    $unFolder = (Get-ChildItem (Join-Path $gd 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-02-*' } | Select-Object -First 1).FullName
+    $unCopy = @(Get-ChildItem $unFolder -Recurse -File -Filter 'Program.cs')
+    if ($unMade -and $unStill -and $unPlan.Contains('Program.cs') -and $unCopy.Count -eq 1 -and [System.IO.File]::ReadAllText($unCopy[0].FullName).Contains('// mine') `
+        -and -not (Test-Path (Join-Path $gd 'clients\src')) -and (Get-UndoFiles) -eq $unBefore) {
+        Pass 'stratum change undo: the system as it was, and a copy of your code'
+    } else { $unPlan; Fail 'change undo (0.96)' }
     Invoke-Dotnet test $gdNotices -v quiet --nologo --filter 'FullyQualifiedName~Changes'
     Pass 'what the guides write compiles, and its test passes'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean

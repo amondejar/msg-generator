@@ -433,6 +433,21 @@ GD_TEST="$(cat "$GD/notices/tests/Notices.Api.Tests/Changes/Cam01Tests.cs")"
   && grep -q "ExistsAsync(Guid orderId" "$GD/notices/src/Notices.Infrastructure/Persistence/Notices/NoticeRepository.cs" \
   && pass "stratum handler and change test: written from a form, never over your code" \
   || { echo "$GD_MISSING"; echo "$GD_AGAIN"; echo "$GD_HANDLER"; echo "$GD_TEST"; fail "handler and test guides (0.95)"; }
+# 0.96: undoing an applied change: the system exactly as it was; your code, only with --force, and a copy of it kept.
+un_files() { (cd "$GD" && find . -type f ! -path './docs/*' ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs md5sum); }
+"${MSG[@]}" change new "Clientes" --services clients --path "$GD" >/dev/null
+UN_BEFORE="$(un_files)"
+UN_NONE="$("${MSG[@]}" change undo CAM-02 --path "$GD" 2>&1 || true)"
+"${MSG[@]}" change plan CAM-02 --apply --path "$GD" >/dev/null
+UN_MADE="$([[ -f "$GD/clients/stratum.json" ]] && echo yes)"
+echo "// mine" >> "$GD/clients/src/Clients.Api/Program.cs"
+UN_ASK="$("${MSG[@]}" change undo CAM-02 --apply --path "$GD" 2>&1 || true)"
+UN_DONE="$("${MSG[@]}" change undo CAM-02 --apply --force --path "$GD")"
+UN_COPY="$(cat "$GD"/docs/cambios/CAM-02-*/codigo-guardado-*/clients/src/Clients.Api/Program.cs)"
+[[ "$UN_NONE" == *"No hay nada guardado"* && "$UN_MADE" == yes && "$UN_ASK" == *"código tuyo"* && "$UN_DONE" == *"como antes de CAM-02"* && "$UN_COPY" == *"// mine"* \
+   && ! -e "$GD/clients" && "$(un_files)" == "$UN_BEFORE" ]] \
+  && pass "stratum change undo: the system as it was, and a copy of your code" \
+  || { echo "$UN_NONE"; echo "$UN_ASK"; echo "$UN_DONE"; diff <(echo "$UN_BEFORE") <(un_files); fail "change undo (0.96)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

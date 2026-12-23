@@ -157,6 +157,9 @@ internal static partial class Cli
                                                  tareas que quedan y la verificación de cada escenario con sus tests
           stratum change list [--all] | show <ID> | new "<título>" [--services a,b] [--why <por qué>] | plan <ID> [--apply]
                        | analyze [<ID>] | check [<ID>] [--run] | task <ID> "<tarea>" [--undo] | status <ID> <estado>
+                       | undo <ID> [--apply] [--force]
+                                                 deshace un cambio aplicado: el sistema como estaba (con --force, tu
+                                                 código se guarda en la carpeta del cambio)
                        | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply]
                        | test <ID> "<escenario>" [--from <test.json>] [--apply]  [--path <sistema>]
                                                  Cambios (spec-driven, como OpenSpec): propuesta, requisitos con
@@ -4660,7 +4663,7 @@ internal static partial class Cli
     /// </summary>
     private static int Change(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply] | test <ID> \"<escenario>\" [--from <test.json>] [--apply]  [--path <sistema>]";
+        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | undo <ID> [--apply] [--force] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply] | test <ID> \"<escenario>\" [--from <test.json>] [--apply]  [--path <sistema>]";
         if (args.Length == 0)
         {
             throw new StratumException(usage);
@@ -4756,6 +4759,9 @@ internal static partial class Cli
                 PrintChangePlan(output, change, steps, apply, added);
                 return steps.Any(s => s.Failed) ? 1 : 0;
             }
+
+            case "undo":
+                return UndoChange(SpecChanges.Find(root, One(positional, "undo <ID>")), apply, force, output);
 
             case "propose":
             {
@@ -4971,7 +4977,16 @@ internal static partial class Cli
                 return known;
             }
 
-            return ExecuteChange(change, out added);
+            // How the system was, to be able to undo it (stratum change undo): also when a step fails halfway.
+            var before = ChangeUndo.Read(change.Root);
+            try
+            {
+                return ExecuteChange(change, out added);
+            }
+            finally
+            {
+                ChangeUndo.Keep(change, before);
+            }
         }
 
         // The plan: the same commands, in order, on a copy of the system (without bin, obj, .git…), so a command that
@@ -5449,6 +5464,83 @@ internal static partial class Cli
             catch (StratumException ex)
             {
                 return (false, (text + ex.Message).Trim());
+            }
+        }
+    }
+
+    /// <summary>
+    /// Undoes an applied change: without <paramref name="apply"/>, what it would do. With code of yours in the way, only
+    /// with <paramref name="force"/>, which keeps a copy of it in the change's folder.
+    /// </summary>
+    private static int UndoChange(SpecChange change, bool apply, bool force, TextWriter output)
+    {
+        var plan = ChangeUndo.Plan(change);
+        string? copies = null;
+        if (apply)
+        {
+            (plan, copies) = ChangeUndo.Undo(change, force);
+        }
+
+        output.WriteLine($"{change.Id} · {change.Title}: {(apply ? "deshecho" : "deshacer")}");
+        output.WriteLine($"  Aplicado el {string.Join(" y el ", plan.Applied.Select(a => a.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.InvariantCulture)))}");
+        foreach (var service in plan.Services)
+        {
+            output.WriteLine($"  - servicio {service} (lo creó este cambio)");
+        }
+
+        List("-", plan.Deleted.Where(p => !plan.Services.Any(s => p.StartsWith(s + "/", StringComparison.OrdinalIgnoreCase))).ToList());
+        List("~", plan.Restored);
+        if (plan.Own.Count > 0)
+        {
+            output.WriteLine($"  Con código tuyo ({plan.Own.Count}){(copies is null ? ": se guarda una copia en la carpeta del cambio" : $", copiado en {copies}/")}");
+            foreach (var own in plan.Own)
+            {
+                output.WriteLine($"    {(own.Deleted ? "-" : "~")} {own.Path}");
+            }
+        }
+
+        foreach (var note in plan.Notes)
+        {
+            output.WriteLine($"  · {note}");
+        }
+
+        if (apply)
+        {
+            if (plan.Regenerate)
+            {
+                Run(["aspire", "--path", change.Root], TextWriter.Null);
+                output.WriteLine("  El AppHost se ha vuelto a generar con los servicios que quedan.");
+            }
+
+            output.WriteLine();
+            output.WriteLine($"✔ El sistema está como antes de {change.Id}. El cambio sigue ahí, con su diseño: corrígelo y aplícalo otra vez cuando quieras.");
+            return 0;
+        }
+
+        output.WriteLine();
+        if (plan.Blocked.Count > 0)
+        {
+            foreach (var reason in plan.Blocked)
+            {
+                output.WriteLine($"✕ {reason}");
+            }
+
+            return 1;
+        }
+
+        output.WriteLine($"Nada se ha tocado: stratum change undo {change.Id} --apply{(plan.Own.Count > 0 ? " --force" : string.Empty)}");
+        return 0;
+
+        void List(string mark, IReadOnlyList<string> paths)
+        {
+            foreach (var path in paths.Take(20))
+            {
+                output.WriteLine($"  {mark} {path}");
+            }
+
+            if (paths.Count > 20)
+            {
+                output.WriteLine($"  {mark} … y {paths.Count - 20} más");
             }
         }
     }

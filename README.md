@@ -2006,6 +2006,17 @@ Cuando, Entonces, una cosa por línea). La lista escribe `requisitos.md` siempre
 cada requisito conserva su número. La vista `requisitos.md` sigue ahí para escribirlo a mano. Si algo quedó mal escrito (´´´ en
 vez de ```` ``` ````, un bloque sin cerrar, el servicio fuera de su requisito), Stratum lo dice y lo arregla con un botón.
 
+**Deshacer un cambio aplicado** (0.96): en **Diseño › Deshacer el cambio…**, o `stratum change undo <ID>` (sin `--apply`, solo
+dice lo que haría). El sistema vuelve a estar como antes de aplicarlo y el cambio se queda, con su diseño, para corregirlo.
+
+- Si un archivo tiene código tuyo, lo dice y te pide permiso (`--force`): guarda una copia en la carpeta del cambio,
+  en `codigo-guardado-…`.
+- No deja deshacerlo si después has cambiado el mismo modelo o si otro servicio usa lo que desaparecería: dice qué hay
+  que deshacer antes.
+- Lo necesario se guarda al aplicar, en `~/.stratum/undo` de ese equipo. Los cambios aplicados con versiones anteriores, o
+  en otro equipo, se deshacen con git. Al archivar un cambio, ya no se puede deshacer.
+- Las bases de datos y las migraciones no se tocan: si ya creaste una migración, crea otra después de deshacer.
+
 Desde la 0.95, **los handlers y los tests se pueden escribir con un formulario**:
 
 - **Un handler** (Tareas › **Con formulario**): crear algo o ejecutar una acción, de dónde sale cada dato (el evento, la copia
@@ -2398,4 +2409,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 91. ✅ Nada en marcha al cerrar, y el Studio probado con clics (0.93): cerrar el Studio cierra lo que abrió, aviso de lo que quedó de otra sesión, `stratum ps` y `stratum stop`; el smoke test dice qué proceso bloquea la compilación (`-CloseRunning` lo cierra) y usa el Studio en un navegador de verdad, también en el CI.
 92. ✅ Requisitos con formulario y «qué hago ahora» (0.94): los formularios escriben `requisitos.md` siempre bien formado y arreglan el que no lo está; cada cambio dice su siguiente paso (también `stratum change show`); las tareas y los tests se abren en el editor de Stratum.
 93. ✅ Handlers y tests guiados (0.95): un formulario escribe el handler con su consulta del repositorio (`stratum handler`) y el test de un escenario a partir de lo que dice (`stratum change test`); el asistente propone archivos de código, comprobados antes de enseñarlos y guardados solo si los aceptas.
+94. ✅ Deshacer un cambio aplicado (0.96): `stratum change undo` y **Deshacer el cambio…** en el Studio: el sistema como estaba, con una copia de tu código si hace falta quitarlo.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

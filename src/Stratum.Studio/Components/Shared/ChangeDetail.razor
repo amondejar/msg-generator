@@ -110,10 +110,61 @@
                     <div class="row" style="justify-content: space-between">
                         <h3 class="section">@L("Modelo · lo ejecuta Stratum", "Model · Stratum runs it") <small class="hint">@L($"({Change.Model.Sum(g => g.Commands.Count)} comandos)", $"({Change.Model.Sum(g => g.Commands.Count)} commands)")</small></h3>
                         <div class="row" style="gap: 8px">
+                            @if (ChangeUndo.Exists(Change))
+                            {
+                                <button type="button" class="btn" disabled="@busy" @onclick="ShowUndo">@L("Deshacer el cambio…", "Undo the change…")</button>
+                            }
                             <button type="button" class="btn" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(false)">@L("Ver el plan", "See the plan")</button>
                             <button type="button" class="btn btn-primary" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(true)">@L("Aplicar al modelo", "Apply to the model")</button>
                         </div>
                     </div>
+                    @if (undoPlan is { } undo)
+                    {
+                        <div class="undo-box stack" role="group" aria-label="@L("Deshacer el cambio", "Undo the change")">
+                            <b>@(undo.Blocked.Count > 0 ? L("Ahora no se puede deshacer", "It can't be undone now") : L("El sistema volverá a estar como antes de aplicar este cambio", "The system will be as it was before applying this change"))</b>
+                            <span class="hint">@L($"Aplicado el {string.Join(" y el ", undo.Applied.Select(a => a.ToLocalTime().ToString("dd/MM/yyyy HH:mm", System.Globalization.CultureInfo.InvariantCulture)))}.", $"Applied on {string.Join(" and on ", undo.Applied.Select(a => a.ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)))}.")</span>
+                            @foreach (var reason in undo.Blocked)
+                            {
+                                <div class="msg warn">@reason</div>
+                            }
+                            @if (undo.Blocked.Count == 0)
+                            {
+                                <ul>
+                                    @foreach (var service in undo.Services)
+                                    {
+                                        <li>@L("Se quita el servicio ", "The service goes away: ")<b>@service</b></li>
+                                    }
+                                    @if (UndoDeleted(undo) is { Count: > 0 } gone)
+                                    {
+                                        <li>@L($"Se quitan {gone.Count} archivo(s) que creó el cambio", $"{gone.Count} file(s) the change created go away")</li>
+                                    }
+                                    @if (undo.Restored.Count > 0)
+                                    {
+                                        <li><details><summary>@L($"{undo.Restored.Count} archivo(s) vuelven a como estaban", $"{undo.Restored.Count} file(s) go back to what they were")</summary><span class="mono hint" style="white-space: pre-line">@string.Join("\n", undo.Restored)</span></details></li>
+                                    }
+                                    @foreach (var n in undo.Notes)
+                                    {
+                                        <li>@n</li>
+                                    }
+                                </ul>
+                                @if (undo.Own.Count > 0)
+                                {
+                                    <div class="msg warn">
+                                        <b>@L($"{undo.Own.Count} archivo(s) tienen código tuyo", $"{undo.Own.Count} file(s) have code of yours")</b>
+                                        <div class="mono" style="white-space: pre-line; margin: 4px 0">@string.Join("\n", undo.Own.Select(o => o.Path))</div>
+                                        <label class="check"><input type="checkbox" @bind="undoOwn" /> <span>@L("Guardar una copia en la carpeta del cambio y quitarlos del sistema", "Keep a copy in the change's folder and take them out of the system")</span></label>
+                                    </div>
+                                }
+                            }
+                            <div class="row" style="gap: 8px">
+                                @if (undo.Blocked.Count == 0)
+                                {
+                                    <button type="button" class="btn btn-primary" disabled="@(busy || undo.Own.Count > 0 && !undoOwn)" @onclick="Undo">@L("Deshacer", "Undo")</button>
+                                }
+                                <button type="button" class="btn" @onclick="() => undoPlan = null">@(undo.Blocked.Count > 0 ? L("Cerrar", "Close") : L("Cancelar", "Cancel"))</button>
+                            </div>
+                        </div>
+                    }
                     @if (planOutput is not null)
                     {
                         <pre class="plan-out">@planOutput</pre>
@@ -401,6 +452,8 @@
     private IReadOnlyList<(ChangeRequirement Requirement, ScenarioResult Result)>? results;
     private IReadOnlyList<ChangeFinding> findings = [];
     private bool busy, checking, copied, jsReady;
+    private ChangeUndoPlan? undoPlan;
+    private bool undoOwn;
 
     private IStratumTools? Tools => StratumTools.FirstOrDefault();
 
@@ -450,6 +503,7 @@
             dirty.Clear();
             previews.Clear();
             planOutput = checkLog = message = error = null;
+            undoPlan = null;
             results = null;
         }
 
@@ -736,6 +790,55 @@
         }
         finally
         {
+            busy = false;
+        }
+    }
+
+    private static List<string> UndoDeleted(ChangeUndoPlan plan) =>
+        [.. plan.Deleted.Where(p => !plan.Services.Any(s => p.StartsWith(s + "/", StringComparison.OrdinalIgnoreCase)))];
+
+    private async Task ShowUndo()
+    {
+        busy = true;
+        error = message = planOutput = null;
+        undoOwn = false;
+        try
+        {
+            var change = Change;
+            undoPlan = await Task.Run(() => ChangeUndo.Plan(change));
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task Undo()
+    {
+        busy = true;
+        error = message = null;
+        try
+        {
+            var tools = Tools ?? throw new InvalidOperationException(L("Las herramientas de Stratum no están disponibles.", "Stratum's tools aren't available."));
+            var (id, own) = (Change.Id, undoOwn);
+            planOutput = await Task.Run(() => tools.Call("spec_change_undo", new JsonObject { ["change"] = id, ["force"] = own, ["apply"] = true }));
+            undoPlan = null;
+            message = L("✔ Deshecho. El cambio sigue aquí, con su diseño: corrígelo y aplícalo otra vez cuando quieras.", "✔ Undone. The change is still here, with its design: fix it and apply it again when you want.");
+        }
+        catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            // Also when it stops halfway (a file in use): what's on the screen is what's on the disk.
+            State.Reload();
+            dirty.Remove("tareas.md");
+            await Changed.InvokeAsync();
             busy = false;
         }
     }

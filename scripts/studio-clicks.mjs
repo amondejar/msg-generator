@@ -464,6 +464,32 @@ try {
     await page.evaluate(() => stratumAssistant.toggle(false));
   });
 
+  await step("undoing an applied change: it asks for the code that's yours, keeps a copy, and it can be applied again", async () => {
+    const model = () => JSON.parse(read(join(notices, "stratum.json")));
+    const code = read(handler);
+    check(model().subscriptions?.length === 1, "it isn't applied");
+    await open(`changes?id=${second}&tab=design`);
+    await button("Deshacer el cambio…").click();
+    const box = page.locator(".undo-box");
+    await box.waitFor();
+    check((await box.innerText()).includes("OrderCreatedHandler.cs") && (await box.innerText()).includes("Cam02Tests.cs"), `it doesn't say what's yours: ${await box.innerText()}`);
+    const go = page.getByRole("button", { name: "Deshacer", exact: true });
+    check(!(await go.isEnabled()), "it can be undone without saying what to do with your code");
+    await box.locator("input[type=checkbox]").check();
+    await until(() => go.isEnabled(), "the button doesn't turn on");
+    await page.screenshot({ path: join(out, "undo.png") });
+    await go.click();
+    await box.waitFor({ state: "detached" });
+    await page.locator(".msg.ok", { hasText: "Deshecho" }).waitFor();
+    check(!existsSync(handler) && !existsSync(tests) && !model().subscriptions?.length, "something is left in the service");
+    const folder = join(system, "docs", "cambios", readdirSync(join(system, "docs", "cambios")).find((f) => f.startsWith(second)));
+    const copies = join(folder, readdirSync(folder).find((f) => f.startsWith("codigo-guardado")) ?? "no copies");
+    check(read(join(copies, "notices", "src", "Notices.Application", "Events", "Sales", "OrderCreatedHandler.cs")) === code, "the copy isn't your code");
+    check(await button("Deshacer el cambio…").count() === 0, "it offers to undo it again");
+    await button("Aplicar al modelo").click();
+    await until(() => existsSync(handler) && model().subscriptions?.length === 1, "it can't be applied again", 60000);
+  });
+
   await step("the code editor: it says when it can't load, recovers with a click and keeps what was typed; errors can be copied", async () => {
     let blocked = true;
     await page.route("**/_studio/monaco/vs/loader.js", (route) => (blocked ? route.abort() : route.continue()));
