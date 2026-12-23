@@ -142,3 +142,39 @@ internal sealed class ConcurrencyExceptionHandler(IProblemDetailsService problem
         return false;
     }
 }
+
+/// <summary>
+/// Two requests with the same unique value at once: both pass the check and the database's unique index rejects the
+/// second (DbUpdateException) → 409 Conflict. Matched by name and by the database's code (PostgreSQL 23505, SQL Server
+/// 2601 and 2627, SQLite 2067): this package doesn't depend on EF Core.
+/// </summary>
+internal sealed class UniqueValueExceptionHandler(IProblemDetailsService problemDetails) : IExceptionHandler
+{
+    public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
+    {
+        if (exception.GetType().FullName != "Microsoft.EntityFrameworkCore.DbUpdateException" || exception.InnerException is not System.Data.Common.DbException inner || !IsRepeated(inner))
+        {
+            return false;
+        }
+
+        httpContext.Response.StatusCode = StatusCodes.Status409Conflict;
+        return await problemDetails.TryWriteAsync(new ProblemDetailsContext
+        {
+            HttpContext = httpContext,
+            Exception = exception,
+            ProblemDetails =
+            {
+                Status = StatusCodes.Status409Conflict,
+                Title = "It already exists.",
+                Detail = "Another one with the same unique value was saved first.",
+            },
+        }).ConfigureAwait(false);
+    }
+
+    private static bool IsRepeated(System.Data.Common.DbException exception) =>
+        exception.SqlState == "23505"
+        || exception.GetType().Name == "SqlException" && Code(exception, "Number") is 2601 or 2627
+        || exception.GetType().Name == "SqliteException" && Code(exception, "SqliteExtendedErrorCode") is 2067;
+
+    private static int? Code(Exception exception, string property) => exception.GetType().GetProperty(property)?.GetValue(exception) as int?;
+}

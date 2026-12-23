@@ -29,7 +29,8 @@ public sealed record DesignService(
     IReadOnlyList<DesignEntity> Entities,
     IReadOnlyDictionary<string, IReadOnlyList<string>> Enums,
     IReadOnlyList<string> ValueObjects,
-    IReadOnlyList<(string Entity, string Event)> Published);
+    IReadOnlyList<(string Entity, string Event)> Published,
+    IReadOnlyList<string> Replicas);
 
 /// <summary>
 /// The design of a change without writing commands (0.89): its steps in words, the services and entities they leave for
@@ -98,6 +99,7 @@ public static partial class ChangeDesign
                 }).ToList(),
                 Enums = (d.Enums ?? []).ToDictionary(e => e.Name, e => e.Values.ToList(), StringComparer.Ordinal),
                 ValueObjects = [.. d.ValueObjects.Select(v => v.Name)],
+                Replicas = [.. (d.Replicas ?? []).Select(r => r.Entity)],
             });
         }
 
@@ -121,7 +123,8 @@ public static partial class ChangeDesign
             [.. s.Entities.Select(e => new DesignEntity(e.Name, e.Properties, e.Operations, e.Lifecycle, e.Publishes))],
             s.Enums.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)e.Value, StringComparer.Ordinal),
             s.ValueObjects,
-            [.. s.Entities.SelectMany(e => (e.Publishes ? Subscription.Events : []).Concat(e.PublishedOperations.Select(p => p.StartsWith(e.Name, StringComparison.Ordinal) ? p[e.Name.Length..] : p)).Select(ev => (e.Name, ev)))]))];
+            [.. s.Entities.SelectMany(e => (e.Publishes ? Subscription.Events : []).Concat(e.PublishedOperations.Select(p => p.StartsWith(e.Name, StringComparison.Ordinal) ? p[e.Name.Length..] : p)).Select(ev => (e.Name, ev)))],
+            s.Replicas))];
     }
 
     /// <summary>
@@ -519,6 +522,12 @@ public static partial class ChangeDesign
     private static string RuleText(IReadOnlyList<string> w)
     {
         var parts = new List<string>();
+        if (w.Contains("--unique"))
+        {
+            parts.Add("único");
+        }
+
+        w = [.. w.Where(x => x != "--unique")];
         for (var i = 3; i < w.Count - 1; i += 2)
         {
             parts.Add(w[i] switch
@@ -616,6 +625,13 @@ public static partial class ChangeDesign
                 }
 
                 break;
+            case ("replica", "add") when w.Count > 3:
+                if (!service.Replicas.Contains(w[3]))
+                {
+                    service.Replicas.Add(w[3]);
+                }
+
+                break;
             case ("events", "on"):
                 foreach (var name in w.Skip(1).TakeWhile(x => !x.StartsWith("--", StringComparison.Ordinal)))
                 {
@@ -661,6 +677,9 @@ public static partial class ChangeDesign
         public Dictionary<string, List<string>> Enums { get; init; } = new(StringComparer.Ordinal);
 
         public List<string> ValueObjects { get; init; } = [];
+
+        /// <summary>The entities of other services it has a local copy of.</summary>
+        public List<string> Replicas { get; init; } = [];
     }
 
     private sealed class WorkingEntity(string name)

@@ -134,6 +134,11 @@ public static partial class EntityEditors
 
         public string Max { get; set; } = string.Empty;
 
+        /// <summary>No other row can have the same value.</summary>
+        public bool Unique { get; set; }
+
+        public bool CanBeUnique => Type is "string" or "int" or "long" && EffectiveKind != List;
+
         /// <summary>A text (length, format, pattern) and not a list.</summary>
         public bool HasTextRules => Type == "string" && EffectiveKind != List;
 
@@ -195,6 +200,7 @@ public static partial class EntityEditors
                 Example = Clean(Example),
                 Min = min,
                 Max = max,
+                Unique = Unique ? true : null,
             };
             return (PropertyDraft.Fitting(rules, Type, EffectiveKind == List), null);
         }
@@ -223,6 +229,7 @@ public static partial class EntityEditors
             Example = property.Rules?.Example ?? string.Empty,
             Min = property.Rules?.Min is { } min ? ValueRules.Number(min) : string.Empty,
             Max = property.Rules?.Max is { } max ? ValueRules.Number(max) : string.Empty,
+            Unique = property.Rules?.Unique == true,
         };
 
         public string? Validate(EntityDraft entity)
@@ -338,6 +345,11 @@ public static partial class EntityEditors
         if (r?.Pattern is { } pattern)
         {
             parts.Add(L($"patrón {pattern}", $"pattern {pattern}"));
+        }
+
+        if (r?.Unique == true)
+        {
+            parts.Add(L("único", "unique"));
         }
 
         return string.Join(" · ", parts);

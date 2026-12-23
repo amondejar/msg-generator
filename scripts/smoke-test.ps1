@@ -608,6 +608,16 @@ public sealed partial class Product
     if ($gdHandler.Contains('ExistsAsync(integrationEvent.Id, cancellationToken)') -and $gdTest.Contains("CAM-01 $gdDot Un pedido avisa") -and $gdTest.Contains('Assert.Contains("Pedido", notice.Message')) {
         Pass 'stratum handler and change test: written from a form'
     } else { $gdHandler; $gdTest; Fail 'handler and test guides (0.95)' }
+    # 0.97: a value that can't be repeated, and the test of a scenario that starts at the API (they run below).
+    $null = Get-DotnetOutput $StratumDll add entity Customer --props 'Name:string, Email:string' --path $gdNotices
+    $null = Get-DotnetOutput $StratumDll rule set Customer.Email --format email --unique --path $gdNotices
+    $uqText = @('', "## R2 $gdDot Email repetido", '', '**Servicio:** notices', '', 'CUANDO se crea un cliente con un email repetido, EL SISTEMA DEBE rechazarlo.', '', ($nxFence + 'gherkin'),
+        'Escenario: Un email repetido se rechaza', '  Dado un cliente con el email ana@correo.com', '  Cuando se crea otro cliente con el email ANA@correo.com',
+        '  Entonces la API responde 422 y no se guarda', $nxFence, '') -join "`n"
+    [System.IO.File]::AppendAllText((Join-Path $gdChange 'requisitos.md'), $uqText, $nxUtf8)
+    $null = Get-DotnetOutput $StratumDll change test CAM-01 'Un email repetido se rechaza' --apply --path $gd
+    $uqTest = [System.IO.File]::ReadAllText((Join-Path $gdNotices 'tests\Notices.Api.Tests\Changes\Cam01Tests.cs'))
+    if ($uqTest.Contains('Email: "ANA@correo.com"') -and -not $uqTest.Contains('Assert.Fail')) { Pass 'a unique value, and the test of a scenario of the API' } else { $uqTest; Fail 'unique values and API tests (0.97)' }
     # 0.96: undoing an applied change: the system exactly as it was; your code, only with --force, and a copy of it kept.
     function Get-UndoFiles {
         (Get-ChildItem $gd -Recurse -File | Where-Object { $_.FullName -notmatch '[\\/](docs|bin|obj)[\\/]' } | Sort-Object FullName |
@@ -628,8 +638,8 @@ public sealed partial class Product
         -and -not (Test-Path (Join-Path $gd 'clients\src')) -and (Get-UndoFiles) -eq $unBefore) {
         Pass 'stratum change undo: the system as it was, and a copy of your code'
     } else { $unPlan; Fail 'change undo (0.96)' }
-    Invoke-Dotnet test $gdNotices -v quiet --nologo --filter 'FullyQualifiedName~Changes'
-    Pass 'what the guides write compiles, and its test passes'
+    Invoke-Dotnet test $gdNotices -v quiet --nologo 
+    Pass 'what the guides write compiles, and all the tests of the service pass (a repeated email is rejected)'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
     if ((Get-Content (Join-Path $cr 'Catalog.Api\StratumWiring.g.cs') -Raw) -like '*app.MapMcp("/mcp")*' `
         -and (Get-Content (Join-Path $cr 'Catalog.Api\Features\Products\ProductMcpTools.g.cs') -Raw) -like '*Name = "discontinue_product"*' `

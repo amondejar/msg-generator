@@ -157,6 +157,24 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
     }
     // @stratum:end
+    // @stratum:if uniqueValues
+
+    [Fact]
+    public async Task RepeatedValueIsRejected()
+    {
+        using var client = {{TestClient}};
+        var request = await SampleRequestAsync(client);
+        await CreateAsync(client, request);
+
+        var response = await client.PostAsJsonAsync(Collection, request);
+
+        // @stratum:if cleanDdd
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        // @stratum:else
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        // @stratum:end
+    }
+    // @stratum:end
     // @stratum:if auth
 
     [Fact]

@@ -2025,6 +2025,15 @@ Desde la 0.95, **los handlers y los tests se pueden escribir con un formulario**
 - **Un test** (Verificación › **Crear test**): viene relleno con lo que dice el escenario. Lo que no se puede saber queda
   por escribir, y el test falla diciendo qué falta.
 
+Desde la 0.97, el test también se rellena cuando el escenario parte de **la API**: se crea o se modifica algo («se da de alta un
+jugador con nivel 9») o se le pide una acción («se da de baja»). El test lleva antes la entidad al estado del «Dado» con sus
+acciones, y comprueba la respuesta, lo guardado y, si se rechaza, que no se ha guardado nada.
+
+**Un dato que no se puede repetir** (0.97): marca **No se puede repetir (único)** en la regla del dato (Diseño › Regla de un dato,
+o en la propiedad), o `stratum rule set Player.Email --unique`. Stratum lo comprueba antes de guardar (422; en vertical slice, 400), crea
+un índice único y da a cada fila de los tests un valor distinto. Vale para textos y enteros; un email único se guarda en
+minúsculas. Pide una migración, que fallará si ya hay valores repetidos. En las relaciones, usa 1–1.
+
 En la terminal, `stratum handler <Entidad.Evento>` y `stratum change test <ID> "<escenario>"`: sin `--apply`, solo lo enseñan.
 
 **El asistente del Studio también los escribe** (botones **Asistente** en cada tarea y **Escribir los tests con el
@@ -2410,4 +2419,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 92. ✅ Requisitos con formulario y «qué hago ahora» (0.94): los formularios escriben `requisitos.md` siempre bien formado y arreglan el que no lo está; cada cambio dice su siguiente paso (también `stratum change show`); las tareas y los tests se abren en el editor de Stratum.
 93. ✅ Handlers y tests guiados (0.95): un formulario escribe el handler con su consulta del repositorio (`stratum handler`) y el test de un escenario a partir de lo que dice (`stratum change test`); el asistente propone archivos de código, comprobados antes de enseñarlos y guardados solo si los aceptas.
 94. ✅ Deshacer un cambio aplicado (0.96): `stratum change undo` y **Deshacer el cambio…** en el Studio: el sistema como estaba, con una copia de tu código si hace falta quitarlo.
+95. ✅ Tests de la API y datos únicos (0.97): **Crear test** rellena los escenarios que crean, modifican o piden una acción; una regla hace único un dato (índice, 422 y tests); y el formulario del Diseño ofrece como tipo las copias de otros servicios.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

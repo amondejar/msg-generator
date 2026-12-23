@@ -280,6 +280,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["example"] = Text("Textos: un valor válido (obligatorio con pattern)."),
                 ["min"] = new JsonObject { ["type"] = "number", ["description"] = "Números: valor mínimo." },
                 ["max"] = new JsonObject { ["type"] = "number", ["description"] = "Números: valor máximo." },
+                ["unique"] = new JsonObject { ["type"] = "boolean", ["description"] = "Textos y enteros: no puede haber dos filas con el mismo valor (índice único; un email se guarda en minúsculas)." },
                 ["clear"] = Bool("Quita todas las reglas de la propiedad."),
                 ["apply"] = Apply(),
             }, ["service", "owner", "property"], ReadOnly: false),
@@ -659,7 +660,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_rules" => args["clear"]?.GetValue<bool>() == true
                 ? Cli(apply, ["rule", "clear", $"{Str(args, "owner")}.{Str(args, "property")}", "--path", Folder(args, "service")])
                 : Cli(apply, ["rule", "set", $"{Str(args, "owner")}.{Str(args, "property")}", "--path", Folder(args, "service"),
-                    .. Number(args, "minLength", "--min-length"), .. Number(args, "maxLength", "--max-length"), .. Optional(args, "format", "--format"),
+                    .. args["unique"] is JsonValue u && u.TryGetValue<bool>(out var one) ? new[] { one ? "--unique" : "--no-unique" } : [], .. Number(args, "minLength", "--min-length"), .. Number(args, "maxLength", "--max-length"), .. Optional(args, "format", "--format"),
                     .. Optional(args, "pattern", "--pattern"), .. Optional(args, "example", "--example"), .. Number(args, "min", "--min"), .. Number(args, "max", "--max")]),
             "set_enum" => SetEnum(args, apply),
             "remove_enum" => Cli(apply, ["enum", "remove", Str(args, "name"), "--path", Folder(args, "service")]),

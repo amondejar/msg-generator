@@ -651,6 +651,15 @@ public static partial class SpecGenerator
             s.AppendLine($"    Entonces la respuesta es 400 con el error de {texts[0].Name}");
         }
 
+        foreach (var p in entity.Properties.Where(ValueRules.IsUnique))
+        {
+            s.AppendLine();
+            s.AppendLine($"  Escenario: {p.Name} repetido");
+            s.AppendLine($"    Dado un {entity.Name} con un {p.Name}");
+            s.AppendLine($"    Cuando envío POST {route} con ese mismo {p.Name}");
+            s.AppendLine($"    Entonces la respuesta es {(d.Architecture == Architectures.CleanDdd ? 422 : 400)} y no se guarda");
+        }
+
         foreach (var p in entity.Properties.Where(p => ValueRules.IsText(p) && p.Rules is { Format: not null } or { Pattern: not null }))
         {
             var what = p.Rules!.Format switch { TextFormats.Email => "que no es un email", TextFormats.Url => "que no es una URL", TextFormats.Phone => "que no es un teléfono", _ => "que no cumple su patrón" };

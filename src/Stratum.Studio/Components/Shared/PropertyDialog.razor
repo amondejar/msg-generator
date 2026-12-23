@@ -154,6 +154,11 @@
         </div>
         <span class="hint">@L("Fuera de rango, la API responde 400 con el error del campo. Decimales con punto (9.99).", "Out of range, the API answers 400 with the field's error. Decimals with a point (9.99).")</span>
     }
+    @if (Editor.CanBeUnique)
+    {
+        <label class="check"><input type="checkbox" @bind="Editor.Unique" /> <span>@L("No se puede repetir (único)", "It can't be repeated (unique)")</span></label>
+        <span class="hint">@L("Se comprueba antes de guardar y lo asegura un índice único: pide una migración. Un email único se guarda en minúsculas.", "Checked before saving and ensured by a unique index: it needs a migration. A unique email is stored in lower case.")</span>
+    }
     <div class="row" style="gap: 8px; align-items: center">
         <span class="hint">@L("¿Falta el tipo?", "Missing the type?")</span>
         <button type="button" class="btn btn-dashed" style="min-height: 32px; padding: 0 10px" @onclick="OnNewEnum">@L("# Nuevo enumerado…", "# New enumeration…")</button>

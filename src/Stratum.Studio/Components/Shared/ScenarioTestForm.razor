@@ -16,6 +16,11 @@
                     {
                         <option value="@($"event:{s.EventClass}")">@L($"Llega el evento {s.EventClass}", $"The event {s.EventClass} arrives")</option>
                     }
+                    @foreach (var e in service.Entities)
+                    {
+                        <option value="@($"create:{e.Name}")">@L($"Se crea {e.Name} por la API", $"{e.Name} is created through the API")</option>
+                        <option value="@($"update:{e.Name}")">@L($"Se modifica {e.Name} por la API", $"{e.Name} is changed through the API")</option>
+                    }
                     @foreach (var (e, o) in service.Entities.SelectMany(e => (e.Operations ?? []).Select(o => (e, o))))
                     {
                         <option value="@($"api:{e.Name}.{o.Name}")">@L($"Se pide a la API {o.Name} de {e.Name}", $"{o.Name} of {e.Name} is asked to the API")</option>
@@ -91,16 +96,90 @@
                     </div>
                 }
             }
-            else if (spec.Trigger == ScenarioTestSpec.OnApi)
+            else if (spec.Trigger is ScenarioTestSpec.OnCreate or ScenarioTestSpec.OnUpdate or ScenarioTestSpec.OnApi && Entity is { } asked)
             {
-                <label class="field">@L("Entonces: qué responde", "Then: what it answers")
+                var fields = Fields(service, asked);
+                @if (spec.Trigger == ScenarioTestSpec.OnApi)
+                {
+                    @if (asked.Lifecycle is { } lifecycle && service.Enums?.FirstOrDefault(x => x.Name == asked.Properties.FirstOrDefault(p => p.Name == lifecycle.Property)?.Enum) is { } states)
+                    {
+                        <label class="field">@L("Dado: en qué estado está antes", "Given: the state it's in before")
+                            <select id="tf-state" value="@(spec.BeforeState ?? states.Values[0])" @onchange="e => spec = spec with { BeforeState = e.Value?.ToString() }">
+                                @foreach (var v in states.Values)
+                                {
+                                    <option value="@v" disabled="@(ScenarioTestWriter.PathTo(service, asked, v) is null)">@v</option>
+                                }
+                            </select>
+                        </label>
+                        @if (ScenarioTestWriter.PathTo(service, asked, spec.BeforeState) is { Count: > 0 } way)
+                        {
+                            <span class="hint">@L($"El test lo crea y ejecuta antes {string.Join(", ", way.Select(o => o.Name))}.", $"The test creates it and runs {string.Join(", ", way.Select(o => o.Name))} first.")</span>
+                        }
+                    }
+                    @if (asked.Operations?.FirstOrDefault(o => o.Name == spec.Operation) is { Parameters.Count: > 0 } operation)
+                    {
+                        <h3 class="section">@L($"Los datos de {operation.Name}", $"{operation.Name}'s data") <small class="hint">@L("vacío: uno de ejemplo", "empty: a sample")</small></h3>
+                        <div class="test-grid">
+                            @foreach (var p in operation.Parameters.Where(p => !p.IsList && !p.IsObject && p.Type != "guid"))
+                            {
+                                <label>@p.Name <input type="text" data-event="@p.Name" value="@spec.Data.GetValueOrDefault(p.Name)" @oninput="e => spec = spec with { Data = With(spec.Data, p.Name, e.Value) }" /></label>
+                            }
+                        </div>
+                    }
+                }
+                else
+                {
+                    <h3 class="section">@L("Los datos que se envían", "The data sent") <small class="hint">@L("vacío: uno de ejemplo", "empty: a sample")</small></h3>
+                    <div class="test-grid">
+                        @foreach (var f in fields)
+                        {
+                            <label>@f.Name @Input("data-event", f, service, spec.Data.GetValueOrDefault(f.Name), v => spec = spec with { Data = With(spec.Data, f.Name, v) })</label>
+                        }
+                    </div>
+                }
+                @if (spec.Trigger == ScenarioTestSpec.OnCreate)
+                {
+                    <label class="row" style="gap: 8px"><input type="checkbox" id="tf-other" style="min-height: 0" checked="@spec.Before" @onchange="e => spec = spec with { Before = e.Value is true }" /> @L($"Ya hay otro {spec.Entity} antes", $"There's another {spec.Entity} before")</label>
+                }
+                @if (spec.Trigger == ScenarioTestSpec.OnUpdate || spec.Trigger == ScenarioTestSpec.OnCreate && spec.Before)
+                {
+                    <h3 class="section">@L("El que ya hay", "The one there is") <small class="hint">@L("vacío: uno de ejemplo", "empty: a sample")</small></h3>
+                    <div class="test-grid">
+                        @foreach (var f in fields)
+                        {
+                            <label>@f.Name @Input("data-before", f, service, spec.BeforeData.GetValueOrDefault(f.Name), v => spec = spec with { BeforeData = With(spec.BeforeData, f.Name, v) })</label>
+                        }
+                    </div>
+                }
+                <h3 class="section">@L("Entonces: qué se comprueba", "Then: what is checked")</h3>
+                <label class="field">@L("Qué responde", "What it answers")
                     <select id="tf-status" value="@spec.Status" @onchange="@(e => spec = spec with { Status = int.Parse(e.Value?.ToString() ?? "204", System.Globalization.CultureInfo.InvariantCulture) })">
-                        <option value="204">@L("204 · hecho", "204 · done")</option>
+                        @if (spec.Trigger == ScenarioTestSpec.OnCreate)
+                        {
+                            <option value="201">@L("201 · creado", "201 · created")</option>
+                        }
+                        else
+                        {
+                            <option value="204">@L("204 · hecho", "204 · done")</option>
+                            <option value="404">@L("404 · no existe", "404 · it doesn't exist")</option>
+                        }
+                        <option value="400">@L("400 · un dato no es válido", "400 · some data isn't valid")</option>
                         <option value="422">@L("422 · una regla lo rechaza", "422 · a rule rejects it")</option>
-                        <option value="404">@L("404 · no existe", "404 · it doesn't exist")</option>
                     </select>
                 </label>
-                <div class="msg">@L("El «Dado» lo terminas tú: el test crea uno nuevo, y tienes que dejarlo como dice el escenario. Hasta entonces falla y dice qué falta.", "You finish the «Given»: the test creates a new one, and you have to leave it as the scenario says. Until then it fails, saying what's missing.")</div>
+                @if (spec.Trigger == ScenarioTestSpec.OnCreate && spec.Status >= 400)
+                {
+                    <label class="row" style="gap: 8px"><input type="checkbox" style="min-height: 0" checked="@spec.NotSaved" @onchange="e => spec = spec with { NotSaved = e.Value is true }" /> @L("No se guarda ninguno nuevo", "No new one is saved")</label>
+                }
+                else if (spec.Status != 404)
+                {
+                    <div class="test-grid">
+                        @foreach (var f in fields)
+                        {
+                            <label>@f.Name @Input("data-expect", f, service, spec.Expect.GetValueOrDefault(f.Name), v => spec = spec with { Expect = With(spec.Expect, f.Name, v) }, expect: true)</label>
+                        }
+                    </div>
+                }
             }
             else
             {
@@ -141,8 +220,61 @@
 
     private EntityDefinition? Entity => definition!.Entities.FirstOrDefault(e => e.Name == spec.Entity);
 
+    /// <summary>What the API takes of the entity: its values, and the ones of other tables as «one that exists».</summary>
+    private static IReadOnlyList<CodeField> Fields(ServiceDefinition service, EntityDefinition entity) => CodeWriter.EntityFields(service, entity);
+
+    // An input for a piece of data: a list for the ones with their values, what it points to for a reference, a text for the rest.
+    private RenderFragment Input(string mark, CodeField field, ServiceDefinition service, string? value, Action<object?> set, bool expect = false)
+    {
+        var reference = field.Property.ReplicaOf ?? field.Property.References;
+        List<(string Value, string Text)>? options = field.Property.Type == PropertyTypes.EnumType
+            ? [("", expect ? L("no se comprueba", "not checked") : L("el primero", "the first")), .. (service.Enums?.FirstOrDefault(e => e.Name == field.Property.Enum)?.Values ?? []).Select(v => (v, v))]
+            : reference is not null && expect ? [("", L("no se comprueba", "not checked")), (ScenarioTestWriter.Sent, L("el que se envió", "the one sent")), .. field.Property.Nullable ? new[] { ("null", L("ninguno", "none")) } : []]
+            : reference is not null ? [("", field.Property.Nullable ? L("ninguno", "none") : L("uno que existe", "one that exists")), .. field.Property.Nullable ? new[] { (ScenarioTestWriter.Existing, L("uno que existe", "one that exists")) } : [], (ScenarioTestWriter.Unknown, L("uno que no existe", "one that doesn't exist"))]
+            : expect && field.Property.Type == "guid" ? [("", L("no se comprueba", "not checked")), (ScenarioTestWriter.Sent, L("el que se envió", "the one sent"))]
+            : null;
+        if (reference is not null && value == ScenarioTestWriter.Existing && !field.Property.Nullable)
+        {
+            value = string.Empty;
+        }
+
+        // «sent» only makes sense when something is sent; as a text, it's shown as what it is.
+        var sent = value == ScenarioTestWriter.Sent && options is null;
+        return builder =>
+        {
+            if (options is not null)
+            {
+                builder.OpenElement(0, "select");
+                builder.AddAttribute(1, mark, field.Name);
+                builder.AddAttribute(2, "value", value ?? string.Empty);
+                builder.AddAttribute(3, "onchange", EventCallback.Factory.Create<ChangeEventArgs>(this, e => set(e.Value)));
+                foreach (var (v, text) in options)
+                {
+                    builder.OpenElement(4, "option");
+                    builder.SetKey(v);
+                    builder.AddAttribute(5, "value", v);
+                    builder.AddContent(6, text);
+                    builder.CloseElement();
+                }
+
+                builder.CloseElement();
+            }
+            else
+            {
+                builder.OpenElement(7, "input");
+                builder.AddAttribute(8, "type", "text");
+                builder.AddAttribute(9, mark, field.Name);
+                builder.AddAttribute(10, "placeholder", sent ? L("el que se envió", "the one sent") : expect ? L("no se comprueba", "not checked") : string.Empty);
+                builder.AddAttribute(11, "value", sent ? string.Empty : value);
+                builder.AddAttribute(12, "oninput", EventCallback.Factory.Create<ChangeEventArgs>(this, e => set(e.Value)));
+                builder.CloseElement();
+            }
+        };
+    }
+
     private string TriggerValue => spec.Trigger switch
     {
+        ScenarioTestSpec.OnCreate or ScenarioTestSpec.OnUpdate => $"{spec.Trigger}:{spec.Entity}",
         ScenarioTestSpec.OnEvent => "event:" + spec.Event,
         ScenarioTestSpec.OnApi => $"api:{spec.Entity}.{spec.Operation}",
         _ => "other",
@@ -163,10 +295,15 @@
         spec = parts[0] switch
         {
             "event" => spec with { Trigger = ScenarioTestSpec.OnEvent, Event = parts[1], Entity = spec.Entity ?? definition!.Entities.FirstOrDefault()?.Name },
-            "api" => spec with { Trigger = ScenarioTestSpec.OnApi, Entity = parts[1].Split('.')[0], Operation = parts[1].Split('.')[1] },
+            "create" or "update" => Same(parts[1]) with { Trigger = parts[0], Entity = parts[1], Status = parts[0] == "create" ? 201 : 204, NotSaved = false },
+            "api" => Same(parts[1].Split('.')[0]) with { Trigger = ScenarioTestSpec.OnApi, Entity = parts[1].Split('.')[0], Operation = parts[1].Split('.')[1], Status = 204 },
             _ => spec with { Trigger = ScenarioTestSpec.Other },
         };
     }
+
+    // What was typed for another entity isn't this one's.
+    private ScenarioTestSpec Same(string entity) => spec.Entity == entity && spec.Trigger != ScenarioTestSpec.OnEvent ? spec
+        : spec with { Data = Nothing, BeforeData = Nothing, Expect = Nothing, BeforeState = null, Before = false };
 
     private static Dictionary<string, string> With(IReadOnlyDictionary<string, string> data, string name, object? value) => new(data) { [name] = value?.ToString() ?? string.Empty };
 

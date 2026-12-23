@@ -57,15 +57,16 @@ public static partial class EntityCodeGen
             // --- shared / vertical slice ---
             ["EntityProperties"] = string.Join("\n\n", props.Select(p =>
                 $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p, types)}")),
-            ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types)).Where(l => l.Length > 0)),
+            ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types)).Where(l => l.Length > 0)
+                .Concat(props.Where(ValueRules.IsUnique).Select(p => $"        builder.HasIndex(e => e.{p.Name}).IsUnique();   // no two rows with the same one"))),
             ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}")),
             ["ResponseParameters"] = string.Join("\n", props.Select(p => $"    {PropertyTypes.ApiCSharp(p, types)} {p.Name},")),
             ["ResponseArguments"] = string.Join("\n", props.Select(p => $"            {PropertyTypes.ToApi(p, $"entity.{p.Name}", types)},")),
             ["SameDataAssertions"] = string.Join("\n", props.Select(p => $"        Assert.Equal(expected.{p.Name}, actual.{p.Name});")),
-            ["CreateAssignments"] = string.Join("\n", props.Select(p => $"            {p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}", types)},")),
-            ["UpdateAssignments"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, $"request.{p.Name}", types)};")),
-            ["RequestToEntity"] = string.Join("\n", props.Select(p => $"        {p.Name} = {PropertyTypes.FromRequest(p, p.Name, types)},")),
-            ["RequestApplyTo"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {PropertyTypes.FromRequest(p, p.Name, types)};")),
+            ["CreateAssignments"] = string.Join("\n", props.Select(p => $"            {p.Name} = {Stored(p, PropertyTypes.FromRequest(p, $"request.{p.Name}", types))},")),
+            ["UpdateAssignments"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {Stored(p, PropertyTypes.FromRequest(p, $"request.{p.Name}", types))};")),
+            ["RequestToEntity"] = string.Join("\n", props.Select(p => $"        {p.Name} = {Stored(p, PropertyTypes.FromRequest(p, p.Name, types))},")),
+            ["RequestApplyTo"] = string.Join("\n", props.Select(p => $"        entity.{p.Name} = {Stored(p, PropertyTypes.FromRequest(p, p.Name, types))};")),
             ["SampleArguments"] = string.Join(",\n", props.Select(p => $"        {p.Name}: {PropertyTypes.Sample(p, types, contract: true)}")),
             ["TestClient"] = features.Auth ? "factory.CreateAuthenticatedClient()" : "factory.CreateClient()",
 
@@ -80,7 +81,7 @@ public static partial class EntityCodeGen
                 .Concat(props.Where(p => p.IsObjectList && PropertyTypes.ValueObjectOf(p, types) is null).Select(p => ItemGuards(p, types)).Where(g => g.Length > 0))),
             ["ApplyAssignments"] = string.Join("\n", props.Select(p => p.IsList
                 ? $"        {p.Name} = [.. {Camel(p.Name)}];"
-                : $"        {p.Name} = {Camel(p.Name)};")),
+                : $"        {p.Name} = {Stored(p, Camel(p.Name))};")),
             ["CommandParameters"] = string.Join(", ", props.Select(p => $"{PropertyTypes.ToCSharp(p)} {p.Name}")),
             ["CommandArguments"] = string.Join(", ", props.Select(p => $"command.{p.Name}")),
             ["RequestToCommand"] = string.Join(", ", props.Select(p => PropertyTypes.FromRequest(p, $"request.{p.Name}", types))),
@@ -105,6 +106,12 @@ public static partial class EntityCodeGen
         var dependents = ModelRules.Dependents(definition, entity.Name, includeSelf: true, blockingOnly: true);
         var unlinks = Unlinks(definition, entity.Name);
         var unique = references.Where(r => r.IsOneToOne).ToList();
+        var values = entity.Properties.Where(ValueRules.IsUnique).ToList();
+        string Repeated(PropertyDefinition p, string value, string onRepeated) =>
+            $"        if ({value} is {{ }} {Camel(p.Name)}Given)\n        {{\n" +
+            $"            var {Camel(p.Name)}Stored = {Stored(p with { Nullable = false }, Camel(p.Name) + "Given")};\n" +
+            $"            if (await db.{entity.Plural}.AnyAsync(e => e.{p.Name} == {Camel(p.Name)}Stored && e.Id != id, cancellationToken))\n            {{\n{onRepeated}\n            }}\n        }}";
+        string Taken(PropertyDefinition p) => $"Ya hay un {entity.Name} con ese {p.Name}.";
         var operations = entity.Operations ?? [];
 
         string EntityType(string name) => clean
@@ -143,12 +150,14 @@ public static partial class EntityCodeGen
             // 1–1: another row can't point to the same target (checked before the database's unique index says so).
             ["UniqueChecks"] = string.Join("\n\n", unique.Select(r => r.Nullable
                 ? $"        if (request.{r.Name} is {{ }} {Camel(r.Name)}Value && await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == {Camel(r.Name)}Value && e.Id != id, cancellationToken))\n        {{\n            errors[\"{r.Name}\"] = [$\"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\"];\n        }}"
-                : $"        if (await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == request.{r.Name} && e.Id != id, cancellationToken))\n        {{\n            errors[\"{r.Name}\"] = [$\"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\"];\n        }}")),
-            ["UniqueParameters"] = string.Join(", ", unique.Select(r => $"{PropertyTypes.ToCSharp(r)} {Camel(r.Name)}")),
-            ["UniqueArguments"] = string.Join(", ", unique.Select(r => $"command.{r.Name}")),
+                : $"        if (await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == request.{r.Name} && e.Id != id, cancellationToken))\n        {{\n            errors[\"{r.Name}\"] = [$\"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\"];\n        }}")
+                .Concat(values.Select(p => Repeated(p, $"request.{p.Name}", $"                errors[\"{p.Name}\"] = [\"{Taken(p)}\"];")))),
+            ["UniqueParameters"] = string.Join(", ", unique.Concat(values).Select(r => $"{PropertyTypes.ToCSharp(r)} {Camel(r.Name)}")),
+            ["UniqueArguments"] = string.Join(", ", unique.Concat(values).Select(r => $"command.{r.Name}")),
             ["UniqueQueries"] = string.Join("\n\n", unique.Select(r => r.Nullable
                 ? $"        if ({Camel(r.Name)} is {{ }} {Camel(r.Name)}Value && await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == {Camel(r.Name)}Value && e.Id != id, cancellationToken))\n        {{\n            return \"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\";\n        }}"
-                : $"        if (await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == {Camel(r.Name)} && e.Id != id, cancellationToken))\n        {{\n            return \"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\";\n        }}")),
+                : $"        if (await db.{entity.Plural}.AnyAsync(e => e.{r.Name} == {Camel(r.Name)} && e.Id != id, cancellationToken))\n        {{\n            return \"Ya hay un {entity.Name} para ese {r.References} (relación 1–1).\";\n        }}")
+                .Concat(values.Select(p => Repeated(p, Camel(p.Name), $"                return \"{Taken(p)}\";")))),
 
             // GET /api/v1/<entities>?customerId=…: the rows of one parent (the "N" of a 1–N, or the one of a 1–1).
             // N–M: ?tagId=… (the rows whose list has it).
@@ -419,8 +428,13 @@ public static partial class EntityCodeGen
         definition.Entities.FirstOrDefault(e => e.Name == entity)?.Plural ?? PropertyTypes.Pluralize(entity);
 
     /// <summary>Named arguments of a sample request for the API tests.</summary>
+    /// <summary>The value as it's stored: a unique email in lower case and without spaces around, so Ana@ and ana@ are the same.</summary>
+    private static string Stored(PropertyDefinition p, string value) =>
+        ValueRules.IsUnique(p) && p.Rules!.Format == TextFormats.Email ? $"{value}{(p.Nullable ? "?" : string.Empty)}.Trim().ToLowerInvariant()" : value;
+
     private static string TestSample(IEnumerable<PropertyDefinition> properties, IReadOnlyList<ItemTypeDefinition>? types, bool changed = false, string? unchanged = null) =>
-        string.Join(",\n", properties.Select(p => $"        {p.Name}: {(p.References is null ? PropertyTypes.Sample(p, types, contract: true, changed: changed && p.Name != unchanged) : p.IsList ? "[]" : p.Nullable ? "null" : $"await Create{p.References}Async(client)")}"));
+        string.Join(",\n", properties.Select(p => $"        {p.Name}: {(ValueRules.IsUnique(p) && !(changed && p.Nullable) ? PropertyTypes.UniqueSample(p, "Interlocked.Increment(ref samples)", changed)
+            : p.References is null ? PropertyTypes.Sample(p, types, contract: true, changed: changed && p.Name != unchanged) : p.IsList ? "[]" : p.Nullable ? "null" : $"await Create{p.References}Async(client)")}"));
 
     /// <summary>Entities a sample of <paramref name="entity"/> needs created first, dependencies before dependents.</summary>
     private static List<string> RequiredReferenceClosure(ServiceDefinition definition, EntityDefinition entity)
@@ -469,7 +483,7 @@ public static partial class EntityCodeGen
             ["DomainUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Domain.{e.Plural};")),
             ["InfrastructureUsings"] = string.Join("\n", entities.Select(e => $"using {service}.Infrastructure.Persistence.{e.Plural};")),
             ["RepositoryRegistrations"] = string.Join("\n", entities.Select(e => $"        services.AddScoped<I{e.Name}Repository, {e.Name}Repository>();")
-                .Concat(entities.Where(e => e.References.Any() || e.Links.Any() || ReplicaChecks(definition, e).Count > 0 || Unlinks(definition, e.Name).Count > 0
+                .Concat(entities.Where(e => e.References.Any() || e.Links.Any() || e.Properties.Any(ValueRules.IsUnique) || ReplicaChecks(definition, e).Count > 0 || Unlinks(definition, e.Name).Count > 0
                                             || ModelRules.Dependents(definition, e.Name, includeSelf: true, blockingOnly: true).Count > 0).Select(e =>
                     $"        services.AddScoped<global::{service}.Application.{e.Plural}.I{e.Name}Integrity, global::{service}.Infrastructure.Persistence.{e.Plural}.{e.Name}Integrity>();"))
                 .Concat(clean ? entities.Select(e => $"        services.AddScoped<global::{service}.Application.{e.Plural}.I{e.Name}Lister, global::{service}.Infrastructure.Persistence.{e.Plural}.{e.Name}Lister>();") : [])

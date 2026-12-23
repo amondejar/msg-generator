@@ -330,6 +330,11 @@
                                 <label class="field">@L("Máximo", "Maximum")<input type="number" step="any" @bind="max" /></label>
                             </div>
                         }
+                        @if (ruled.Properties.FirstOrDefault(p => p.Name == property) is { } single && ValueRules.CanBeUnique(single))
+                        {
+                            <label class="check"><input type="checkbox" @bind="unique" /> <span>@L("No se puede repetir (único)", "It can't be repeated (unique)")</span></label>
+                            <span class="hint">@L("Se comprueba antes de guardar y lo asegura un índice único en la base de datos. Un email se guarda en minúsculas.", "Checked before saving, and ensured by a unique index in the database. An email is stored in lower case.")</span>
+                        }
                         <span class="hint">@L("Se comprueba en la API (400), en el dominio y en la base de datos; los tests generados se ajustan solos.", "Checked by the API (400), the domain and the database; generated tests adjust themselves.")</span>
                     }
                     break;
@@ -392,7 +397,7 @@
                         {
                             <div class="field">@L("Qué datos copia", "Which fields it copies")
                                 <div class="row chips">
-                                    @foreach (var p in copied.Properties.Where(p => ChangeDesign.BasicTypes.Any(t => t.Type == p.Type) && p.References is null))
+                                    @foreach (var p in copied.Properties.Where(p => (ChangeDesign.BasicTypes.Any(t => t.Type == p.Type) || p.Type == PropertyTypes.EnumType) && p.References is null))
                                     {
                                         <button type="button" class="chip @(fields.Contains(p.Name) ? "on" : null)" aria-pressed="@(fields.Contains(p.Name) ? "true" : "false")" @onclick="() => ToggleField(p.Name)">@p.Name</button>
                                     }
@@ -521,6 +526,7 @@
     private string? shown;
     private bool messaging = true, publish;
     private int? minLength, maxLength;
+    private bool unique;
     private decimal? min, max;
     private readonly List<FieldRows.Row> rows = [];
     private readonly HashSet<string> from = new(StringComparer.Ordinal);
@@ -573,6 +579,7 @@
         .. (CurrentService?.Enums.Keys ?? []).Select(e => (e, L($"{e} (lista)", $"{e} (list)"))),
         .. (CurrentService?.ValueObjects ?? []).Where(v => v != name).Select(v => (v, L($"{v} (valor compuesto)", $"{v} (composite value)"))),
         .. Entities.Where(e => e.Name != name).Select(e => (e.Name, L($"{e.Name} (referencia)", $"{e.Name} (reference)"))),
+        .. (CurrentService?.Replicas ?? []).Where(r => Entities.All(e => e.Name != r)).Select(r => (r, L($"{r} (de otro servicio)", $"{r} (from another service)"))),
     ];
 
     private bool NeedsService(string k) => k != "service" && Services.Count == 0;
@@ -606,6 +613,7 @@
         editing = removing = null;
         name = folder = values = to = newState = format = raw = stateName = string.Empty;
         minLength = maxLength = null;
+        unique = false;
         min = max = null;
         messaging = true;
         publish = false;
@@ -700,6 +708,7 @@
                 maxLength = Number(Option("--max-length"));
                 min = Amount(Option("--min"));
                 max = Amount(Option("--max"));
+                unique = w.Contains("--unique");
                 break;
             case "publish":
                 entity = Word(3);
@@ -806,6 +815,7 @@
                 if (minLength is { } a) options.Add($"--min-length {a}");
                 if (maxLength is { } b) options.Add($"--max-length {b}");
                 if (format.Length > 0) options.Add($"--format {format}");
+                if (unique) options.Add("--unique");
                 return options.Count == 0 ? null : $"stratum rule set {entity}.{property} {string.Join(" ", options)}";
             case "publish":
                 return $"stratum events on {entity}";

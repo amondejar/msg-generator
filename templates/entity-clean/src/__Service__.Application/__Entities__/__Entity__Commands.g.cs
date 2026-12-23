@@ -21,7 +21,7 @@ public sealed record Delete{{Entity}}(Guid Id) : ICommand<bool>;
 
 public sealed partial class Create{{Entity}}Handler(
     I{{Entity}}Repository repository,
-    // @stratum:if hasReferences
+    // @stratum:if requestChecks
     I{{Entity}}Integrity integrity,
     // @stratum:end
     IUnitOfWork unitOfWork)
@@ -54,7 +54,7 @@ public sealed partial class Create{{Entity}}Handler(
 
 public sealed partial class Update{{Entity}}Handler(
     I{{Entity}}Repository repository,
-    // @stratum:if hasReferences
+    // @stratum:if requestChecks
     I{{Entity}}Integrity integrity,
     // @stratum:end
     IUnitOfWork unitOfWork)

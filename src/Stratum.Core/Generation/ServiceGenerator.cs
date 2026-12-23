@@ -221,8 +221,10 @@ public static class ServiceGenerator
             "hasReferences" => hasReferences,
             "hasRequiredReferences" => entity.References.Any(p => !p.Nullable),
             "referenced" => referenced,
-            "hasUnique" => entity.References.Any(p => p.IsOneToOne),
-            "relations" => hasReferences || referenced || unlinks,
+            "hasUnique" => entity.References.Any(p => p.IsOneToOne) || entity.Properties.Any(ValueRules.IsUnique),
+            "requestChecks" => hasReferences || entity.Properties.Any(ValueRules.IsUnique),   // Create and Update can answer 400
+            "uniqueValues" => entity.Properties.Any(ValueRules.IsUnique),
+            "relations" => hasReferences || referenced || unlinks || entity.Properties.Any(ValueRules.IsUnique),
             "unlinks" => unlinks,
             "hasLinks" => entity.Links.Any(),
             "deleteChecks" => referenced || unlinks,

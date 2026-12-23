@@ -30,8 +30,14 @@ public sealed record PropertyRules
     /// <summary>Numbers: the largest value allowed.</summary>
     public decimal? Max { get; init; }
 
+    /// <summary>
+    /// Texts and whole numbers of an entity: no other row can have the same value (0.97). Checked before saving (422 in
+    /// clean-ddd, 400 in vertical slice) and by a unique index in the database. A unique email is stored in lower case.
+    /// </summary>
+    public bool? Unique { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsEmpty => MinLength is null && MaxLength is null && Format is null && Pattern is null && Example is null && Min is null && Max is null;
+    public bool IsEmpty => Unique is null && MinLength is null && MaxLength is null && Format is null && Pattern is null && Example is null && Min is null && Max is null;
 
     /// <summary>Null when nothing is set (so stratum.json doesn't get an empty "rules").</summary>
     public PropertyRules? OrNull() => IsEmpty ? null : this;
@@ -60,6 +66,11 @@ public static class ValueRules
         return property.Rules?.MaxLength ?? PropertyTypes.DefaultStringLength;
     }
 
+    /// <summary>A value only one row of the entity can have.</summary>
+    public static bool IsUnique(PropertyDefinition p) => p.Rules?.Unique == true && CanBeUnique(p);
+
+    public static bool CanBeUnique(PropertyDefinition p) => p.References is null && !p.IsList && p.Type is "string" or "int" or "long";
+
     public static bool IsText(PropertyDefinition p) => !p.IsList && p.Type == "string" && p.References is null;
 
     public static bool IsNumber(PropertyDefinition p) => !p.IsList && p.Type is "int" or "long" or "decimal";
@@ -84,6 +95,11 @@ public static class ValueRules
         if (!number && (r.Min is not null || r.Max is not null))
         {
             yield return $"{where}: el mínimo y el máximo son para números (int, long, decimal), no para {Describe(p)}.";
+        }
+
+        if (r.Unique == true && !CanBeUnique(p))
+        {
+            yield return $"{where}: «único» es para textos (string) y números enteros (int, long), no para {Describe(p)}.";
         }
 
         if (r.MinLength is < 0 || r.MaxLength is < 1 || r.MaxLength > MaxTextLength)
@@ -202,6 +218,11 @@ public static class ValueRules
         {
             parts.Add(r.Min is { } low && r.Max is { } high ? $"entre {Number(low)} y {Number(high)}"
                 : r.Min is { } onlyLow ? $"mínimo {Number(onlyLow)}" : $"máximo {Number(r.Max!.Value)}");
+        }
+
+        if (r?.Unique == true)
+        {
+            parts.Add("único");
         }
 
         return string.Join(", ", parts);

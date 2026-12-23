@@ -10,9 +10,11 @@ public sealed record ScenarioTestSpec
 {
     public const string OnEvent = "event";
     public const string OnApi = "api";
+    public const string OnCreate = "create";
+    public const string OnUpdate = "update";
     public const string Other = "other";
 
-    /// <summary>What the "Cuando" is: an event arrives, an action is asked to the API, or something else (written by hand).</summary>
+    /// <summary>What the "Cuando" is: an event arrives; one is created, changed or asked an action through the API; or something else (written by hand).</summary>
     public string Trigger { get; init; } = Other;
 
     /// <summary>The event ("BookingConfirmed") and its data, as a person writes it; the ones not here get a sample.</summary>
@@ -44,7 +46,13 @@ public sealed record ScenarioTestSpec
     /// <summary>None is there afterwards.</summary>
     public bool None { get; init; }
 
-    /// <summary>API: the action, and the answer (204, 404, 422).</summary>
+    /// <summary>API: the state it's in before the action (the test takes it there with its other actions).</summary>
+    public string? BeforeState { get; init; }
+
+    /// <summary>API: when creating, nothing new is saved.</summary>
+    public bool NotSaved { get; init; }
+
+    /// <summary>API: the action, and the answer (201, 204, 400, 404, 422).</summary>
     public string? Operation { get; init; }
 
     public int Status { get; init; } = 204;
@@ -94,15 +102,9 @@ public static partial class ScenarioTestWriter
         ArgumentNullException.ThrowIfNull(scenario);
         var text = scenario.Title + "\n" + scenario.Body;
         var folded = UserStories.Fold(text).ToLowerInvariant();
-        var operation = definition.Entities.SelectMany(e => (e.Operations ?? []).Select(o => (Entity: e, Operation: o)))
-            .FirstOrDefault(x => Regex.IsMatch(folded, @"\b(422|404|409)\b") && Similar(x.Operation.Name, folded));
-        if (operation.Operation is not null)
+        if (SuggestApi(definition, scenario) is { } api)
         {
-            return new ScenarioTestSpec
-            {
-                Trigger = ScenarioTestSpec.OnApi, Entity = operation.Entity.Name, Operation = operation.Operation.Name,
-                Status = int.Parse(Regex.Match(folded, @"\b(422|404|409)\b").Value, CultureInfo.InvariantCulture),
-            };
+            return api;
         }
 
         var chosen = (definition.Subscriptions ?? []).Where(s => s.HasHandler)
@@ -334,32 +336,10 @@ public static partial class ScenarioTestWriter
                 }
             }
         }
-        else if (spec.Trigger == ScenarioTestSpec.OnApi && entity is not null && spec.Operation is not null)
+        else if (spec.Trigger is ScenarioTestSpec.OnCreate or ScenarioTestSpec.OnUpdate or ScenarioTestSpec.OnApi && entity is not null)
         {
-            var operation = entity.Operations?.FirstOrDefault(o => o.Name == spec.Operation) ?? throw new StratumException($"{entity.Name} no tiene la acción {spec.Operation}.");
-            Values(entity);
-            usings.Add("System.Net");
-            body.Append("        using var client = factory.CreateClient();\n");
-            var created = EntityCodeGen.Camel(entity.Name);
-            body.Append($"        var {created} = ").Append(CodeWriter.New(definition, entity, f => Data(f.Property, f.Name, spec.BeforeData, Initial(definition, entity, f)), "        ")).Append($";\n        await SaveAsync({created});\n");
-            Use("SaveAsync");
-            body.Append($"        Assert.Fail({CodeWriter.Quote($"Test por completar: deja {entity.Name} como dice el «Dado» (con sus acciones: por la API, o antes de guardarlo). Después, quita esta línea.")});\n");
-            body.Append('\n');
-            Comment(whenAt < 0 ? [] : thenAt < 0 ? steps.Skip(whenAt) : steps.Skip(whenAt).Take(thenAt - whenAt));
-            var url = $"new Uri($\"/api/v1/{EntityCodeGen.Kebab(entity.Plural)}/{{{created}.Id}}/{EntityCodeGen.Kebab(operation.Name)}\", UriKind.Relative)";
-            if (operation.Parameters.Count == 0)
-            {
-                body.Append($"        var response = await client.PostAsync({url}, null);\n");
-            }
-            else
-            {
-                usings.AddRange(["System.Net.Http.Json", Of($"{operation.Name}{entity.Name}Request")]);
-                body.Append($"        var response = await client.PostAsJsonAsync({url},\n            new {operation.Name}{entity.Name}Request({string.Join(", ", operation.Parameters.Select(p => $"{p.Name}: {PropertyTypes.Sample(p, definition.Types, contract: true)}"))}));\n");
-            }
-
-            body.Append('\n');
-            Comment(thenAt < 0 ? [] : steps.Skip(thenAt));
-            body.Append($"        Assert.Equal(HttpStatusCode.{(System.Net.HttpStatusCode)spec.Status}, response.StatusCode);\n");
+            body.Clear();
+            WriteApi(definition, entity ?? throw new StratumException("Elige la entidad."), spec, steps, new ApiParts(body, usings, helpers, pending, type => Of(type)));
         }
         else
         {
@@ -389,7 +369,7 @@ public static partial class ScenarioTestWriter
         }
 
         var context = $"{definition.Service.Name}DbContext";
-        if (helpers.Count > 0)
+        if (helpers.Any(h => h is not ("CreateAsync" or "samples")))
         {
             usings.AddRange([Of(context), "Microsoft.Extensions.DependencyInjection"]);
         }
@@ -399,7 +379,7 @@ public static partial class ScenarioTestWriter
             usings.AddRange(["System.Linq.Expressions", "Microsoft.EntityFrameworkCore"]);
         }
 
-        var missing = helpers.Distinct().Where(h => existing is null || !Regex.IsMatch(existing, $@"\b{h}<|\b{h}\(object")).Select(h => Helper(h, context)).ToList();
+        var missing = helpers.Distinct().Where(h => existing is null || !Regex.IsMatch(existing, h == "samples" ? @"\bint samples\b" : $@"\b{h}<|\b{h}\(object")).Select(h => Helper(h, context)).ToList();
         string text;
         if (existing is null)
         {
@@ -416,7 +396,7 @@ public static partial class ScenarioTestWriter
 
             // The test after the other tests and before the helpers; a new helper, at the end.
             var lines = existing.Split('\n').ToList();
-            var helper = lines.FindIndex(l => l.StartsWith("    private ", StringComparison.Ordinal) && l.Contains('(', StringComparison.Ordinal) && !l.TrimEnd().EndsWith(';'));
+            var helper = lines.FindIndex(l => l == "    private static int samples;" || l.StartsWith("    private ", StringComparison.Ordinal) && l.Contains('(', StringComparison.Ordinal) && !l.TrimEnd().EndsWith(';'));
             while (helper > 0 && lines[helper - 1].StartsWith("    /", StringComparison.Ordinal))
             {
                 helper--;
@@ -459,6 +439,16 @@ public static partial class ScenarioTestWriter
 
     private static string Helper(string name, string context) => name switch
     {
+        "samples" => "    // Para los datos que no se pueden repetir.\n    private static int samples;",
+        "CreateAsync" => """
+                // Crea uno por la API y devuelve su dirección.
+                private static async Task<Uri> CreateAsync<T>(HttpClient client, string path, T request)
+                {
+                    using var response = await client.PostAsJsonAsync(new Uri(path, UriKind.Relative), request);
+                    Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+                    return Assert.IsType<Uri>(response.Headers.Location);
+                }
+            """,
         "DeliverAsync" => $$"""
                 // El evento, como lo entregaría el consumidor (en los tests no hay broker), y el guardado que haría el inbox.
                 private async Task DeliverAsync<THandler, TEvent>(TEvent integrationEvent)
@@ -491,14 +481,6 @@ public static partial class ScenarioTestWriter
                 }
             """,
     };
-
-    private static bool Similar(string operation, string folded) =>
-        operation switch
-        {
-            "Retry" => folded.Contains("reintent", StringComparison.Ordinal),
-            _ => folded.Contains(UserStories.Fold(operation).ToLowerInvariant(), StringComparison.Ordinal)
-                || Words.Any(w => folded.Contains(w.Word, StringComparison.Ordinal) && w.Event.Length > 4 && w.Event.StartsWith(operation[..Math.Min(5, operation.Length)], StringComparison.OrdinalIgnoreCase)),
-        };
 
     private static string Pascal(string text) =>
         string.Concat(NotWord().Split(UserStories.Fold(text)).Where(w => w.Length > 0).Select((w, i) =>

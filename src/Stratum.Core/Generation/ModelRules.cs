@@ -418,6 +418,9 @@ public static partial class ModelRules
             .SelectMany(e => e.Properties.SelectMany(p => ValueRules.Problems(p, e.Name))
                 .Concat((e.Operations ?? []).SelectMany(o => o.Parameters.SelectMany(p => ValueRules.Problems(p, $"{e.Name}.{o.Name}")))))
             .Concat((definition.Types ?? []).SelectMany(t => t.Properties.SelectMany(p => ValueRules.Problems(p, t.Name))))
+            .Concat((definition.Types ?? []).SelectMany(t => t.Properties.Select(p => (Owner: t.Name, Property: p)))
+                .Concat(definition.Entities.SelectMany(e => (e.Operations ?? []).SelectMany(o => o.Parameters.Select(p => (Owner: $"{e.Name}.{o.Name}", Property: p)))))
+                .Where(x => x.Property.Rules?.Unique == true).Select(x => $"{x.Owner}.{x.Property.Name}: «único» es para los datos de una entidad."))
             .ToList();
         if (problems.Count > 0)
         {

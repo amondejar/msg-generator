@@ -35,7 +35,7 @@ public sealed class PropertyDraft
         return type switch
         {
             "string" => (rules with { Min = null, Max = null }).OrNull(),
-            "int" or "long" or "decimal" => (rules with { MinLength = null, MaxLength = null, Format = null, Pattern = null, Example = null }).OrNull(),
+            "int" or "long" or "decimal" => (rules with { MinLength = null, MaxLength = null, Format = null, Pattern = null, Example = null, Unique = type == "decimal" ? null : rules.Unique }).OrNull(),
             _ => null,
         };
     }

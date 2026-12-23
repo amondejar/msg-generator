@@ -18,7 +18,7 @@ public interface I{{Entity}}Integrity
     // @stratum:end
     // @stratum:if hasUnique
 
-    /// <summary>A 1–1 relation is already taken by another {{Entity}} (null for a new one).</summary>
+    /// <summary>A 1–1 relation or a unique value is already taken by another {{Entity}} (id: null for a new one).</summary>
     Task<string?> DuplicateReferenceAsync(Guid? id, {{UniqueParameters}}, CancellationToken cancellationToken);
     // @stratum:end
     // @stratum:if referenced

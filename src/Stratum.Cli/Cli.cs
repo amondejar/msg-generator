@@ -5960,7 +5960,7 @@ internal static partial class Cli
     private static int RuleCommand(string[] args, TextWriter output)
     {
         const string usage = "Uso: stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none] " +
-                             "[--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad>  [--path <servicio>] [--dry-run]";
+                             "[--pattern <regex>] [--example <valor>] [--min N] [--max N] [--unique | --no-unique] | clear <Entidad|Tipo>.<Propiedad>  [--path <servicio>] [--dry-run]";
         if (args.Length == 0 || args[0] is not ("list" or "set" or "clear"))
         {
             throw new StratumException(usage);
@@ -5977,6 +5977,9 @@ internal static partial class Cli
             {
                 case "--path": path = Value(args, ref i, args[i]); break;
                 case "--dry-run": dryRun = true; break;
+                case "--unique" or "--no-unique":
+                    given["--unique"] = args[i] == "--unique" ? "yes" : "no";
+                    break;
                 case "--min-length" or "--max-length" or "--format" or "--pattern" or "--example" or "--min" or "--max":
                     given[args[i]] = Value(args, ref i, args[i]);
                     break;
@@ -6048,6 +6051,7 @@ internal static partial class Cli
                 Example = Text("--example", existing.Example),
                 Min = given.ContainsKey("--min") ? given["--min"] is "none" ? null : Dec("--min") : existing.Min,
                 Max = given.ContainsKey("--max") ? given["--max"] is "none" ? null : Dec("--max") : existing.Max,
+                Unique = given.TryGetValue("--unique", out var one) ? one == "yes" ? true : null : existing.Unique,
             };
         }
 
@@ -6062,7 +6066,7 @@ internal static partial class Cli
         if (!dryRun && plan.Changes.Any(c => c.Path.EndsWith("Configuration.g.cs", StringComparison.Ordinal)))
         {
             output.WriteLine();
-            output.WriteLine("La longitud de la columna cambia: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
+            output.WriteLine("Cambia la columna o su índice: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
         }
 
         return 0;

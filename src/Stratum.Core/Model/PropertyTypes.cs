@@ -300,6 +300,33 @@ public static partial class PropertyTypes
         return text.Length > max && r.Format is null ? text[..max] : text;
     }
 
+    /// <summary>
+    /// The sample of a unique property in the generated tests: C# that gives another value every time it runs
+    /// (<paramref name="counter"/>, an expression that counts). With a pattern there's no telling: the plain sample.
+    /// </summary>
+    public static string UniqueSample(PropertyDefinition property, string counter, bool changed = false)
+    {
+        ArgumentNullException.ThrowIfNull(property);
+        if (property.Type != "string")
+        {
+            var from = property.Rules?.Min is { } low ? decimal.Ceiling(low) : 0;
+            var n = from == 0 ? counter : $"{ValueRules.Number(from)} + {counter}";
+            return property.Type == "long" ? $"(long)({n})" : n;
+        }
+
+        if (property.Rules?.Pattern is not null)
+        {
+            return CSharpString(TextSample(property, changed));
+        }
+
+        var text = TextSample(property, changed);
+        var at = property.Rules?.Format == TextFormats.Email ? text.IndexOf('@', StringComparison.Ordinal) : text.Length;
+        var room = ValueRules.MaxLength(property) - text.Length;
+        var head = room < 4 && at > 4 - room ? text[..(at - (4 - room))] : text[..at];
+        var quoted = CSharpString(head + "\u0001" + text[at..]).Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
+        return "$" + quoted.Replace("\u0001", "{" + counter + "}", StringComparison.Ordinal);
+    }
+
     /// <summary>A number inside the range of the property ("1", "2.25"…), invariant culture, no suffix.</summary>
     public static string NumberSample(PropertyDefinition property, bool changed = false)
     {

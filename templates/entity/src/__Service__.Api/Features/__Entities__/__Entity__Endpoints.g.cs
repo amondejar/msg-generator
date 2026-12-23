@@ -124,7 +124,7 @@ public static partial class {{Entity}}Endpoints
     }
     // @stratum:end
 
-    // @stratum:if hasReferences
+    // @stratum:if requestChecks
     private static async Task<Results<CreatedAtRoute<{{Entity}}Response>, ValidationProblem>> Create(
     // @stratum:else
     private static async Task<CreatedAtRoute<{{Entity}}Response>> Create(
@@ -161,7 +161,7 @@ public static partial class {{Entity}}Endpoints
         return TypedResults.CreatedAtRoute({{Entity}}Response.From(entity), "Get{{Entity}}", new { id = entity.Id });
     }
 
-    // @stratum:if hasReferences
+    // @stratum:if requestChecks
     private static async Task<Results<NoContent, NotFound, ValidationProblem>> Update(
     // @stratum:else
     private static async Task<Results<NoContent, NotFound>> Update(
@@ -294,7 +294,7 @@ public static partial class {{Entity}}Endpoints
     // @stratum:end
     // @stratum:if hasUnique
 
-    /// <summary>400 when a 1–1 relation is already taken by another row (instead of a unique index error).</summary>
+    /// <summary>400 when a 1–1 relation or a unique value is already taken by another row (instead of a unique index error).</summary>
     private static async Task<ValidationProblem?> DuplicateReferencesAsync(
         Guid? id, {{Entity}}Request request, {{Service}}DbContext db, CancellationToken cancellationToken)
     {

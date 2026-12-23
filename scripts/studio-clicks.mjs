@@ -427,6 +427,15 @@ try {
     await drawer.waitFor();
     check(await drawer.locator("#tf-trigger").inputValue() === "event:OrderCreated", `it proposes ${await drawer.locator("#tf-trigger").inputValue()}`);
     check(await drawer.locator("[data-expect=Message]").inputValue() === "Pedido", "it doesn't propose what the scenario says");
+    // The same form for something asked to the API: its data, what it answers and what it's checked (nothing is saved).
+    await drawer.locator("#tf-trigger").selectOption("create:Notice");
+    await drawer.locator("[data-event=Message]").fill("Hola");
+    await drawer.locator("[data-expect=Message]").fill("Hola");
+    check(await drawer.locator("#tf-status").inputValue() === "201", "creating something doesn't answer 201");
+    await until(async () => (await drawer.locator(".written").textContent()).includes('PostAsJsonAsync(new Uri("/api/v1/notices"'), "the test of the API isn't written");
+    await drawer.getByRole("button", { name: "Cancelar" }).click();
+    await button("Crear el test de Un pedido nuevo avisa").click();
+    await drawer.waitFor();
     await drawer.locator("[data-event=Number]").fill("P-7");
     await saveButton.click();
     await drawer.waitFor({ state: "detached" });

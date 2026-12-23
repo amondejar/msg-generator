@@ -433,6 +433,17 @@ GD_TEST="$(cat "$GD/notices/tests/Notices.Api.Tests/Changes/Cam01Tests.cs")"
   && grep -q "ExistsAsync(Guid orderId" "$GD/notices/src/Notices.Infrastructure/Persistence/Notices/NoticeRepository.cs" \
   && pass "stratum handler and change test: written from a form, never over your code" \
   || { echo "$GD_MISSING"; echo "$GD_AGAIN"; echo "$GD_HANDLER"; echo "$GD_TEST"; fail "handler and test guides (0.95)"; }
+# 0.97: a value that can't be repeated, and the test of a scenario that starts at the API.
+"${MSG[@]}" add entity Customer --props "Name:string, Email:string" --path "$GD/notices" >/dev/null
+"${MSG[@]}" rule set Customer.Email --format email --unique --path "$GD/notices" >/dev/null
+printf '\n%s' "## R2 · Email único\n\n**Servicio:** notices\n\nCUANDO se crea un cliente con un email repetido, EL SISTEMA DEBE rechazarlo.\n\n\`\`\`gherkin\nEscenario: Un email repetido se rechaza\n  Dado un cliente con el email ana@correo.com\n  Cuando se crea otro cliente con el email ANA@correo.com\n  Entonces la API responde 422 y no se guarda\n\`\`\`\n" | sed 's/\\n/\n/g' >> "$(ls -d "$GD/docs/cambios/"CAM-01-*)/requisitos.md"
+"${MSG[@]}" change test CAM-01 "Un email repetido se rechaza" --apply --path "$GD" >/dev/null
+UQ_TEST="$(cat "$GD/notices/tests/Notices.Api.Tests/Changes/Cam01Tests.cs")"
+[[ "$UQ_TEST" == *'Email: "ANA@correo.com"'* && "$UQ_TEST" == *'HttpStatusCode.UnprocessableEntity'* && "$UQ_TEST" != *'Assert.Fail'* ]] \
+  && grep -q 'HasIndex(e => e.Email).IsUnique()' "$GD/notices/src/Notices.Infrastructure/Persistence/Customers/CustomerConfiguration.g.cs" \
+  && grep -q 'DuplicateReferenceAsync' "$GD/notices/src/Notices.Application/Customers/CustomerCommands.g.cs" \
+  && pass "a unique value, and the test of a scenario of the API" \
+  || { echo "$UQ_TEST"; fail "unique values and API tests (0.97)"; }
 # 0.96: undoing an applied change: the system exactly as it was; your code, only with --force, and a copy of it kept.
 un_files() { (cd "$GD" && find . -type f ! -path './docs/*' ! -path '*/bin/*' ! -path '*/obj/*' | LC_ALL=C sort | xargs md5sum); }
 "${MSG[@]}" change new "Clientes" --services clients --path "$GD" >/dev/null

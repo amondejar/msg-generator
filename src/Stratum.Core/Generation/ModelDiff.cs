@@ -326,7 +326,7 @@ public static class ModelDiff
                 else if (!Equals(property.Rules, current.Rules) || property.Unique != current.Unique || property.OnDelete != current.OnDelete)
                 {
                     changes.Add(new($"cambia las reglas de {old.Name}.{property.Name}", Database: property.Unique != current.Unique || property.OnDelete != current.OnDelete
-                        || property.Rules?.MaxLength != current.Rules?.MaxLength));
+                        || property.Rules?.MaxLength != current.Rules?.MaxLength || (property.Rules?.Unique == true) != (current.Rules?.Unique == true)));
                 }
             }
 
