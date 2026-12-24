@@ -25,6 +25,19 @@ public static class BuildDiagnostics
             || buildOutput.Contains("is locked by", StringComparison.OrdinalIgnoreCase)
             || buildOutput.Contains("bloqueado por", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// The packages of the project (obj/project.assets.json) were restored by a newer .NET SDK than the one building it:
+    /// it stops with a NullReferenceException that says nothing (MSB4018 in ResolvePackageAssets).
+    /// </summary>
+    public static bool IsMixedSdk(string? buildOutput) =>
+        buildOutput is not null
+        && buildOutput.Contains("NullReferenceException", StringComparison.Ordinal)
+        && (buildOutput.Contains("NuGet.ProjectModel.LockFile", StringComparison.Ordinal) || buildOutput.Contains("ResolvePackageAssets", StringComparison.Ordinal));
+
+    public const string MixedSdkEs = "sus paquetes se restauraron con otra versión de .NET. Límpialo (Ejecutar › Compilar y tests › Limpiar bin y obj, o stratum clean en la carpeta del sistema) y vuelve a intentarlo.";
+
+    public const string MixedSdkEn = "its packages were restored with another version of .NET. Clean it (Run › Build and tests › Clean bin and obj, or stratum clean in the system's folder) and try again.";
+
     /// <summary>The distinct compiler and MSBuild errors of a build output ("file(line,col): error CS1061: ..."), first first.</summary>
     public static IReadOnlyList<string> Errors(string? buildOutput, int max = 10)
     {
@@ -69,6 +82,11 @@ public static class BuildDiagnostics
     /// </summary>
     public static (string Es, string En) Explain(string service, int exitCode, string buildOutput)
     {
+        if (IsMixedSdk(buildOutput))
+        {
+            return ($"{service}: {MixedSdkEs}", $"{service}: {MixedSdkEn}");
+        }
+
         if (IsLocked(buildOutput))
         {
             return (

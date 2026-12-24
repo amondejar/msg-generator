@@ -11,6 +11,9 @@ public enum ChangeNextKind
     Test,
     Check,
     Archive,
+
+    /// <summary>Something doesn't build after applying the change (it comes before anything else).</summary>
+    Build,
 }
 
 /// <summary>The next thing to do in a change: what, in which tab and, when it's a file of yours, which one.</summary>

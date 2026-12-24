@@ -117,6 +117,10 @@ internal sealed class McpTools(string root, string? packageSource)
             "Ejecuta los comandos de ## Modelo de diseno.md, cada uno en su servicio: sin apply, el plan (✔ ya en el modelo, + por aplicar); con apply, aplica los que faltan, añade a tareas.md (## Del plan) los archivos que hay que escribir y lo pasa a planificado. " + PlanNote,
             new JsonObject { ["change"] = Text("Id del cambio."), ["apply"] = Apply() },
             ["change"], ReadOnly: false),
+        new("spec_change_build", "Comprobar que un cambio compila",
+            "Compila los servicios que toca el cambio y los que escuchan sus eventos, con sus tests (úsalo después de aplicar el plan o de escribir código). Dice cada error con su archivo y su línea; si a una llamada le faltan datos nuevos que son opcionales, enseña cómo quedaría con null. Con tests, además los ejecuta. Con apply, escribe esos null en el código del usuario: enséñaselo antes y espera su visto bueno.",
+            new JsonObject { ["change"] = Text("Id del cambio."), ["tests"] = new JsonObject { ["type"] = "boolean", ["description"] = "Pasa también los tests." }, ["apply"] = Apply() },
+            ["change"], ReadOnly: false),
         new("spec_change_undo", "Deshacer un cambio aplicado",
             "Deja el sistema como estaba antes de aplicar el cambio (solo en el equipo donde se aplicó, y si nada posterior depende de él). Sin apply, dice qué quitaría, qué archivos tienen código del usuario y por qué no se puede, si no se puede. Con código del usuario hace falta force: guarda una copia en la carpeta del cambio. Enséñale siempre el resultado sin apply y espera su visto bueno. Las bases de datos no se tocan. " + PlanNote,
             new JsonObject { ["change"] = Text("Id del cambio."), ["force"] = new JsonObject { ["type"] = "boolean", ["description"] = "Quita también los archivos con código del usuario, guardando una copia." }, ["apply"] = Apply() },
@@ -478,6 +482,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["remove"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("docker", "azure") }, ["description"] = "Destinos que se quitan." },
                 ["public_url"] = Text("Dirección pública del servidor con Docker (https://<nombre>, sin ruta), o none para quitarla."),
                 ["monitoring"] = new JsonObject { ["type"] = "boolean", ["description"] = "Grafana en el servidor (necesita public_url)." },
+                ["github"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("auto", "manual", "off"), ["description"] = "Desplegar en ese servidor desde GitHub (necesita docker y el sistema en un solo repositorio): auto (con cada cambio de main que pase los tests), manual (solo cuando el usuario lo pide) u off. Escribe el workflow; la llave SSH la guarda el usuario en GitHub: no se la pidas." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
         new("set_gateway", "Gateway del sistema (BFF)",
@@ -632,6 +637,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "spec_change_new" => Run(["change", "new", Str(args, "title"), "--path", root,
                 .. Optional(args, "services", "--services"), .. Optional(args, "why", "--why")]),
             "spec_change_plan" => Run(["change", "plan", Str(args, "change"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
+            "spec_change_build" => Answer(["change", "build", Str(args, "change"), "--path", root, .. Flag(args, "tests", "--test"), .. (apply ? new[] { "--fix" } : [])]),
             "spec_change_undo" => Answer(["change", "undo", Str(args, "change"), "--path", root, .. Flag(args, "force", "--force"), .. (apply ? new[] { "--apply" } : [])]),
             "spec_change_analyze" => Answer(["change", "analyze", .. Positional(args, "change"), "--path", root]),
             "spec_change_check" => Answer(["change", "check", .. Positional(args, "change"), "--path", root, .. Flag(args, "run", "--run")]),
@@ -1114,6 +1120,13 @@ internal sealed class McpTools(string root, string? packageSource)
         var remove = Targets(args, "remove");
         var publicUrl = args["public_url"]?.GetValue<string>();
         var monitoring = args["monitoring"]?.GetValue<bool>();
+        if (args["github"]?.GetValue<string>() is { } github)
+        {
+            return apply
+                ? Run(["deploy", "github", github == "off" ? "off" : "on", .. github == "manual" ? new[] { "--manual" } : [], "--path", root])
+                : new ToolOutcome(Run(["deploy", "github", "--path", root]).Text + $"\n\n(Plan: quedaría en {github}. Repite con \"apply\": true.)");
+        }
+
         if (apply && (publicUrl is not null || monitoring is not null) && add.Length == 0 && remove.Length == 0)
         {
             var steps = new StringBuilder();

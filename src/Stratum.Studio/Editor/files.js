@@ -1204,11 +1204,11 @@
         addEventListener("focus", onFocus);
         addEventListener("resize", onResize);
 
-        const show = async (file) => {
+        const show = async (file, line) => {
             if (!state.nodes.has(file)) await refresh();
             if (!state.nodes.has(file)) return false;
             reveal(file);
-            await openFile(file, { pin: true, focus: true });
+            await openFile(file, { pin: true, focus: true, line });
             return true;
         };
         const app = {
@@ -1230,8 +1230,9 @@
             if (saved.active && state.docs.has(saved.active)) activate(saved.active);
             // A file asked for in the address (a task's "Open in Stratum"): on top of what was open.
             // The last one asked for wins: a second task may be opened while this window is still connecting (and is made again).
-            const asked = el.dataset.fill && (lastAsked ?? new URLSearchParams(location.search).get("file"));
-            if (asked) show(asked);
+            const query = new URLSearchParams(location.search);
+            const [asked, line] = lastAsked ?? [query.get("file"), Number(query.get("line")) || undefined];
+            if (el.dataset.fill && asked) show(asked, line);
             setTimeout(fit, 0);
         })();
         return app;
@@ -1255,5 +1256,5 @@
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", scan); else scan();
     // Leaving the page with changes not saved: the browser asks (they're also kept in this tab, and come back when it's opened again).
     addEventListener("beforeunload", (e) => { if ([...apps].some(a => a.el.isConnected && a.dirty)) { e.preventDefault(); e.returnValue = ""; } });
-    window.stratumFiles = { apps: () => [...apps], scan, show: (file) => { lastAsked = file; return [...apps].find(a => a.el.isConnected).show(file); } };
+    window.stratumFiles = { apps: () => [...apps], scan, show: (file, line) => { lastAsked = [file, line]; return [...apps].find(a => a.el.isConnected).show(file, line); } };
 })();

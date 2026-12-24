@@ -117,7 +117,9 @@ internal static partial class Cli
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
+          stratum clean  [--path <sistema>]         Borra bin y obj de los proyectos (paquetes restaurados con otra versión de .NET)
           stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off  [--path <sistema>]
+          stratum deploy github [on [--manual] | off | now [<versión>]]     desplegar en tu servidor Linux desde GitHub
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
                                                  Gateway único (YARP) delante de los servicios: la puerta del frontend (BFF)
@@ -264,6 +266,7 @@ internal static partial class Cli
             "diff" => Diff(args[1..], output),
             "owners" => Owners(args[1..], output),
             "deploy" => Deploy(args[1..], output),
+            "clean" => Clean(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
             "github" => GitHub(args[1..], output),
@@ -1138,15 +1141,17 @@ internal static partial class Cli
 
     private static int Deploy(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none> | monitoring on|off  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none> | monitoring on|off | github [on [--manual] | off | now [<versión>]]  [--path <carpeta del sistema>]";
         var root = ".";
         string? publicUrl = null;
+        var manual = false;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--path": root = Value(args, ref i, args[i]); break;
+                case "--manual": manual = true; break;
                 case "--public-url": publicUrl = Value(args, ref i, args[i]); break;
                 default:
                     if (args[i].StartsWith('-'))
@@ -1154,7 +1159,7 @@ internal static partial class Cli
                         throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
                     }
 
-                    positional.Add(args[i].ToLowerInvariant());
+                    positional.Add(positional.Count == 2 && positional[0] == "github" ? args[i] : args[i].ToLowerInvariant());   // a tag keeps its case
                     break;
             }
         }
@@ -1182,6 +1187,11 @@ internal static partial class Cli
             }
 
             return 0;
+        }
+
+        if (action == "github")
+        {
+            return DeployFromGitHub(root, positional, manual, usage, output);
         }
 
         // The server's public address ("stratum deploy url https://..."): Caddy with HTTPS in front of the gateway.
@@ -1264,6 +1274,90 @@ internal static partial class Cli
         }
 
         return 0;
+    }
+
+    /// <summary>The system deployed to a Linux server from GitHub: how it is, on, off, or deploy now.</summary>
+    private static int DeployFromGitHub(string root, List<string> positional, bool manual, string usage, TextWriter output)
+    {
+        switch (positional.Count > 1 ? positional[1] : "status")
+        {
+            case "on" when positional.Count == 2:
+                var written = ContinuousDeploy.Enable(root, !manual);
+                output.WriteLine($"✔ El sistema se despliega desde GitHub {(manual ? "cuando lo pidas" : "con cada cambio de main (si pasan los tests)")}.");
+                foreach (var path in written)
+                {
+                    output.WriteLine($"  + {path}");
+                }
+
+                Guide();
+                output.WriteLine("Y sube los archivos nuevos: stratum github save \"Desplegar desde GitHub\".");
+                return 0;
+
+            case "off" when positional.Count == 2:
+                foreach (var path in ContinuousDeploy.Disable(root))
+                {
+                    output.WriteLine($"  - {path}");
+                }
+
+                output.WriteLine("✔ GitHub ya no despliega el sistema (súbelo: stratum github save). El servidor se queda como está; borra la llave cuando quieras: gh secret delete " + ContinuousDeploy.KeySecret + ".");
+                return 0;
+
+            case "now" when positional.Count <= 3:
+                ContinuousDeploy.Launch(root, positional.Count == 3 ? positional[2] : null);
+                output.WriteLine("✔ GitHub ha empezado el despliegue. Síguelo con: stratum deploy github");
+                return 0;
+
+            case "status" when positional.Count <= 2:
+                foreach (var step in ContinuousDeploy.Steps(root))
+                {
+                    output.WriteLine($"  {(step.Done == true ? "✔" : "·")} {step.Text}");
+                }
+
+                if (ContinuousDeploy.Auto(root) is not { } auto)
+                {
+                    output.WriteLine();
+                    output.WriteLine("Apagado. Para encenderlo: stratum deploy github on (o on --manual, solo cuando lo pidas).");
+                    return 0;
+                }
+
+                output.WriteLine($"  ✔ Se despliega {(auto ? "con cada cambio de main" : "solo cuando lo pides")}");
+                var configured = ContinuousDeploy.Configured(root);
+                var missing = configured is null ? null : ContinuousDeploy.Variables.Append(ContinuousDeploy.KeySecret).Where(n => !configured.Contains(n)).ToList();
+                output.WriteLine(missing is null ? "  ? No se puede preguntar a GitHub qué está configurado (gh)."
+                    : missing.Count == 0 ? "  ✔ El servidor y la llave están configurados en GitHub" : $"  · Falta configurar en GitHub: {string.Join(", ", missing)}");
+                if (missing is { Count: > 0 })
+                {
+                    Guide();
+                }
+
+                foreach (var run in ContinuousDeploy.Runs(root) ?? [])
+                {
+                    output.WriteLine($"  {(run.State == "ok" ? "✔" : run.State == "error" ? "✕" : "…")} {run.Started.ToLocalTime().ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)}  {run.Commit[..Math.Min(7, run.Commit.Length)]}  {run.Title}  {run.Url}");
+                }
+
+                return 0;
+
+            default:
+                throw new StratumException(usage);
+        }
+
+        void Guide()
+        {
+            var number = 1;
+            foreach (var (title, note, commands) in ContinuousDeploy.Guide(root))
+            {
+                output.WriteLine();
+                output.WriteLine($"{number++}. {title}");
+                output.WriteLine($"   {note}");
+                output.WriteLine();
+                foreach (var line in commands.Split('\n'))
+                {
+                    output.WriteLine($"     {line.TrimEnd('\r')}");
+                }
+            }
+
+            output.WriteLine();
+        }
     }
 
     private static void PrintChanges(TextWriter output, AspireResult result)
@@ -4663,7 +4757,7 @@ internal static partial class Cli
     /// </summary>
     private static int Change(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | undo <ID> [--apply] [--force] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply] | test <ID> \"<escenario>\" [--from <test.json>] [--apply]  [--path <sistema>]";
+        const string usage = "Uso: stratum change list [--all] | show <ID> | new \"<título>\" [--services a,b] [--why <por qué>] | plan <ID> [--apply] | build <ID> [--test] [--fix] | undo <ID> [--apply] [--force] | analyze [<ID>] | check [<ID>] [--run] | task <ID> \"<tarea>\" [--undo] | status <ID> <estado> | archive <ID> [--force] | prompt <ID> | propose <ID> --from <propuesta.json> [--apply] | test <ID> \"<escenario>\" [--from <test.json>] [--apply]  [--path <sistema>]";
         if (args.Length == 0)
         {
             throw new StratumException(usage);
@@ -4671,7 +4765,7 @@ internal static partial class Cli
 
         var path = ".";
         string? services = null, why = null, from = null;
-        bool apply = false, run = false, all = false, force = false, undo = false;
+        bool apply = false, run = false, all = false, force = false, undo = false, fix = false;
         var positional = new List<string>();
         for (var i = 1; i < args.Length; i++)
         {
@@ -4694,6 +4788,12 @@ internal static partial class Cli
                     break;
                 case "--run":
                     run = true;
+                    break;
+                case "--test" when args[0] == "build":
+                    run = true;
+                    break;
+                case "--fix" when args[0] == "build":
+                    fix = true;
                     break;
                 case "--all":
                     all = true;
@@ -4755,10 +4855,20 @@ internal static partial class Cli
             case "plan":
             {
                 var change = SpecChanges.Find(root, One(positional, "plan <ID>"));
-                var steps = PlanChange(change, apply, out var added);
+                IReadOnlyList<BrokenCalls> broken = [];
+                var steps = apply ? PlanChange(change, apply, out var added) : PlanChange(change, out added, out broken);
                 PrintChangePlan(output, change, steps, apply, added);
+                PrintBrokenCalls(output, broken);
+                if (apply && !steps.Any(s => s.Failed))
+                {
+                    output.WriteLine($"  Comprueba que todo compila, también quien escucha sus eventos: stratum change build {change.Id}");
+                }
+
                 return steps.Any(s => s.Failed) ? 1 : 0;
             }
+
+            case "build":
+                return BuildChange(SpecChanges.Find(root, One(positional, "build <ID> [--test] [--fix]")), run, fix, output);
 
             case "undo":
                 return UndoChange(SpecChanges.Find(root, One(positional, "undo <ID>")), apply, force, output);
@@ -4977,6 +5087,11 @@ internal static partial class Cli
                 return known;
             }
 
+            if (Directory.EnumerateDirectories(change.Root, "*.AppHost").Any())
+            {
+                AspireGenerator.EnsureGlobalJson(change.Root);   // systems from before 0.98.1
+            }
+
             // How the system was, to be able to undo it (stratum change undo): also when a step fails halfway.
             var before = ChangeUndo.Read(change.Root);
             try
@@ -4989,6 +5104,15 @@ internal static partial class Cli
             }
         }
 
+        return PlanChange(change, out added, out _);
+    }
+
+    /// <summary>The plan of a change, and your files that stop compiling with it (<paramref name="broken"/>). Writes nothing.</summary>
+    public static IReadOnlyList<ChangePlanStep> PlanChange(SpecChange change, out int added, out IReadOnlyList<BrokenCalls> broken)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        IReadOnlyList<BrokenCalls> calls = [];
+
         // The plan: the same commands, in order, on a copy of the system (without bin, obj, .git…), so a command that
         // needs an earlier one (a lifecycle after its state property, a service created in between) shows what will
         // really happen. The copy is thrown away.
@@ -5000,6 +5124,7 @@ internal static partial class Cli
             // Steps that change a model and others that put it back (the states of an entity, step by step): if a service
             // ends as it is now, none of its steps is pending.
             var end = Models(copy);
+            calls = CallFixer.Broken(change.Root, copy);
             if (!steps.Any(s => s.Failed))
             {
                 steps = [.. steps.Select(s => s.Changed && s.Service is { } name
@@ -5015,6 +5140,7 @@ internal static partial class Cli
             return steps.Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal).Replace(name, system, StringComparison.Ordinal) }).ToList();
         });
         added = tasks;
+        broken = calls;
         return result;
     }
 
@@ -5584,6 +5710,95 @@ internal static partial class Cli
                 ? $"  {added} tarea(s) nueva(s) en tareas.md (## Del plan): los archivos que hay que escribir."
                 : $"  Al aplicarlo, añadirá {added} tarea(s) a tareas.md (## Del plan): los archivos que habrá que escribir.");
         }
+    }
+
+    private static void PrintBrokenCalls(TextWriter output, IReadOnlyList<BrokenCalls> broken)
+    {
+        if (broken.Count == 0)
+        {
+            return;
+        }
+
+        output.WriteLine();
+        output.WriteLine("  Código tuyo que dejará de compilar hasta que le des los datos nuevos:");
+        foreach (var call in broken)
+        {
+            output.WriteLine($"    {call.Service}: {call.Type} añade {string.Join(", ", call.Added.Select(p => p.Name))}, y lo crea{(call.Files.Count == 1 ? string.Empty : "n")} {string.Join(", ", call.Files.Select(f => f[(call.Service.Length + 1)..]))}");
+        }
+
+        if (broken.All(b => b.Added.All(p => p.Optional)))
+        {
+            output.WriteLine("    Son opcionales: después de aplicar, Stratum te ofrece añadirlos como null.");
+        }
+    }
+
+    /// <summary>"stratum clean": bin and obj of every project, and the system's global.json if it lacks it.</summary>
+    private static int Clean(string[] args, TextWriter output)
+    {
+        var root = args switch
+        {
+            [] => ".",
+            ["--path", var path] => path,
+            _ => throw new StratumException("Uso: stratum clean [--path <sistema>]"),
+        };
+        var full = Path.GetFullPath(root);
+        if (!Directory.EnumerateDirectories(full, "*.AppHost").Any() && ServiceGenerator.FindDefinition(full) is null && SpecChanges.Services(full).Count == 0)
+        {
+            throw new StratumException($"{full} no es un sistema ni un servicio de Stratum.");   // never somebody else's folder
+        }
+
+        if (Directory.EnumerateDirectories(full, "*.AppHost").Any() && AspireGenerator.EnsureGlobalJson(full))
+        {
+            output.WriteLine("  + global.json (el mismo .NET para todo el sistema)");
+        }
+
+        output.WriteLine($"✔ {SystemClean.Run(full)} proyecto(s) limpios (bin y obj). Se vuelven a crear al compilar.");
+        return 0;
+    }
+
+    /// <summary>"stratum change build": whether what the change touches, and who listens to it, still builds (and its tests).</summary>
+    private static int BuildChange(SpecChange change, bool tests, bool fix, TextWriter output)
+    {
+        output.WriteLine($"{change.Id} · {change.Title}: {(tests ? "compilar y pasar los tests" : "compilar")}");
+        var builds = new List<ServiceBuild>();
+        foreach (var target in ChangeBuild.Targets(change))
+        {
+            var build = ChangeBuild.Run(change, target, tests);
+            if (fix && build.Problems.Any(p => p.Fix is not null))
+            {
+                foreach (var done in build.Problems.Select(p => p.Fix).OfType<CallFix>())
+                {
+                    output.WriteLine($"  ~ {done.File}({done.Line}): {done.After}");
+                }
+
+                ChangeBuild.Fix(change.Root, [build]);
+                build = ChangeBuild.Run(change, target, tests);
+            }
+
+            builds.Add(build);
+            output.WriteLine($"  {(build.Outcome == BuildOutcome.Ok ? "✔" : "✕")} {target.Directory}{(target.ListensTo is null ? string.Empty : $" (escucha a {target.ListensTo})")}: {(build.Outcome == BuildOutcome.Ok && tests ? "compila y sus tests pasan." : ChangeBuild.Say(build).Es)}");
+            foreach (var problem in build.Problems)
+            {
+                output.WriteLine($"      {problem.File}({problem.Line},{problem.Column}): {problem.Code} · {problem.Text}");
+                if (problem.Fix is { } offered)
+                {
+                    output.WriteLine($"        antes:   {offered.Before}");
+                    output.WriteLine($"        después: {offered.After}");
+                }
+            }
+
+            foreach (var failure in build.Failures)
+            {
+                output.WriteLine($"      ✕ {failure}");
+            }
+        }
+
+        if (builds.SelectMany(b => b.Problems).Any(p => p.Fix is not null))
+        {
+            output.WriteLine($"  Para escribir esos cambios: stratum change build {change.Id} --fix");
+        }
+
+        return builds.All(b => b.Outcome == BuildOutcome.Ok) ? 0 : 1;
     }
 
     private static void PrintChange(TextWriter output, SpecChange change)

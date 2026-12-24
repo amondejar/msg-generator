@@ -49,6 +49,7 @@ public static class StudioServer
         builder.Services.AddSingleton<MigrationAssistant>();
         builder.Services.AddSingleton<EditorLauncher>();
         builder.Services.AddSingleton<BuildRunner>();
+        builder.Services.AddSingleton<ChangeBuilds>();
         builder.Services.AddSingleton<CodeWorkspace>();   // the editor's IntelliSense (Roslyn)
 
         // The assistant (side panel): Claude with Stratum's tools. Its key is kept encrypted with these keys, in

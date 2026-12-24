@@ -1,0 +1,272 @@
+@page "/system/deploy"
+@inject StudioState State
+@inject IJSRuntime JS
+
+<PageTitle>@L("Despliegue", "Deployment") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Despliegue", "Deployment")</h1>
+        <p class="lead">@L("Opcional: tu servidor Linux, al día desde GitHub. GitHub pasa los tests, envía el código por SSH y lo arranca en el servidor; si no responde bien, vuelve a la versión anterior.",
+                             "Optional: your Linux server, up to date from GitHub. GitHub runs the tests, sends the code over SSH and starts it on the server; if it doesn't answer well, it goes back to the previous version.")</p>
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="msg warn" role="alert">⚠ @error</div>
+    }
+    @if (notice is not null)
+    {
+        <div class="msg ok" role="status">@notice</div>
+    }
+
+    <section class="card stack" style="gap: 10px" aria-labelledby="h-deploy-how">
+        <h2 class="section" id="h-deploy-how">@L("Qué hace falta", "What it takes")</h2>
+        <ul class="deploy-steps" style="margin: 0; padding: 0; list-style: none; display: grid; gap: 6px">
+            @foreach (var step in steps)
+            {
+                <li>@Mark(step.Done) @Text(step)
+                    @if (step.Done != true && Where(step.Key) is { } where)
+                    {
+                        <text> · </text><a href="@where.Href">@where.Text</a>
+                    }
+                </li>
+            }
+            @if (auto is not null)
+            {
+                <li>@Mark(missing is null ? null : missing.Count == 0)
+                    @(missing is null
+                        ? (asking ? L("Preguntando a GitHub…", "Asking GitHub…") : L("No se puede preguntar a GitHub qué está configurado: mira la pantalla GitHub.", "GitHub can't be asked what's set up: look at the GitHub page."))
+                        : missing.Count == 0
+                            ? L("El servidor y la llave están configurados en GitHub", "The server and the key are set up on GitHub")
+                            : L($"Falta configurar en GitHub: {string.Join(", ", missing)}", $"Missing on GitHub: {string.Join(", ", missing)}"))
+                </li>
+            }
+        </ul>
+        @if (auto is null)
+        {
+            <div class="row" style="gap: 8px; flex-wrap: wrap">
+                <button type="button" class="btn btn-primary" disabled="@(busy || !Ready)" @onclick="() => EnableAsync(true)">@L("Desplegar con cada cambio de main", "Deploy with each change of main")</button>
+                <button type="button" class="btn" disabled="@(busy || !Ready)" @onclick="() => EnableAsync(false)">@L("Solo cuando yo lo pida", "Only when I ask")</button>
+            </div>
+            <span class="hint">@(Ready
+                ? L("Escribe dos archivos en el repositorio (.github). No toca el servidor.", "Writes two files in the repository (.github). It doesn't touch the server.")
+                : L("Completa antes lo que falta arriba.", "Complete first what's missing above."))</span>
+        }
+        else
+        {
+            <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: center">
+                <label class="row" style="gap: 6px; align-items: center">
+                    <input type="checkbox" checked="@auto" disabled="@busy" @onchange="e => EnableAsync(e.Value is true)" />
+                    @L("Desplegar automáticamente con cada cambio de main (si pasan los tests)", "Deploy automatically with each change of main (if the tests pass)")
+                </label>
+                <button type="button" class="btn" disabled="@busy" @onclick="DisableAsync">@L("Dejar de desplegar desde GitHub", "Stop deploying from GitHub")</button>
+            </div>
+            <span class="hint">@L("Los cambios de esta pantalla son archivos del repositorio: súbelos en ", "The changes of this page are files of the repository: push them in ")<a href="system/github">GitHub</a>.</span>
+        }
+    </section>
+
+    @if (auto is not null)
+    {
+        <section class="card stack" style="gap: 10px" aria-labelledby="h-deploy-runs">
+            <h2 class="section" id="h-deploy-runs">@L("Despliegues", "Deployments")</h2>
+            <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+                @if (confirming is null)
+                {
+                    <button type="button" class="btn btn-primary" disabled="@(busy || missing is not { Count: 0 })" @onclick="() => confirming = string.Empty">@L("Desplegar ahora", "Deploy now")</button>
+                }
+                else
+                {
+                    <span>@(confirming.Length == 0
+                        ? L("¿Desplegar en tu servidor lo que hay en main en GitHub?", "Deploy to your server what's in main on GitHub?")
+                        : L($"¿Volver a desplegar la versión {Short(confirming)}? Las bases de datos no vuelven atrás.", $"Deploy version {Short(confirming)} again? The databases don't go back."))</span>
+                    <button type="button" class="btn btn-primary" disabled="@busy" @onclick="LaunchAsync">@L("Sí, desplegar", "Yes, deploy")</button>
+                    <button type="button" class="btn" @onclick="() => confirming = null">@L("Cancelar", "Cancel")</button>
+                }
+                <button type="button" class="btn" disabled="@asking" @onclick="AskAsync">@(asking ? L("Consultando…", "Looking…") : L("Volver a consultar", "Look again"))</button>
+            </div>
+            @if (runs is { Count: > 0 })
+            {
+                <div class="table">
+                    <table class="plain">
+                        <thead><tr><th>@L("Resultado", "Result")</th><th>@L("Cuándo", "When")</th><th>@L("Versión", "Version")</th><th>@L("Cambio", "Change")</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var run in runs)
+                            {
+                                <tr>
+                                    <td>@(run.State switch { "ok" => L("✔ Desplegado", "✔ Deployed"), "error" => L("✕ Ha fallado", "✕ Failed"), _ => L("… En marcha", "… Running") })</td>
+                                    <td>@run.Started.ToLocalTime().ToString("dd/MM/yyyy HH:mm")</td>
+                                    <td class="mono">@Short(run.Commit)</td>
+                                    <td>@run.Title</td>
+                                    <td class="row" style="gap: 8px">
+                                        <a href="@run.Url" target="_blank" rel="noopener">@L("Ver en GitHub", "See on GitHub")</a>
+                                        @if (run.State == "ok")
+                                        {
+                                            <button type="button" class="btn" disabled="@busy" @onclick="() => confirming = run.Commit">@L("Volver a esta versión", "Back to this version")</button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (!asking)
+            {
+                <span class="hint">@L("Todavía no hay ninguno.", "None yet.")</span>
+            }
+        </section>
+
+        <details class="card" open="@(missing is { Count: > 0 })">
+            <summary><b>@L("Preparar el servidor y la llave (una vez)", "Prepare the server and the key (once)")</b></summary>
+            <div class="stack" style="gap: 14px; margin-top: 12px">
+                @{ var number = 1; }
+                @foreach (var (title, note, commands) in guide)
+                {
+                    <div class="stack" style="gap: 6px">
+                        <b>@(number++). @title</b>
+                        <span class="hint">@note</span>
+                        <pre class="mono" style="margin: 0; white-space: pre-wrap; overflow-wrap: anywhere">@commands</pre>
+                        <div><button type="button" class="btn" @onclick="() => CopyAsync(title, commands)">@(copied == title ? L("Copiado", "Copied") : L("Copiar", "Copy"))</button></div>
+                    </div>
+                }
+            </div>
+        </details>
+    }
+</main>
+
+@code {
+    private IReadOnlyList<DeployStep> steps = [];
+    private IReadOnlyList<(string Title, string Note, string Commands)> guide = [];
+    private bool? auto;
+    private IReadOnlyList<string>? missing;
+    private IReadOnlyList<DeployRun>? runs;
+    private bool asking;
+    private bool busy;
+    private string? error;
+    private string? notice;
+    private string? copied;
+    private string? confirming;   // empty: what's in main; otherwise, a commit
+
+    private bool Ready => steps.Where(s => s.Key is "target" or "github").All(s => s.Done == true);
+
+    protected override async Task OnInitializedAsync()
+    {
+        Look();
+        if (RendererInfo.IsInteractive && auto is not null)
+        {
+            await AskAsync();   // gh takes seconds: never while prerendering
+        }
+    }
+
+    private void Look()
+    {
+        steps = ContinuousDeploy.Steps(State.Workspace);
+        auto = ContinuousDeploy.Auto(State.Workspace);
+        guide = auto is null ? [] : ContinuousDeploy.Guide(State.Workspace);
+    }
+
+    private async Task AskAsync()
+    {
+        asking = true;
+        StateHasChanged();
+        try
+        {
+            var root = State.Workspace;
+            var configured = Task.Run(() => ContinuousDeploy.Configured(root));
+            var last = Task.Run(() => ContinuousDeploy.Runs(root));
+            missing = await configured is { } names ? [.. ContinuousDeploy.Variables.Append(ContinuousDeploy.KeySecret).Where(n => !names.Contains(n))] : null;
+            runs = await last;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            asking = false;
+        }
+    }
+
+    private async Task EnableAsync(bool on)
+    {
+        if (await RunAsync(() => ContinuousDeploy.Enable(State.Workspace, on)))
+        {
+            notice = L("✔ Archivos escritos. Súbelos en GitHub cuando hayas preparado el servidor.", "✔ Files written. Push them in GitHub once the server is prepared.");
+            await AskAsync();
+        }
+    }
+
+    private async Task DisableAsync()
+    {
+        if (await RunAsync(() => ContinuousDeploy.Disable(State.Workspace)))
+        {
+            notice = L("✔ GitHub deja de desplegar cuando subas este cambio. El servidor se queda como está.", "✔ GitHub stops deploying once you push this change. The server stays as it is.");
+        }
+    }
+
+    private async Task LaunchAsync()
+    {
+        var version = confirming;
+        if (await RunAsync(() => ContinuousDeploy.Launch(State.Workspace, version)))
+        {
+            notice = L("✔ GitHub ha empezado el despliegue: tarda unos minutos.", "✔ GitHub started the deployment: it takes a few minutes.");
+            await Task.Delay(3000);   // until GitHub lists it
+            await AskAsync();
+        }
+    }
+
+    private async Task<bool> RunAsync(Action work)
+    {
+        busy = true;
+        error = notice = null;
+        try
+        {
+            await Task.Run(work);
+            return true;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            confirming = null;
+            busy = false;
+            Look();
+        }
+    }
+
+    private async Task CopyAsync(string title, string commands)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", commands);
+            copied = title;
+        }
+        catch (JSException)
+        {
+            error = L("El navegador no deja copiar: selecciona el texto.", "The browser doesn't allow copying: select the text.");
+        }
+    }
+
+    private static string Short(string commit) => commit.Length > 7 ? commit[..7] : commit;
+
+    private static string Mark(bool? done) => done switch { true => "✔", false => "○", _ => "…" };
+
+    private string Text(DeployStep step) => step.Key switch
+    {
+        "target" => L("El sistema se despliega con Docker", "The system deploys with Docker"),
+        "url" => State.PublicUrl is { } url ? L($"Dirección pública: {url}", $"Public address: {url}") : L("Dirección pública del servidor (con HTTPS)", "Public address of the server (with HTTPS)"),
+        "github" => L("El sistema entero está en un repositorio de GitHub", "The whole system is in one GitHub repository"),
+        _ => L("El workflow de despliegue", "The deployment workflow"),
+    };
+
+    private (string Href, string Text)? Where(string key) => key switch
+    {
+        "target" or "url" => ("run?tab=deploy", L("ponlo en Ejecutar › Despliegue", "set it in Run › Deployment")),
+        "github" => ("system/github", L("publícalo en GitHub", "publish it in GitHub")),
+        _ => null,
+    };
+}

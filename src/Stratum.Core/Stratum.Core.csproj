@@ -10,6 +10,7 @@
     las mismas plantillas sin depender de rutas en disco.
   -->
   <ItemGroup>
+    <EmbeddedResource Include="GitHub\deploy-server.sh" LogicalName="github/deploy-server.sh" />
     <EmbeddedResource Include="..\..\templates\**\*"
                       LogicalName="templates/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
   </ItemGroup>

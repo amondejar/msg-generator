@@ -508,6 +508,44 @@ aspire deploy                                        # imágenes, backoffice y d
 
 En el Studio: **Ejecutar → Despliegue → Dirección pública del servidor**. Asistentes de IA: `set_deploy` con `public_url`.
 
+#### Desde GitHub, solo (`stratum deploy github`)
+
+Opcional, y solo para un servidor Linux (0.98). En vez de entrar en el servidor a hacer `git pull` y `aspire deploy`, lo
+hace GitHub Actions. En el Studio: **Despliegue**, debajo de GitHub.
+
+```bash
+stratum deploy github                 # qué falta, y los últimos despliegues
+stratum deploy github on              # con cada cambio de main que pase los tests
+stratum deploy github on --manual     # solo cuando tú lo pidas
+stratum deploy github now             # desplegar lo que hay en main
+stratum deploy github now a1b2c3d     # volver a una versión (un commit o una etiqueta)
+stratum deploy github off
+```
+
+Qué hace en cada despliegue:
+
+1. Pasa los tests de todos los servicios y compila el AppHost. Si algo falla, el servidor no se toca.
+2. Envía el código al servidor por SSH, sin dependencias ni imágenes: se compila allí.
+3. En el servidor, `aspire deploy`. Después comprueba que los contenedores siguen en marcha y que
+   `https://<dirección>/health/ready` responde.
+4. Si no funciona en 5 minutos, vuelve a la versión que había y el despliegue sale como fallido en GitHub.
+
+- **Necesita:** `stratum deploy add docker` (mejor con `--public-url`) y el sistema entero en **un solo repositorio**.
+- **Se prepara una vez:** `stratum deploy github on` y la pantalla del Studio dan los comandos, listos para copiar: el
+  usuario `stratum` del servidor, una llave SSH solo para desplegar y lo que se guarda en GitHub.
+- **La llave no pasa por Stratum:** va de tu equipo a los secretos del repositorio (`DEPLOY_SSH_KEY`). El servidor, el usuario
+  y su identidad son variables: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS` y, si no es el 22, `DEPLOY_PORT`.
+- **Quien pueda cambiar `main` puede desplegar**, y el usuario `stratum` puede usar Docker, que equivale a administrar el
+  servidor. Protege `main` y no uses ese servidor para otras cosas.
+- **Las bases de datos no vuelven atrás.** Volver a una versión cambia el código; las migraciones aplicadas se quedan. Haz
+  copias de seguridad de los volúmenes.
+- **Dónde está en el servidor:** `~/stratum/<Sistema>`: `app` (el código y `.deploy` con las contraseñas), `versions` (las 5
+  últimas) y `logs` (el registro completo de los 20 últimos despliegues).
+- **Si ya desplegabas a mano** en ese servidor desde otra carpeta, para antes ese sistema: los dos usarían los puertos 80 y 443.
+  El nuevo puede empezar con contraseñas y volúmenes propios (dependen de la carpeta): haz antes una copia de los datos.
+- Los archivos son `.github/workflows/deploy.yml` y `.github/deploy/server.sh`. Stratum los mantiene al día al subir cambios;
+  quita la marca de la primera línea del workflow y será tuyo.
+
 #### Monitorización en el servidor (`stratum deploy monitoring on`)
 
 ```bash
@@ -2029,6 +2067,28 @@ Desde la 0.97, el test también se rellena cuando el escenario parte de **la API
 jugador con nivel 9») o se le pide una acción («se da de baja»). El test lleva antes la entidad al estado del «Dado» con sus
 acciones, y comprueba la respuesta, lo guardado y, si se rechaza, que no se ha guardado nada.
 
+**¿Compila todo?** (0.98.1) Al aplicar un cambio, Stratum compila los servicios que toca **y los que escuchan sus eventos**,
+con sus tests. Un dato nuevo en un evento suele romper los tests de otro servicio, y así se ve en el momento:
+
+- El **plan** ya avisa antes de aplicar: qué evento o petición gana datos y qué archivos tuyos los crean.
+- Después, el cambio enseña cada error con su archivo y su línea, y «Ahora: …» empieza por ahí.
+- Si a una llamada solo le faltan datos opcionales, **Escribir los null** la completa: ves el antes y el después, y nada se
+  escribe hasta que pulsas. Si el dato es obligatorio, el valor lo pones tú.
+- **Compilar y pasar los tests** hace la comprobación completa. Si la última ha salido mal, archivar pregunta antes.
+- Se desactiva en esa misma tarjeta («Comprobarlo siempre después de aplicar un cambio»).
+
+```bash
+stratum change build CAM-07            # compila lo que toca y a quien lo escucha
+stratum change build CAM-07 --test     # y pasa los tests
+stratum change build CAM-07 --fix      # escribe los null que ofrece
+stratum clean                          # borra bin y obj de todo el sistema
+```
+
+Los tests nuevos de un escenario que recibe un evento usan `TestEvents` (`TestEvents.BookingConfirmed(Id: id)`), que Stratum
+regenera: un dato nuevo del evento no los rompe. Y la carpeta del sistema lleva su `global.json`, para que todo use el mismo
+.NET. Si aun así los paquetes se restauraron con otra versión (`NullReferenceException` en `ResolvePackageAssets`), Stratum lo
+dice y ofrece limpiar. Asistentes de IA: `spec_change_build`.
+
 **Un dato que no se puede repetir** (0.97): marca **No se puede repetir (único)** en la regla del dato (Diseño › Regla de un dato,
 o en la propiedad), o `stratum rule set Player.Email --unique`. Stratum lo comprueba antes de guardar (422; en vertical slice, 400), crea
 un índice único y da a cada fila de los tests un valor distinto. Vale para textos y enteros; un email único se guarda en
@@ -2420,4 +2480,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 93. ✅ Handlers y tests guiados (0.95): un formulario escribe el handler con su consulta del repositorio (`stratum handler`) y el test de un escenario a partir de lo que dice (`stratum change test`); el asistente propone archivos de código, comprobados antes de enseñarlos y guardados solo si los aceptas.
 94. ✅ Deshacer un cambio aplicado (0.96): `stratum change undo` y **Deshacer el cambio…** en el Studio: el sistema como estaba, con una copia de tu código si hace falta quitarlo.
 95. ✅ Tests de la API y datos únicos (0.97): **Crear test** rellena los escenarios que crean, modifican o piden una acción; una regla hace único un dato (índice, 422 y tests); y el formulario del Diseño ofrece como tipo las copias de otros servicios.
+96. ✅ Despliegue desde GitHub a tu servidor Linux (0.98): opcional; pasa los tests, envía el código por SSH, comprueba que funciona y, si no, vuelve a la versión anterior; con su pantalla **Despliegue** y `stratum deploy github`.
+97. ✅ Lo que rompe un cambio, al momento (0.98.1): aplicar compila lo que toca y a quien escucha sus eventos, con los errores en palabras y los `null` que faltan a un clic; el plan avisa antes; `TestEvents` para que los tests no se rompan; `global.json` del sistema y `stratum clean`.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

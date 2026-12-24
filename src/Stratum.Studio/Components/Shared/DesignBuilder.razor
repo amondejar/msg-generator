@@ -383,7 +383,17 @@
                             }
                         </select>
                     </label>
-                    @if (PublisherService is { } source)
+                    @if (PublisherService is { } silent && !silent.Entities.Any(e => e.Publishes))
+                    {
+                        <div class="msg warn" style="white-space: normal">
+                            <div>@L($"{silent.Name} todavía no avisa de los cambios de ninguna de sus entidades, y una copia se mantiene al día con esos avisos. Añade antes ese paso; después vuelve aquí.", $"{silent.Name} doesn't announce the changes of any of its entities yet, and a copy is kept up to date by them. Add that step first; then come back here.")</div>
+                            @if (silent.Entities.Count > 0)
+                            {
+                                <button type="button" class="btn" style="margin-top: 8px" @onclick="() => Announce(silent.Name)">@L($"Añadir «Avisar de cambios» en {silent.Name}", $"Add «Announce changes» in {silent.Name}")</button>
+                            }
+                        </div>
+                    }
+                    else if (PublisherService is { } source)
                     {
                         <label class="field">@L("Qué entidad", "Which entity")
                             <select @bind="replicaEntity">
@@ -403,10 +413,6 @@
                                     }
                                 </div>
                             </div>
-                        }
-                        else
-                        {
-                            <span class="hint">@L($"{source.Name} no avisa de cambios de ninguna entidad: añade antes «Avisar de cambios» en {source.Name}.", $"{source.Name} doesn't announce changes of any entity: first add «Announce changes» in {source.Name}.")</span>
                         }
                         <span class="hint">@L("Una copia local, al día con sus eventos: este servicio la consulta sin llamar al otro.", "A local copy, kept up to date by its events: this service reads it without calling the other.")</span>
                     }
@@ -639,6 +645,14 @@
                    ?? available.FirstOrDefault(s => s.IsNew)
                    ?? available.FirstOrDefault(s => Change.Services.Contains(s.Name, StringComparer.OrdinalIgnoreCase))
                    ?? available.FirstOrDefault())?.Name ?? string.Empty;
+        ServiceChanged();
+    }
+
+    /// <summary>From the copy of a service that doesn't announce anything: the step it needs first, in that service.</summary>
+    private void Announce(string name)
+    {
+        Open("publish");
+        service = name;
         ServiceChanged();
     }
 

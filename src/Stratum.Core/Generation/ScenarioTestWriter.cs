@@ -291,7 +291,10 @@ public static partial class ScenarioTestWriter
             }
 
             var variable = EntityCodeGen.Camel(subscription.EventClass);
-            body.Append($"        var {variable} = new {subscription.EventClass}({string.Join(", ", arguments)});\n");
+            // With the service's TestEvents (0.98.1), an event that gets new data later doesn't break the test.
+            var samples = Directory.EnumerateFiles(tests, "TestEvents.g.cs", SearchOption.AllDirectories)
+                .Any(f => File.ReadAllText(f).Contains($" {subscription.EventClass}(\n", StringComparison.Ordinal));
+            body.Append($"        var {variable} = {(samples ? "TestEvents." : "new ")}{subscription.EventClass}({string.Join(", ", arguments)});\n");
             var deliver = $"        await DeliverAsync<{subscription.EventClass}Handler, {subscription.EventClass}>({variable});\n";
             body.Append(deliver);
             if (spec.Twice)

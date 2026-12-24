@@ -438,6 +438,11 @@ public sealed class MigrationAssistant(ProcessRunner runner)
     /// </summary>
     private static async Task<string?> ExplainBuildFailureAsync(string serviceDirectory, ServiceDefinition definition, string efOutput)
     {
+        if (BuildDiagnostics.IsMixedSdk(efOutput))
+        {
+            return L($"{definition.Service.Name}: {BuildDiagnostics.MixedSdkEs}", $"{definition.Service.Name}: {BuildDiagnostics.MixedSdkEn}");
+        }
+
         if (!BuildDiagnostics.IsEfBuildFailure(efOutput))
         {
             return null;

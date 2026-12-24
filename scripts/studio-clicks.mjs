@@ -28,7 +28,7 @@ const port = Number(process.env.PORT ?? 5993);
 const base = `http://127.0.0.1:${port}/`;
 const system = join(work, "shop");
 const home = join(work, "home");
-const env = { ...process.env, STRATUM_HOME: home, STRATUM_STUDIO_LANGUAGE: "es", STRATUM_NO_UPDATE_CHECK: "1" };
+const env = { ...process.env, STRATUM_HOME: home, STRATUM_STUDIO_LANGUAGE: "es", STRATUM_NO_UPDATE_CHECK: "1", STRATUM_BUILD_AFTER_APPLY: "no" };
 mkdirSync(system, { recursive: true });
 mkdirSync(home, { recursive: true });
 rmSync(out, { recursive: true, force: true });
@@ -206,7 +206,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/scenarios"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/scenarios"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
@@ -497,6 +497,39 @@ try {
     check(await button("Deshacer el cambio…").count() === 0, "it offers to undo it again");
     await button("Aplicar al modelo").click();
     await until(() => existsSync(handler) && model().subscriptions?.length === 1, "it can't be applied again", 60000);
+  });
+
+  await step("checking that everything builds after a change: which services, and it can be stopped", async () => {
+    await open(`changes?id=${second}&tab=design`);
+    await button("Comprobar que compila").click();
+    const box = page.locator(".build-check");
+    await box.waitFor();
+    check((await box.innerText()).includes("notices"), `it doesn't say what it builds: ${await box.innerText()}`);
+    await button("Parar", box).click({ timeout: 5000 }).catch(() => {});   // or it had already ended
+    await button("Comprobar otra vez", box).waitFor();
+    await until(() => !running().some((p) => (p.Title ?? "").startsWith("Comprobar ")), "the build is still running");
+  });
+
+  await step("deployment from GitHub: what's missing, on with a click, the commands to copy, and off", async () => {
+    const workspace = join(system, "stratum.workspace.json");
+    const before = existsSync(workspace) ? read(workspace) : null;
+    const workflow = join(system, ".github", "workflows", "deploy.yml");
+    await open("system/deploy");
+    check(await page.getByRole("button", { name: "Solo cuando yo lo pida" }).isDisabled(), "it can be turned on without GitHub and Docker");
+    cli("gateway", "on");
+    cli("deploy", "add", "docker", "--public-url", "https://1-2-3-4.sslip.io");
+    write(workspace, JSON.stringify({ ...JSON.parse(before ?? "{}"), github: { layout: "system", repository: "acme/follow" } }));
+    await open("");
+    await open("system/deploy");
+    await page.getByRole("button", { name: "Solo cuando yo lo pida" }).click();
+    await until(() => existsSync(workflow), "the workflow isn't written");
+    check(!read(workflow).includes("push:"), "it deploys by itself, and it was only when asked");
+    await page.locator("main details summary").waitFor();
+    check((await page.locator("main details").textContent()).includes("gh secret set DEPLOY_SSH_KEY"), "the commands aren't shown");
+    check(await page.getByRole("button", { name: "Desplegar ahora" }).isDisabled(), "it can deploy without a server");
+    await page.getByRole("button", { name: "Dejar de desplegar desde GitHub" }).click();
+    await until(() => !existsSync(workflow), "the workflow is still there");
+    if (before !== null) write(workspace, before); else rmSync(workspace);
   });
 
   await step("the code editor: it says when it can't load, recovers with a click and keeps what was typed; errors can be copied", async () => {

@@ -143,6 +143,35 @@ public static partial class ChangeUndo
         return !change.Archived && Directory.Exists(folder) && Directory.EnumerateFiles(folder, "*.zip").Any();
     }
 
+    /// <summary>A file as it was before the change was applied (the last time it touched it), if this computer keeps it.</summary>
+    internal static string? Previous(SpecChange change, string path)
+    {
+        var folder = FolderOf(change.Root, change.Id);
+        if (!Directory.Exists(folder))
+        {
+            return null;
+        }
+
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(folder, "*.zip").OrderDescending(StringComparer.Ordinal))
+            {
+                using var zip = ZipFile.OpenRead(file);
+                if (zip.GetEntry("files/" + path) is { } entry)
+                {
+                    using var reader = new StreamReader(entry.Open());
+                    return reader.ReadToEnd();
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            // Not known, then.
+        }
+
+        return null;
+    }
+
     /// <summary>Forgets it (the change is archived).</summary>
     public static void Forget(SpecChange change)
     {

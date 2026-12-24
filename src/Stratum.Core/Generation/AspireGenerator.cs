@@ -641,9 +641,32 @@ public static class AspireGenerator
         }
 
         Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl, withMonitoring));
+        if (EnsureGlobalJson(root))
+        {
+            created.Add("global.json");
+        }
+
         Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
 
         return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, PublicUrl = publicUrl, Monitoring = withMonitoring, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
+    }
+
+    /// <summary>
+    /// global.json in the system's folder, asking for the same .NET as the services' own: without it, building from there
+    /// uses the newest SDK of the machine, and the services can't read the packages it restores. Yours stays as it is.
+    /// </summary>
+    public static bool EnsureGlobalJson(string root)
+    {
+        for (var folder = new DirectoryInfo(Path.GetFullPath(root)); folder is not null; folder = folder.Parent)
+        {
+            if (File.Exists(Path.Combine(folder.FullName, "global.json")))
+            {
+                return false;
+            }
+        }
+
+        File.WriteAllText(Path.Combine(root, "global.json"), "{\n  \"sdk\": {\n    \"version\": \"10.0.100\",\n    \"rollForward\": \"latestFeature\"\n  }\n}\n");
+        return true;
     }
 
     private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null,

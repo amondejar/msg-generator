@@ -489,6 +489,7 @@ public static partial class EntityCodeGen
                 .Concat(clean ? entities.Select(e => $"        services.AddScoped<global::{service}.Application.{e.Plural}.I{e.Name}Lister, global::{service}.Infrastructure.Persistence.{e.Plural}.{e.Name}Lister>();") : [])
                 .Concat(ReplicaCodeGen.Registrations(definition))),
             ["ReplicaLoaderRegistrations"] = ReplicaCodeGen.LoaderRegistrations(definition),
+            ["TestEvents"] = ReplicaCodeGen.TestEvents(definition),
             ["TestReplicaIds"] = ReplicaCodeGen.TestIds(definition),
             ["TestReplicaRows"] = ReplicaCodeGen.TestRows(definition),
             ["TypeDeclarations"] = TypeDeclarations(definition),

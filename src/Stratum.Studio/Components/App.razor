@@ -172,6 +172,15 @@
         .status-pill.starting { background: #3A2A08; color: var(--warn); }
         .btn.danger { color: var(--err); }
 
+        ul.checks.builds > li { align-items: flex-start; }
+        .build-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+        .build-problem > .mono { overflow-wrap: anywhere; }
+        .build-problem .fix { flex: 1 1 100%; display: grid; gap: 2px; font-size: 12.5px; overflow-wrap: anywhere; }
+        .build-problem .minus { color: var(--err); } .build-problem .plus { color: var(--ok); }
+        .table table.plain { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+        .plain th, .plain td { padding: 9px 14px; text-align: left; vertical-align: middle; white-space: nowrap; border-top: 1px solid var(--line); }
+        .plain th { border-top: 0; font-weight: 600; color: var(--muted); }
+        .plain td:nth-child(4) { white-space: normal; min-width: 180px; }
         /* A long table that shows about 10 rows and scrolls inside, with its header fixed (Event map). */
         .table.scroll-rows { max-height: 642px; overflow-y: auto; }   /* the header and 10 rows of ~60px */
         .table.scroll-rows .tr.head { position: sticky; top: 0; z-index: 1; background: var(--panel); }
@@ -835,19 +844,19 @@
         // unsaved changes stay); another folder gets a new window, and the ones already open aren't touched.
         window.stratumCodeWindow = (() => {
             const nameOf = (folder) => "stratum-code-" + String(folder || "").replace(/[^A-Za-z0-9_-]/g, "_");
-            const open = (folder, file) => {
-                const url = "/window/code" + (folder ? "?folder=" + encodeURIComponent(folder) + (file ? "&file=" + encodeURIComponent(file) : "") : "");
+            const open = (folder, file, line) => {
+                const url = "/window/code" + (folder ? "?folder=" + encodeURIComponent(folder) + (file ? "&file=" + encodeURIComponent(file) + (line ? "&line=" + line : "") : "") : "");
                 // An empty address finds the window with that name without navigating it; a new one starts blank.
                 const win = window.open("", nameOf(folder), "popup,width=1600,height=1000");
                 if (!win) { location.href = url; return false; }   // popups blocked: here, in this tab
                 let blank = true;
                 try { blank = !win.location.pathname.startsWith("/window/code"); } catch { }
                 if (blank) win.location.replace(url);
-                else if (file) { try { win.stratumFiles.show(file); } catch { win.location.replace(url); } }   // open already: another tab in it
+                else if (file) { try { win.stratumFiles.show(file, line); } catch { win.location.replace(url); } }   // open already: another tab in it
                 win.focus();
                 return false;
             };
-            const openFile = (folder, file) => open(folder, file);
+            const openFile = (folder, file, line) => open(folder, file, Number(line) || undefined);
             const fromLink = (link) => open(new URL(link.href, location.href).searchParams.get("folder"));
             const own = document.querySelector("[data-code-window]");
             if (own && own.dataset.codeWindow) window.name = nameOf(own.dataset.codeWindow);

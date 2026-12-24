@@ -392,6 +392,7 @@ public static class ServiceGenerator
             "hasTypes" => definition.Types is { Count: > 0 },
             "hasModelTypes" => definition.Enums is { Count: > 0 } || definition.Types is { Count: > 0 },
             "replicas" => provider is not null && definition.Messaging is not null && definition.Replicas is { Count: > 0 },
+            "testEvents" => definition.Messaging is not null && definition.Subscriptions is { Count: > 0 },
             "worker" => definition.IsWorker,
             "api" => !definition.IsWorker,
             "jobs" => definition.Jobs is { Count: > 0 },
@@ -400,7 +401,7 @@ public static class ServiceGenerator
             "audit" => provider is not null && definition.Entities.Any(e => e.IsAudited),
             _ when !FeatureSet.Names.Contains(feature, StringComparer.OrdinalIgnoreCase) => throw new StratumException(
                 $"condición desconocida '{feature}'. Válidas: {string.Join(", ", FeatureSet.Names)}, " +
-                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, worker, api, jobs, schema, entityCache, audit " +
+                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, testEvents, worker, api, jobs, schema, entityCache, audit " +
                 "(y hasRequiredString, publishEvents, hasReferences, hasRequiredReferences, referenced, relations, unlinks, deleteChecks, hasLinks, hasOperations, hasLists, searchable, cached, audited, integrationEvents, publishCreated/Updated/Deleted en plantillas de entidad)."),
             _ => definition.Features.IsEnabled(feature),
         };

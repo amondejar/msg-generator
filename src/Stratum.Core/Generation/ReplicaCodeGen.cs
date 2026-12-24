@@ -83,6 +83,28 @@ public static class ReplicaCodeGen
         }));
     }
 
+    /// <summary>
+    /// Tests: a method per event the service listens to, with a value for each of its data unless the test gives it. A new
+    /// field in the event doesn't break the tests that use it (0.98.1).
+    /// </summary>
+    public static string TestEvents(ServiceDefinition definition)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        return string.Join("\n\n", (definition.Subscriptions ?? []).DistinctBy(s => s.EventClass).Select(s =>
+        {
+            var type = $"global::{definition.Service.Name}.IntegrationEvents.{s.Service}.{s.EventClass}";
+            var parameters = s.Properties.Select(p => $"{PropertyTypes.ToCSharp(p, type).TrimEnd('?')}? {p.Name} = null");
+            var values = s.Properties.Select(p => p.Nullable && !p.IsList ? p.Name : $"{p.Name} ?? {Value(p, type)}");
+            return $"    public static {type} {s.EventClass}(\n        {string.Join(",\n        ", ["Guid? Id = null", .. parameters])}) =>\n"
+                   + $"        new({string.Join(", ", ["Id ?? Guid.NewGuid()", .. values])});";
+        }));
+
+        static string Value(PropertyDefinition p, string type) =>
+            p.IsList ? "[]"
+            : p.IsObject ? $"new {type}.{p.Of}({string.Join(", ", (p.Fields ?? []).Select(f => f.Nullable && !f.IsList ? "null" : Value(f, type)))})"
+            : PropertyTypes.Sample(p);
+    }
+
     /// <summary>Tests: that row, in each replica (its other data with their defaults).</summary>
     public static string TestRows(ServiceDefinition definition)
     {

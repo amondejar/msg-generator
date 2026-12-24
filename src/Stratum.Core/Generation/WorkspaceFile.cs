@@ -167,9 +167,22 @@ public sealed class GitHubSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Workflows { get; set; }
 
+    /// <summary>The system deployed to its server from GitHub (stratum deploy github on). Unset: no.</summary>
+    [JsonPropertyName("deploy")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DeploySettings? Deploy { get; set; }
+
     /// <summary>Whether Stratum writes its workflows (and the .gitignore block of the services with their own repository).</summary>
     [JsonIgnore]
     public bool ManagesFiles => Workflows != false;
+}
+
+/// <summary>When GitHub deploys the system.</summary>
+public sealed class DeploySettings
+{
+    /// <summary>With each change of main; otherwise, only when asked.</summary>
+    [JsonPropertyName("auto")]
+    public bool Auto { get; set; } = true;
 }
 
 public static class GitHubLayouts

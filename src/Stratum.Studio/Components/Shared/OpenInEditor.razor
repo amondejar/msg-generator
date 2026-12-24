@@ -14,7 +14,7 @@
     {
         @* Plain onclick: a window opened later, from the server, would be blocked as a popup. *@
         <button type="button" class="@(Compact ? "link-btn" : "btn")" title="@L($"Abre {file} en la ventana de código de Stratum", $"Opens {file} in Stratum's code window")"
-                data-folder="@folder" data-file="@file" onclick="window.stratumCodeWindow.openFile(this.dataset.folder, this.dataset.file)">@L("Abrir en Stratum", "Open in Stratum")</button>
+                data-folder="@folder" data-file="@file" data-line="@Line" onclick="window.stratumCodeWindow.openFile(this.dataset.folder, this.dataset.file, this.dataset.line)">@L("Abrir en Stratum", "Open in Stratum")</button>
     }
     @if (message is not null)
     {

@@ -58,7 +58,7 @@ public static class GitHubTools
     public static ToolResult GhWithInput(string directory, string input, params string[] arguments) =>
         Run(GhExecutable, directory, arguments, input, DefaultTimeout);
 
-    public static ToolResult Run(string file, string directory, IReadOnlyList<string> arguments, string? input, TimeSpan timeout)
+    public static ToolResult Run(string file, string directory, IReadOnlyList<string> arguments, string? input, TimeSpan timeout, IReadOnlyDictionary<string, string>? environment = null)
     {
         var info = new ProcessStartInfo(file)
         {
@@ -80,6 +80,11 @@ public static class GitHubTools
         info.Environment["GH_PROMPT_DISABLED"] = "1";
         info.Environment["GH_NO_UPDATE_NOTIFIER"] = "1";
         info.Environment["NO_COLOR"] = "1";
+        foreach (var (name, value) in environment ?? new Dictionary<string, string>())
+        {
+            info.Environment[name] = value;
+        }
+
         try
         {
             using var process = Process.Start(info)!;

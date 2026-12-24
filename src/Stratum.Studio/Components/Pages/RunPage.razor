@@ -497,8 +497,13 @@
                     <OpenInEditor Path="@systemSolution" Label="@L($"Abrir {Path.GetFileName(systemSolution)}", $"Open {Path.GetFileName(systemSolution)}")" />
                     <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Build, systemSolution)"><Icon Name="build" Size="15" /> @L("Compilar todo", "Build all")</button>
                     <button type="button" class="btn" disabled="@Builds.IsBusy(State.Workspace)" @onclick="() => BuildSystem(BuildRunner.Test, systemSolution)">@L("▶ Tests de todos", "▶ Test all")</button>
+                    <button type="button" class="btn" disabled="@(Builds.IsBusy(State.Workspace) || cleaning)" title="@L("Borra las carpetas bin y obj de todos los proyectos: se vuelven a crear al compilar. Arregla los paquetes restaurados con otra versión de .NET.", "Deletes the bin and obj folders of every project: they're made again when building. It fixes packages restored with another version of .NET.")" @onclick="CleanSystem">@(cleaning ? L("Limpiando…", "Cleaning…") : L("Limpiar bin y obj", "Clean bin and obj"))</button>
                 </div>
                 <span class="hint">@L("Una solución con el AppHost y todos los servicios: ábrela en tu editor para trabajar con todo a la vez.", "A solution with the AppHost and every service: open it in your editor to work with everything at once.")</span>
+                @if (cleaned is not null)
+                {
+                    <span role="status">@cleaned</span>
+                }
                 <BuildResults Directory="@State.Workspace" />
             }
             else
@@ -525,6 +530,33 @@
 </main>
 
 @code {
+    private bool cleaning;
+    private string? cleaned;
+
+    private async Task CleanSystem()
+    {
+        cleaning = true;
+        error = cleaned = null;
+        try
+        {
+            var root = State.Workspace;
+            var count = await Task.Run(() =>
+            {
+                AspireGenerator.EnsureGlobalJson(root);
+                return SystemClean.Run(root);
+            });
+            cleaned = L($"✔ {count} proyecto(s) limpios: compila otra vez.", $"✔ {count} project(s) clean: build again.");
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            cleaning = false;
+        }
+    }
+
     private void BuildSystem(string kind, string solution) =>
         Builds.Start(kind, State.Workspace, kind == BuildRunner.Test ? L("Tests del sistema", "System tests") : L("Compilar el sistema", "Build the system"), solution);
 

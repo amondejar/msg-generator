@@ -459,6 +459,86 @@ UN_COPY="$(cat "$GD"/docs/cambios/CAM-02-*/codigo-guardado-*/clients/src/Clients
    && ! -e "$GD/clients" && "$(un_files)" == "$UN_BEFORE" ]] \
   && pass "stratum change undo: the system as it was, and a copy of your code" \
   || { echo "$UN_NONE"; echo "$UN_ASK"; echo "$UN_DONE"; diff <(echo "$UN_BEFORE") <(un_files); fail "change undo (0.96)"; }
+# 0.98: deployed to a Linux server from GitHub. The steps of the workflow run here, with an ssh that goes to a folder
+# (the "server") and stand-ins for docker, aspire and curl: a version that works stays, one that doesn't goes back.
+CD="$WORK/cd"; rm -rf "$CD"; mkdir -p "$CD/server" "$CD/bin" "$CD/runner"; cp -r "$GD" "$CD/sys"; rm -rf "$CD/sys/docs"
+echo '{"github":{"layout":"system","repository":"acme/follow"}}' > "$CD/sys/stratum.workspace.json"
+CD_NOT="$("${MSG[@]}" deploy github on --path "$CD/sys" 2>&1 || true)"
+"${MSG[@]}" gateway on --path "$CD/sys" >/dev/null
+"${MSG[@]}" deploy add docker --public-url https://1-2-3-4.sslip.io --path "$CD/sys" >/dev/null
+CD_ON="$("${MSG[@]}" deploy github on --path "$CD/sys" 2>&1)"
+CD_APP="$(basename "$(ls -d "$CD/sys/"*.AppHost)")"; CD_SYS="${CD_APP%.AppHost}"
+printf '#!/bin/bash\n[ "$1" = server ] || exit 9; cd "$CD_HOME" && HOME="$CD_HOME" exec bash -c "$2"\n' > "$CD/bin/ssh"
+printf '#!/bin/bash\n[ "$1" = ps ] && echo "x-1|running|Up 3 seconds|$HOME/stratum/%s/app/x"; exit 0\n' "$CD_SYS" > "$CD/bin/docker"
+printf '#!/bin/bash\n[ ! -f broken ]\n' > "$CD/bin/aspire"; printf '#!/bin/bash\nprintf 200\n' > "$CD/bin/curl"; chmod +x "$CD/bin/"*
+cd_deploy() {   # the steps of the deploy job, as GitHub would run them
+  rm -rf "$CD/runner"; mkdir -p "$CD/runner/home"; git clone -q "$CD/sys" "$CD/runner/version"; cp -r "$CD/runner/version" "$CD/runner/tools"; : > "$CD/env"
+  python3 - "$CD" <<'PY'
+import os, re, subprocess, sys, yaml
+cd = sys.argv[1]
+job = yaml.safe_load(open(f"{cd}/runner/tools/.github/workflows/deploy.yml"))["jobs"]["deploy"]
+known = {"vars.DEPLOY_HOST": "srv", "vars.DEPLOY_USER": "stratum", "vars.DEPLOY_PORT || '22'": "22", "secrets.DEPLOY_SSH_KEY": os.environ.get("CD_KEY", "llave\r\nde prueba"), "vars.DEPLOY_KNOWN_HOSTS": "srv ssh-ed25519 AAAA"}
+value = lambda text: re.sub(r"\$\{\{ (.+?) \}\}", lambda m: known[m[1]], str(text))
+base = {**os.environ, "HOME": f"{cd}/runner/home", "CD_HOME": f"{cd}/server", "GITHUB_ENV": f"{cd}/env", "PATH": f"{cd}/bin:" + os.environ["PATH"], "STRATUM_DEPLOY_PAUSE": "0", "STRATUM_DEPLOY_WAIT": "5"}
+base |= {k: value(v) for k, v in job["env"].items()}
+code = 0
+for step in job["steps"]:
+    if "run" not in step or (code and step.get("if") != "always()"): continue
+    late = dict(line.split("=", 1) for line in open(f"{cd}/env").read().split() if "=" in line)
+    env = {**base, **late, **{k: value(v) for k, v in step.get("env", {}).items()}}
+    done = subprocess.run(["bash", "-eo", "pipefail", "-c", step["run"]], cwd=f"{cd}/runner/" + step.get("working-directory", ""), env=env)
+    code = code or done.returncode
+sys.exit(code)
+PY
+}
+cd_commit() { git -C "$CD/sys" add -A && git -C "$CD/sys" commit -qm "$1"; git -C "$CD/sys" rev-parse --short=12 HEAD; }
+git -C "$CD/sys" init -q -b main; CD_V1="$(cd_commit uno)"
+CD_NOKEY="$(CD_KEY="" cd_deploy 2>&1 || true)"
+CD_OK="$(cd_deploy 2>&1)" && CD_OK_CODE=0 || CD_OK_CODE=1; CD_NOW1="$(cat "$CD/server/stratum/$CD_SYS/current" 2>/dev/null)"
+touch "$CD/sys/broken"; CD_V2="$(cd_commit dos)"
+CD_BAD="$(cd_deploy 2>&1)" && CD_BAD_CODE=0 || CD_BAD_CODE=1
+CD_NOW2="$(cat "$CD/server/stratum/$CD_SYS/current" 2>/dev/null)"
+CD_OFF="$("${MSG[@]}" deploy github off --path "$CD/sys" 2>&1)"
+[[ "$CD_NOT" == *"no se despliega con Docker todavía"* && "$CD_ON" == *"con cada cambio de main"*"gh secret set DEPLOY_SSH_KEY"* && "$CD_NOKEY" == *"Falta configurar el servidor en GitHub (KEY)"* \
+   && $CD_OK_CODE == 0 && "$CD_NOW1" == "$CD_V1" && $CD_BAD_CODE == 1 && "$CD_NOW2" == "$CD_V1" && ! -e "$CD/server/stratum/$CD_SYS/app/broken" && ! -e "$CD/runner/home/.ssh" \
+   && "$CD_OFF" == *"- .github/deploy/server.sh"* && ! -e "$CD/sys/.github/workflows/deploy.yml" ]] \
+  && pass "deploy github: the workflow takes a version to the server, and goes back if it doesn't work" \
+  || { echo "$CD_NOT"; echo "$CD_ON"; echo "$CD_NOKEY"; echo "$CD_OK ($CD_OK_CODE $CD_NOW1 $CD_V1)"; echo "$CD_BAD ($CD_BAD_CODE $CD_NOW2)"; echo "$CD_OFF"; fail "deploy github (0.98)"; }
+# 0.98.1: after applying a change, what it touches and who listens to its events is built. A new field of the event
+# breaks a test of the other service: it's said in words, with the null it needs, and written with --fix.
+CB="$WORK/change-build"; rm -rf "${CB:?}"; mkdir -p "$CB"
+"${MSG[@]}" new Sales -o "$CB/sales" --architecture clean-ddd >/dev/null
+"${MSG[@]}" new Notices -o "$CB/notices" --architecture clean-ddd >/dev/null
+"${MSG[@]}" add entity Order --props "Number:string, Total:decimal" --path "$CB/sales" >/dev/null
+"${MSG[@]}" add entity Notice --props "OrderId:guid, Message:string" --path "$CB/notices" >/dev/null
+for s in sales notices; do "${MSG[@]}" messaging on --broker inMemory --path "$CB/$s" >/dev/null; done
+"${MSG[@]}" events on Order --path "$CB/sales" >/dev/null
+"${MSG[@]}" subscribe "$CB/sales" Order.Created --path "$CB/notices" >/dev/null
+# Only the contract and the tests, in a project of their own: seconds, and no packages.
+rm -f "${CB:?}"/*/*.slnx "${CB:?}"/*/Directory.*
+CB_PROPS='<TargetFramework>net10.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>'
+echo "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$CB_PROPS</PropertyGroup></Project>" > "$CB/sales/toy.csproj"
+echo "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup>$CB_PROPS</PropertyGroup><ItemGroup><Compile Include=\"src/**/IntegrationEvents/**/*.cs;tests/**/Changes/*.cs;tests/**/TestEvents.g.cs;stub.cs\" /></ItemGroup></Project>" > "$CB/notices/toy.csproj"
+echo 'namespace Stratum.Messaging { public abstract record IntegrationEvent; [AttributeUsage(AttributeTargets.Class)] public sealed class IntegrationEventAttribute(string topic) : Attribute { public string Topic => topic; } }' > "$CB/notices/stub.cs"
+CB_TESTS="$CB/notices/tests/Notices.Api.Tests/Changes/Cam00Tests.cs"; mkdir -p "$(dirname "$CB_TESTS")"
+printf 'using Notices.IntegrationEvents.Sales;\nnamespace Notices.Api.Tests.Changes;\ninternal static class Cam00Tests\n{\n    public static OrderCreated One() => new OrderCreated(Guid.NewGuid(), "a, b", 3m);\n    public static OrderCreated Two() => TestEvents.OrderCreated(Number: "a");\n}\n' > "$CB_TESTS"
+"${MSG[@]}" change new "Cliente" --services sales --path "$CB" >/dev/null
+python3 - "$(ls -d "$CB/docs/cambios/"CAM-01-*)/diseno.md" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+step = '\n### sales\n\n```bash\nstratum entity update Order --props "Number:string, CustomerId:guid?, Total:decimal"\n```\n\n## Decisiones'
+open(sys.argv[1], "w", encoding="utf-8").write(text.replace("\n## Decisiones", step, 1))
+PY
+CB_PLAN="$("${MSG[@]}" change plan CAM-01 --path "$CB")"
+"${MSG[@]}" change plan CAM-01 --apply --path "$CB" >/dev/null
+CB_BAD="$("${MSG[@]}" change build CAM-01 --path "$CB")" && CB_CODE=0 || CB_CODE=1
+CB_FIX="$("${MSG[@]}" change build CAM-01 --fix --path "$CB" || true)"
+CB_CLEAN="$("${MSG[@]}" clean --path "$CB")"
+[[ "$CB_PLAN" == *"OrderCreated añade CustomerId"*"Cam00Tests.cs"* && $CB_CODE == 1 && "$CB_BAD" == *"✔ sales"* && "$CB_BAD" == *"a OrderCreated le falta el dato CustomerId"* && "$CB_BAD" == *"un error de compilación"* \
+   && "$CB_FIX" == *"✔ notices (escucha a Sales): compila."* && "$CB_CLEAN" == *"2 proyecto(s)"* && ! -d "$CB/notices/obj" ]] \
+  && grep -q 'new OrderCreated(Guid.NewGuid(), "a, b", null, 3m)' "$CB_TESTS" \
+  && pass "change build: what a new field of an event breaks in another service, and its fix" \
+  || { echo "$CB_PLAN"; echo "$CB_BAD"; echo "$CB_FIX"; echo "$CB_CLEAN"; fail "change build (0.98.1)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

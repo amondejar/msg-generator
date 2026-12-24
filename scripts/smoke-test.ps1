@@ -638,6 +638,69 @@ public sealed partial class Product
         -and -not (Test-Path (Join-Path $gd 'clients\src')) -and (Get-UndoFiles) -eq $unBefore) {
         Pass 'stratum change undo: the system as it was, and a copy of your code'
     } else { $unPlan; Fail 'change undo (0.96)' }
+    # 0.98: deployed to a Linux server from GitHub: the workflow and the server's script, on and off (smoke-test.sh runs them).
+    $cd = Join-Path $Work 'cd'
+    if (Test-Path $cd) { Remove-Item $cd -Recurse -Force }
+    Copy-Item $gd $cd -Recurse
+    [System.IO.File]::WriteAllText((Join-Path $cd 'stratum.workspace.json'), '{"github":{"layout":"system","repository":"acme/follow"}}', $nxUtf8)
+    $null = Get-DotnetOutput $StratumDll deploy github on --path $cd   # expected to fail: it doesn't deploy with Docker yet
+    $cdRejected = $LASTEXITCODE -ne 0
+    $null = Get-DotnetOutput $StratumDll gateway on --path $cd
+    $null = Get-DotnetOutput $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $cd
+    $cdOn = (Get-DotnetOutput $StratumDll deploy github on --manual --path $cd) -join "`n"
+    $cdFlow = Join-Path $cd '.github\workflows\deploy.yml'
+    $cdServer = Join-Path $cd '.github\deploy\server.sh'
+    $cdMade = (Test-Path $cdFlow) -and (Test-Path $cdServer)
+    $cdText = if ($cdMade) { [System.IO.File]::ReadAllText($cdFlow) } else { '' }
+    $cdUnix = $cdMade -and -not [System.IO.File]::ReadAllText($cdServer).Contains("`r") -and -not $cdText.Contains("`r")
+    $null = Get-DotnetOutput $StratumDll deploy github off --path $cd
+    if ($cdRejected -and $cdUnix -and $cdText.Contains('workflow_dispatch') -and -not $cdText.Contains('push:') -and $cdText.Contains("PUBLIC_URL: 'https://1-2-3-4.sslip.io'") `
+        -and $cdOn.Contains('gh secret set DEPLOY_SSH_KEY') -and -not (Test-Path $cdFlow) -and -not (Test-Path $cdServer)) {
+        Pass 'deploy github: the workflow and the script of the server, on and off'
+    } else { $cdOn; $cdText; Fail 'deploy github (0.98)' }
+    # 0.98.1: after applying a change, what it touches and who listens to its events is built: a new field of the event
+    # breaks a test of the other service, and --fix writes the null it needs. Projects of their own: seconds, no packages.
+    $cb = Join-Path $Work 'change-build'
+    if (Test-Path $cb) { Remove-Item $cb -Recurse -Force }
+    $cbSales = Join-Path $cb 'sales'
+    $cbNotices = Join-Path $cb 'notices'
+    $null = Get-DotnetOutput $StratumDll new Sales -o $cbSales --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll new Notices -o $cbNotices --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Total:decimal' --path $cbSales
+    $null = Get-DotnetOutput $StratumDll add entity Notice --props 'OrderId:guid, Message:string' --path $cbNotices
+    foreach ($cbService in @($cbSales, $cbNotices)) { $null = Get-DotnetOutput $StratumDll messaging on --broker inMemory --path $cbService }
+    $null = Get-DotnetOutput $StratumDll events on Order --path $cbSales
+    $null = Get-DotnetOutput $StratumDll subscribe $cbSales Order.Created --path $cbNotices
+    foreach ($cbService in @($cbSales, $cbNotices)) {
+        Get-ChildItem $cbService -File | Where-Object { $_.Name -like '*.slnx' -or $_.Name -like 'Directory.*' } | Remove-Item -Force
+    }
+    $cbHead = '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings></PropertyGroup>'
+    [System.IO.File]::WriteAllText((Join-Path $cbSales 'toy.csproj'), ($cbHead + '</Project>'), $nxUtf8)
+    [System.IO.File]::WriteAllText((Join-Path $cbNotices 'toy.csproj'), ($cbHead + '<ItemGroup><Compile Include="src/**/IntegrationEvents/**/*.cs;tests/**/Changes/*.cs;tests/**/TestEvents.g.cs;stub.cs" /></ItemGroup></Project>'), $nxUtf8)
+    [System.IO.File]::WriteAllText((Join-Path $cbNotices 'stub.cs'), 'namespace Stratum.Messaging { public abstract record IntegrationEvent; [AttributeUsage(AttributeTargets.Class)] public sealed class IntegrationEventAttribute(string topic) : Attribute { public string Topic => topic; } }', $nxUtf8)
+    $cbFolder = Join-Path $cbNotices 'tests\Notices.Api.Tests\Changes'
+    $null = New-Item -ItemType Directory -Force $cbFolder
+    $cbTests = Join-Path $cbFolder 'Cam00Tests.cs'
+    $cbCode = @('using Notices.IntegrationEvents.Sales;', 'namespace Notices.Api.Tests.Changes;', 'internal static class Cam00Tests', '{',
+        '    public static OrderCreated One() => new OrderCreated(Guid.NewGuid(), "a, b", 3m);',
+        '    public static OrderCreated Two() => TestEvents.OrderCreated(Number: "a");', '}', '') -join "`r`n"
+    [System.IO.File]::WriteAllText($cbTests, $cbCode, $nxUtf8)
+    $null = Get-DotnetOutput $StratumDll change new 'Cliente' --services sales --path $cb
+    $cbChange = (Get-ChildItem (Join-Path $cb 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-01-*' } | Select-Object -First 1).FullName
+    $cbDesign = Join-Path $cbChange 'diseno.md'
+    $cbStep = @('### sales', '', ($nxFence + 'bash'), 'stratum entity update Order --props "Number:string, CustomerId:guid?, Total:decimal"', $nxFence, '', '## Decisiones') -join "`n"
+    [System.IO.File]::WriteAllText($cbDesign, [System.IO.File]::ReadAllText($cbDesign).Replace('## Decisiones', $cbStep), $nxUtf8)
+    $cbPlan = (Get-DotnetOutput $StratumDll change plan CAM-01 --path $cb) -join "`n"
+    $null = Get-DotnetOutput $StratumDll change plan CAM-01 --apply --path $cb
+    $cbBad = (Get-DotnetOutput $StratumDll change build CAM-01 --path $cb) -join "`n"   # expected to fail: checked through $LASTEXITCODE
+    $cbFailed = $LASTEXITCODE -ne 0
+    $cbFix = (Get-DotnetOutput $StratumDll change build CAM-01 --fix --path $cb) -join "`n"
+    $cbFixed = $LASTEXITCODE -eq 0
+    $null = Get-DotnetOutput $StratumDll clean --path $cb
+    if ($cbPlan.Contains('Cam00Tests.cs') -and $cbFailed -and $cbBad.Contains('CustomerId') -and $cbFixed -and -not (Test-Path (Join-Path $cbNotices 'obj')) `
+        -and [System.IO.File]::ReadAllText($cbTests).Contains('new OrderCreated(Guid.NewGuid(), "a, b", null, 3m)')) {
+        Pass 'change build: what a new field of an event breaks in another service, and its fix'
+    } else { $cbPlan; $cbBad; $cbFix; Fail 'change build (0.98.1)' }
     Invoke-Dotnet test $gdNotices -v quiet --nologo 
     Pass 'what the guides write compiles, and all the tests of the service pass (a repeated email is rejected)'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean

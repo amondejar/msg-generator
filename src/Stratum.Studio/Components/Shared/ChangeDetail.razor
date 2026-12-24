@@ -5,6 +5,7 @@
 @inject IEnumerable<IStratumTools> StratumTools
 @inject IJSRuntime JS
 @inject NavigationManager Nav
+@inject ChangeBuilds BuildChecks
 
 @* One change of the system (0.86, spec-driven like OpenSpec): its header, its five steps and a tab per file, each with a
    big editor (editor, split with its preview, or preview). Used by Cambios and by its window of its own
@@ -82,6 +83,100 @@
         </div>
     }
 
+    @if (!Change.Archived && buildState is { } built)
+    {
+        <section class="card stack build-check" style="gap: 10px" aria-label="@L("¿Compila todo?", "Does everything build?")">
+            <div class="row" style="justify-content: space-between; gap: 10px; flex-wrap: wrap">
+                <h3 class="section">@(built.Tests ? L("¿Compila todo y pasan los tests?", "Does everything build and pass?") : L("¿Compila todo?", "Does everything build?"))</h3>
+                <div class="row" style="gap: 8px; flex-wrap: wrap">
+                    @if (built.Running)
+                    {
+                        <button type="button" class="btn" @onclick="() => BuildChecks.Stop(Change)">@L("Parar", "Stop")</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn" disabled="@busy" @onclick="() => CheckBuild(false)">@L("Comprobar otra vez", "Check again")</button>
+                        <button type="button" class="btn" disabled="@busy" @onclick="() => CheckBuild(true)">@L("Compilar y pasar los tests", "Build and run the tests")</button>
+                    }
+                </div>
+            </div>
+            @if (buildStale && !built.Running)
+            {
+                <span class="hint">@L("El código ha cambiado desde esta comprobación: vuelve a comprobarlo.", "The code changed after this check: check it again.")</span>
+            }
+            <ul class="checks builds">
+                @foreach (var target in built.Targets)
+                {
+                    var build = built.Builds.FirstOrDefault(b => b.Target == target);
+                    <li>
+                        <span style="color: @(build is null ? "var(--muted)" : build.Outcome == BuildOutcome.Ok ? "var(--ok)" : "var(--err)")">@(build is null ? "·" : build.Outcome == BuildOutcome.Ok ? "✔" : "✕")</span>
+                        <div style="flex: 1; min-width: 0">
+                            <b>@target.Directory</b><text> </text>
+                            @if (target.ListensTo is { } source)
+                            {
+                                <small class="hint">@L($"(escucha los eventos de {source})", $"(listens to {source}'s events)")</small><text> </text>
+                            }
+                            <span>
+                                @if (build is not null)
+                                {
+                                    var (es, en) = ChangeBuild.Say(build);
+                                    @(build.Outcome != BuildOutcome.Ok ? L(es, en) : built.Tests ? L("compila y sus tests pasan.", "it builds and its tests pass.") : L(es, en))
+                                }
+                                else
+                                {
+                                    @(built.Building == target.Directory ? L("compilando…", "building…") : built.Running ? L("en espera", "waiting") : L("sin comprobar", "not checked"))
+                                }
+                            </span>
+                            @foreach (var problem in build?.Problems ?? [])
+                            {
+                                <div class="build-problem">
+                                    <span class="mono">@Path.GetFileName(problem.File):@problem.Line</span>
+                                    <span>@L(problem.Text, problem.English) <small class="hint">@problem.Code</small></span>
+                                    <OpenInEditor Path="@Path.Combine(Change.Root, problem.File)" Line="@problem.Line" Compact="true" WithStratum="true" />
+                                    @if (problem.Fix is { } fix)
+                                    {
+                                        <div class="fix mono"><span class="minus">− @fix.Before</span><span class="plus">+ @fix.After</span></div>
+                                    }
+                                </div>
+                            }
+                            @foreach (var failure in build?.Failures ?? [])
+                            {
+                                <div class="build-problem"><span class="mono">✕ @failure</span></div>
+                            }
+                            @if (build is { Outcome: BuildOutcome.MixedSdk })
+                            {
+                                <div style="margin-top: 6px"><button type="button" class="btn" disabled="@busy" @onclick="CleanAndCheck">@L("Limpiar bin y obj, y comprobar", "Clean bin and obj, and check")</button></div>
+                            }
+                            @if (build is { Problems.Count: 0, Output.Length: > 0 } and not { Outcome: BuildOutcome.MixedSdk or BuildOutcome.Locked })
+                            {
+                                <details><summary class="hint">@L("Salida de dotnet", "dotnet output")</summary><pre class="plan-out">@build.Output</pre></details>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+            @if (!built.Running && !buildStale && built.Builds.SelectMany(b => b.Problems).Count(p => p.Fix is not null) is > 0 and var offered)
+            {
+                <div class="row" style="gap: 10px; flex-wrap: wrap; align-items: center">
+                    <button type="button" class="btn btn-primary" disabled="@busy" @onclick="FixCalls">@(offered == 1 ? L("Escribir ese null", "Write that null") : L($"Escribir los {offered} null", $"Write the {offered} nulls"))</button>
+                    <span class="hint">@L("Son datos opcionales: cambia esas líneas como ves arriba y vuelve a compilar.", "They're optional data: it changes those lines as shown above and builds again.")</span>
+                </div>
+            }
+            <label class="check hint"><input type="checkbox" checked="@ChangeBuilds.AfterApply" @onchange="e => ChangeBuilds.AfterApply = e.Value is true" /> <span>@L("Comprobarlo siempre después de aplicar un cambio", "Always check it after applying a change")</span></label>
+        </section>
+    }
+
+    @if (archiveAsk)
+    {
+        <div class="msg warn" role="alertdialog" aria-label="@L("Archivar", "Archive")">
+            @L("La última comprobación no ha salido bien: ", "The last check didn't go well: ")@(buildNext is null ? null : L(buildNext.Text, buildNext.English))
+            <div class="row" style="gap: 8px; margin-top: 8px">
+                <button type="button" class="btn" @onclick="() => ArchiveNow()">@L("Archivar de todas formas", "Archive anyway")</button>
+                <button type="button" class="btn btn-primary" @onclick="() => archiveAsk = false">@L("Cancelar", "Cancel")</button>
+            </div>
+        </div>
+    }
+
     <HandlerForm @ref="handlerForm" Saved="CodeSaved" />
     <ScenarioTestForm @ref="testForm" Saved="CodeSaved" />
     <PageTabs Tabs="Tabs" Selected="@Tab" SelectedChanged="PickTab" Label="@L("Partes del cambio", "Parts of the change")" />
@@ -113,6 +208,10 @@
                             @if (ChangeUndo.Exists(Change))
                             {
                                 <button type="button" class="btn" disabled="@busy" @onclick="ShowUndo">@L("Deshacer el cambio…", "Undo the change…")</button>
+                            }
+                            @if (buildState is null && !Change.Archived && ChangeUndo.Exists(Change))
+                            {
+                                <button type="button" class="btn" disabled="@busy" @onclick="() => CheckBuild(false)">@L("Comprobar que compila", "Check it builds")</button>
                             }
                             <button type="button" class="btn" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(false)">@L("Ver el plan", "See the plan")</button>
                             <button type="button" class="btn btn-primary" disabled="@(busy || Change.Archived || Change.Model.Count == 0)" @onclick="() => Plan(true)">@L("Aplicar al modelo", "Apply to the model")</button>
@@ -446,7 +545,9 @@
     private RequirementsBuilder? requirementsList;
     private bool openNext;
     private string? openKey;
-    private ChangeNext? next;
+    private ChangeNext? next, buildNext;
+    private ChangeBuildState? buildState;
+    private bool buildStale, archiveAsk;
     private string? loadedId;
     private string? planOutput, checkLog, livingFile, message, error;
     private IReadOnlyList<(ChangeRequirement Requirement, ScenarioResult Result)>? results;
@@ -505,6 +606,7 @@
             planOutput = checkLog = message = error = null;
             undoPlan = null;
             results = null;
+            archiveAsk = false;
         }
 
         // What's on disk, unless you're editing it here.
@@ -515,7 +617,78 @@
         }
 
         findings = Change.Archived ? [] : SpecChanges.Analyze(Change);
-        next = ChangeNext.Of(Change);
+        ReadBuild();
+    }
+
+    // What doesn't build comes before the rest of the steps. After changing the code, it's checked again first.
+    private void ReadBuild()
+    {
+        buildState = BuildChecks.Get(Change);
+        buildStale = buildState is { Running: false } done && ChangeBuild.IsStale(Change.Root, done.Builds, done.StartedUtc);
+        buildNext = buildState is { Running: false } finished ? ChangeBuild.Next(finished.Builds) : null;
+        next = buildNext ?? ChangeNext.Of(Change);
+    }
+
+    private void BuildChanged() => _ = InvokeAsync(() =>
+    {
+        ReadBuild();
+        StateHasChanged();
+    });
+
+    protected override void OnInitialized() => BuildChecks.Changed += BuildChanged;
+
+    private void CheckBuild(bool tests)
+    {
+        error = message = null;
+        BuildChecks.Start(Change, tests);
+        ReadBuild();
+    }
+
+    private async Task FixCalls()
+    {
+        busy = true;
+        error = message = null;
+        try
+        {
+            var (root, builds) = (Change.Root, buildState!.Builds);
+            var count = await Task.Run(() => ChangeBuild.Fix(root, builds));
+            message = L($"✔ {count} línea(s) cambiadas. Compilando otra vez…", $"✔ {count} line(s) changed. Building again…");
+            BuildChecks.Start(Change, buildState.Tests);
+            ReadBuild();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CleanAndCheck()
+    {
+        busy = true;
+        error = message = null;
+        try
+        {
+            var root = Change.Root;
+            await Task.Run(() =>
+            {
+                AspireGenerator.EnsureGlobalJson(root);
+                SystemClean.Run(root);
+            });
+            BuildChecks.Start(Change, buildState?.Tests ?? false);
+            ReadBuild();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -667,6 +840,7 @@
         ChangeNextKind.Test => L("Ver los escenarios", "See the scenarios"),
         ChangeNextKind.Check => L("▶ Comprobar el cambio", "▶ Check the change"),
         ChangeNextKind.Archive => L("Archivar", "Archive"),
+        ChangeNextKind.Build => L("Comprobar otra vez", "Check again"),
         _ => null,
     };
 
@@ -675,6 +849,12 @@
         if (now.Kind == ChangeNextKind.Archive)
         {
             await Archive();
+            return;
+        }
+
+        if (now.Kind == ChangeNextKind.Build)
+        {
+            CheckBuild(buildState?.Tests ?? false);
             return;
         }
 
@@ -782,6 +962,11 @@
                 dirty.Remove("tareas.md");
                 message = L("✔ Aplicado. Las tareas nuevas están en Tareas; si cambian tablas, crea la migración en Datos y migraciones.", "✔ Applied. The new tasks are in Tasks; if tables change, create the migration in Data and migrations.");
                 await Changed.InvokeAsync();
+                if (ChangeBuilds.AfterApply && ChangeUndo.Exists(Change))
+                {
+                    CheckBuild(false);
+                    message = L("✔ Aplicado. Stratum compila ahora lo que has cambiado y a quien escucha sus eventos: abajo dice si algo se ha roto.", "✔ Applied. Stratum now builds what you changed and who listens to its events: it says below if something broke.");
+                }
             }
         }
         catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException)
@@ -825,8 +1010,10 @@
         {
             var tools = Tools ?? throw new InvalidOperationException(L("Las herramientas de Stratum no están disponibles.", "Stratum's tools aren't available."));
             var (id, own) = (Change.Id, undoOwn);
+            BuildChecks.Stop(Change);   // its files are about to change
             planOutput = await Task.Run(() => tools.Call("spec_change_undo", new JsonObject { ["change"] = id, ["force"] = own, ["apply"] = true }));
             undoPlan = null;
+            BuildChecks.Forget(Change);
             message = L("✔ Deshecho. El cambio sigue aquí, con su diseño: corrígelo y aplícalo otra vez cuando quieras.", "✔ Undone. The change is still here, with its design: fix it and apply it again when you want.");
         }
         catch (Exception ex) when (ex is StratumException or InvalidOperationException or IOException or UnauthorizedAccessException)
@@ -878,7 +1065,19 @@
 
     private async Task Archive()
     {
+        if (buildNext is not null && !buildStale)
+        {
+            archiveAsk = true;
+            return;
+        }
+
+        await ArchiveNow();
+    }
+
+    private async Task ArchiveNow()
+    {
         error = null;
+        archiveAsk = false;
         try
         {
             var (specs, folder) = SpecChanges.Archive(Change, DateOnly.FromDateTime(DateTime.Now));
@@ -946,6 +1145,7 @@
 
     public async ValueTask DisposeAsync()
     {
+        BuildChecks.Changed -= BuildChanged;
         if (appliedWatch is not null)
         {
             try
