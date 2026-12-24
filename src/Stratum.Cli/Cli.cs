@@ -117,6 +117,8 @@ internal static partial class Cli
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
+          stratum check [--build | --test] [--markdown] [--path <sistema>]  El veredicto: generado, reglas, contratos, requisitos y tests
+          stratum rules [init | add … | allow … | remove <regla>]  Reglas de arquitectura del sistema y lo que las rompe
           stratum clean  [--path <sistema>]         Borra bin y obj de los proyectos (paquetes restaurados con otra versión de .NET)
           stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off  [--path <sistema>]
           stratum deploy github [on [--manual] | off | now [<versión>]]     desplegar en tu servidor Linux desde GitHub
@@ -267,6 +269,8 @@ internal static partial class Cli
             "owners" => Owners(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "clean" => Clean(args[1..], output),
+            "rules" => RulesCommand.Run(args[1..], output),
+            "check" => Check(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),
             "github" => GitHub(args[1..], output),
@@ -4855,10 +4859,11 @@ internal static partial class Cli
             case "plan":
             {
                 var change = SpecChanges.Find(root, One(positional, "plan <ID>"));
-                IReadOnlyList<BrokenCalls> broken = [];
-                var steps = apply ? PlanChange(change, apply, out var added) : PlanChange(change, out added, out broken);
+                var effects = new PlanEffects([], []);
+                var steps = apply ? PlanChange(change, apply, out var added) : PlanChange(change, out added, out effects);
                 PrintChangePlan(output, change, steps, apply, added);
-                PrintBrokenCalls(output, broken);
+                PrintBrokenCalls(output, effects.Broken);
+                PrintBrokenRules(output, effects.Rules);
                 if (apply && !steps.Any(s => s.Failed))
                 {
                     output.WriteLine($"  Comprueba que todo compila, también quien escucha sus eventos: stratum change build {change.Id}");
@@ -5076,7 +5081,8 @@ internal static partial class Cli
         if (apply)
         {
             // Already applied: running it again would only undo and redo the steps in between.
-            if (PlanChange(change, apply: false, out _) is { Count: > 0 } known && known.All(s => s.Applied && !s.Changed))
+            var known = PlanChange(change, out _, out var effects);
+            if (known.Count > 0 && known.All(s => s.Applied && !s.Changed))
             {
                 added = 0;
                 if (change.Status == ChangeStatus.Draft && change.Holes.Count == 0)
@@ -5085,6 +5091,12 @@ internal static partial class Cli
                 }
 
                 return known;
+            }
+
+            // A decision about the architecture isn't undone by accident: the design changes, or the rule does.
+            if (effects.Rules.Where(v => !v.Rule.Warning).ToList() is { Count: > 0 } broken)
+            {
+                throw new StratumException($"El cambio rompe una regla de arquitectura, así que no se aplica:\n{string.Join('\n', broken.GroupBy(v => v.Rule.Id).Select(g => $"  {g.Key} · {ArchitectureRules.Describe(g.First().Rule).Es}\n{string.Join('\n', g.Select(v => $"    ✕ {RulesCommand.Say(v)}"))}{(g.First().Rule.Because is { } why ? $"\n      por qué: {why}" : string.Empty)}"))}\nCambia el diseño o, si la decisión ha cambiado, la regla: stratum rules allow {broken[0].Rule.Id} <servicio> --because \"…\"");
             }
 
             if (Directory.EnumerateDirectories(change.Root, "*.AppHost").Any())
@@ -5107,11 +5119,15 @@ internal static partial class Cli
         return PlanChange(change, out added, out _);
     }
 
-    /// <summary>The plan of a change, and your files that stop compiling with it (<paramref name="broken"/>). Writes nothing.</summary>
-    public static IReadOnlyList<ChangePlanStep> PlanChange(SpecChange change, out int added, out IReadOnlyList<BrokenCalls> broken)
+    /// <summary>What a change does beyond its steps: your files that stop compiling, and the rules it breaks that weren't broken before.</summary>
+    public sealed record PlanEffects(IReadOnlyList<BrokenCalls> Broken, IReadOnlyList<RuleViolation> Rules);
+
+    /// <summary>The plan of a change, and its <paramref name="effects"/>. Writes nothing.</summary>
+    public static IReadOnlyList<ChangePlanStep> PlanChange(SpecChange change, out int added, out PlanEffects effects)
     {
         ArgumentNullException.ThrowIfNull(change);
         IReadOnlyList<BrokenCalls> calls = [];
+        IReadOnlyList<RuleViolation> violations = [];
 
         // The plan: the same commands, in order, on a copy of the system (without bin, obj, .git…), so a command that
         // needs an earlier one (a lifecycle after its state property, a service created in between) shows what will
@@ -5125,6 +5141,12 @@ internal static partial class Cli
             // ends as it is now, none of its steps is pending.
             var end = Models(copy);
             calls = CallFixer.Broken(change.Root, copy);
+            if (ArchitectureRules.Load(change.Root) is { Count: > 0 } rules)
+            {
+                var already = ArchitectureRules.Check(change.Root, rules).Select(v => v.Key).ToHashSet(StringComparer.Ordinal);
+                violations = [.. ArchitectureRules.Check(copy, rules).Where(v => !already.Contains(v.Key))];
+            }
+
             if (!steps.Any(s => s.Failed))
             {
                 steps = [.. steps.Select(s => s.Changed && s.Service is { } name
@@ -5140,7 +5162,7 @@ internal static partial class Cli
             return steps.Select(s => s with { Output = s.Output.Replace(copy, change.Root, StringComparison.Ordinal).Replace(name, system, StringComparison.Ordinal) }).ToList();
         });
         added = tasks;
-        broken = calls;
+        effects = new PlanEffects(calls, violations);
         return result;
     }
 
@@ -5732,6 +5754,30 @@ internal static partial class Cli
         }
     }
 
+    /// <summary>"stratum check": one verdict on the system (code 1 when something has to be fixed).</summary>
+    private static int Check(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum check [--build | --test] [--markdown] [--path <sistema>]";
+        var path = ".";
+        bool build = false, tests = false, markdown = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--build": build = true; break;
+                case "--test": tests = true; break;
+                case "--markdown": markdown = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default: throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        var verdict = SystemCheck.Run(path, build, tests, markdown ? null : service => output.WriteLine($"… {(tests ? "compilando y pasando los tests de" : "compilando")} {service}"));
+        output.Write(markdown ? SystemCheck.Markdown(verdict) : SystemCheck.Text(verdict));
+        return verdict.Ready ? 0 : 1;
+    }
+
     /// <summary>"stratum clean": bin and obj of every project, and the system's global.json if it lacks it.</summary>
     private static int Clean(string[] args, TextWriter output)
     {
@@ -5754,6 +5800,26 @@ internal static partial class Cli
 
         output.WriteLine($"✔ {SystemClean.Run(full)} proyecto(s) limpios (bin y obj). Se vuelven a crear al compilar.");
         return 0;
+    }
+
+    private static void PrintBrokenRules(TextWriter output, IReadOnlyList<RuleViolation> violations)
+    {
+        foreach (var rule in violations.GroupBy(v => v.Rule.Id))
+        {
+            var broken = rule.First().Rule;
+            output.WriteLine();
+            output.WriteLine($"  {(broken.Warning ? "Avisa una regla" : "Rompe una regla")} de arquitectura: {broken.Id} · {ArchitectureRules.Describe(broken).Es}");
+            RulesCommand.PrintViolations(output, [.. rule]);
+            if (broken.Because is { } why)
+            {
+                output.WriteLine($"      por qué: {why}");
+            }
+
+            if (!broken.Warning)
+            {
+                output.WriteLine($"    No se podrá aplicar: cambia el diseño o, si la decisión ha cambiado, la regla (stratum rules allow {broken.Id} …).");
+            }
+        }
     }
 
     /// <summary>"stratum change build": whether what the change touches, and who listens to it, still builds (and its tests).</summary>

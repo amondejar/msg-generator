@@ -2089,6 +2089,33 @@ regenera: un dato nuevo del evento no los rompe. Y la carpeta del sistema lleva 
 .NET. Si aun así los paquetes se restauraron con otra versión (`NullReferenceException` en `ResolvePackageAssets`), Stratum lo
 dice y ofrece limpiar. Asistentes de IA: `spec_change_build`.
 
+**Reglas de arquitectura** (0.99, `stratum rules`). Decisiones que se cumplen solas: están en `stratum.rules.json`, en el
+repositorio, con su porqué. Un cambio que rompe una **no se aplica**, y los asistentes de IA las leen antes de escribir.
+
+```bash
+stratum rules init                                        # las recomendadas: círculos (avisa), aislamiento y capas
+stratum rules add only notifications bookings,payments --because "Avisar no decide nada"
+stratum rules add never clubs players                     # clubs no puede depender de players
+stratum rules add forbid AutoMapper --because "Los mapeos se escriben"
+stratum rules add private Email,Phone                     # no salen en ningún evento
+stratum rules allow A4 notifications --because "Lo pide la CAM-09"   # una excepción, con su motivo
+stratum rules                                             # todas, y lo que rompe cada una
+```
+
+Un servicio **depende** de otro si escucha sus eventos o copia sus datos. Las reglas miran el modelo, los proyectos (`.csproj`)
+y los `using` del código; no miran las llamadas HTTP que escribas a mano. Con `--warning`, una regla avisa y no para nada.
+
+**Un solo veredicto** (0.99, `stratum check`). ¿Está bien el sistema? Lo haya escrito una persona o una IA: el código generado es
+el de sus modelos, se cumplen las reglas, los contratos de eventos casan y cada requisito tiene su test (los ya entregados
+también: si uno pierde su test, es un error). `--test` compila además todos los servicios y pasa sus tests. En el Studio,
+**Comprobar**; en el CI del sistema va solo, y en cada pull request sale en el comentario del plan.
+
+```bash
+stratum check              # rápido: no compila
+stratum check --test       # y además compila y pasa los tests de todos los servicios
+stratum check --markdown   # para pegarlo en un pull request
+```
+
 **Un dato que no se puede repetir** (0.97): marca **No se puede repetir (único)** en la regla del dato (Diseño › Regla de un dato,
 o en la propiedad), o `stratum rule set Player.Email --unique`. Stratum lo comprueba antes de guardar (422; en vertical slice, 400), crea
 un índice único y da a cada fila de los tests un valor distinto. Vale para textos y enteros; un email único se guarda en
@@ -2482,4 +2509,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 95. ✅ Tests de la API y datos únicos (0.97): **Crear test** rellena los escenarios que crean, modifican o piden una acción; una regla hace único un dato (índice, 422 y tests); y el formulario del Diseño ofrece como tipo las copias de otros servicios.
 96. ✅ Despliegue desde GitHub a tu servidor Linux (0.98): opcional; pasa los tests, envía el código por SSH, comprueba que funciona y, si no, vuelve a la versión anterior; con su pantalla **Despliegue** y `stratum deploy github`.
 97. ✅ Lo que rompe un cambio, al momento (0.98.1): aplicar compila lo que toca y a quien escucha sus eventos, con los errores en palabras y los `null` que faltan a un clic; el plan avisa antes; `TestEvents` para que los tests no se rompan; `global.json` del sistema y `stratum clean`.
+98. ✅ Reglas de arquitectura y un solo veredicto (0.99): `stratum rules` (un cambio que rompe una no se aplica; las leen los asistentes) y `stratum check` (generado, reglas, contratos, requisitos y tests), también en el Studio (**Comprobar**), el CI y los pull requests.
+99. ⏳ MongoDB como base de datos por servicio. ✅ Prueba previa (0.99): `docs/pruebas/mongodb` dice qué de lo que hace Stratum funciona con su proveedor. Con esa respuesta se decide qué se genera. El resto de ideas, en [docs/ideas.md](docs/ideas.md).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

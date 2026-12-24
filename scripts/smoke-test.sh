@@ -539,6 +539,37 @@ CB_CLEAN="$("${MSG[@]}" clean --path "$CB")"
   && grep -q 'new OrderCreated(Guid.NewGuid(), "a, b", null, 3m)' "$CB_TESTS" \
   && pass "change build: what a new field of an event breaks in another service, and its fix" \
   || { echo "$CB_PLAN"; echo "$CB_BAD"; echo "$CB_FIX"; echo "$CB_CLEAN"; fail "change build (0.98.1)"; }
+# 0.99: the rules of the architecture (stratum.rules.json): said in the plan, a change that breaks one isn't applied, an
+# exception needs its reason; and stratum check, one verdict with everything.
+AR="$WORK/rules"; rm -rf "${AR:?}"; mkdir -p "$AR"
+for s in Sales Notices; do "${MSG[@]}" new "$s" -o "$AR/$(echo "$s" | tr 'A-Z' 'a-z')" --architecture clean-ddd >/dev/null; done
+"${MSG[@]}" add entity Order --props "Number:string, Email:string" --path "$AR/sales" >/dev/null
+"${MSG[@]}" events on Order --path "$AR/sales" >/dev/null
+"${MSG[@]}" rules init --path "$AR" >/dev/null
+AR_ADD="$("${MSG[@]}" rules add never notices sales --because "Los avisos no saben de ventas" --path "$AR")"
+AR_OK="$("${MSG[@]}" check --path "$AR")" && AR_OK_CODE=0 || AR_OK_CODE=1
+"${MSG[@]}" change new "Avisar" --services notices --path "$AR" >/dev/null
+python3 - "$(ls -d "$AR/docs/cambios/"CAM-01-*)/diseno.md" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+step = '\n### notices\n\n```bash\nstratum subscribe sales Order.Created\n```\n\n## Decisiones'
+open(sys.argv[1], "w", encoding="utf-8").write(text.replace("\n## Decisiones", step, 1))
+PY
+AR_PLAN="$("${MSG[@]}" change plan CAM-01 --path "$AR")"
+AR_APPLY="$("${MSG[@]}" change plan CAM-01 --apply --path "$AR" 2>&1)" && AR_CODE=0 || AR_CODE=1
+AR_BEFORE="$(grep -c '"subscriptions"' "$AR/notices/stratum.json" || true)"
+AR_NOWHY="$("${MSG[@]}" rules allow A4 notices --path "$AR" 2>&1 || true)"
+"${MSG[@]}" rules allow A4 notices --because "Lo pide R1" --path "$AR" >/dev/null
+"${MSG[@]}" change plan CAM-01 --apply --path "$AR" >/dev/null
+"${MSG[@]}" rules add private Email --path "$AR" >/dev/null
+echo 'using Microsoft.EntityFrameworkCore;' > "$AR/sales/src/Sales.Domain/Mine.cs"
+AR_BAD="$("${MSG[@]}" check --path "$AR")" && AR_BAD_CODE=0 || AR_BAD_CODE=1
+AR_MD="$("${MSG[@]}" check --markdown --path "$AR" || true)"
+[[ "$AR_ADD" == *"A4 · notices no depende de sales"* && $AR_OK_CODE == 0 && "$AR_OK" == *"Bien, a falta de compilar"* && "$AR_PLAN" == *"Rompe una regla de arquitectura: A4"*"Los avisos no saben de ventas"* \
+   && $AR_CODE == 1 && "$AR_APPLY" == *"no se aplica"* && "$AR_BEFORE" == 0 && "$AR_NOWHY" == *"necesita su motivo"* && "$(grep -c '"subscriptions"' "$AR/notices/stratum.json")" == 1 \
+   && $AR_BAD_CODE == 1 && "$AR_BAD" == *"A3 · sales: El dominio usa Microsoft.EntityFrameworkCore  (sales/src/Sales.Domain/Mine.cs:1)"* && "$AR_BAD" == *"A5 · sales: OrderCreated lleva Email"* && "$AR_BAD" == *"No está listo: 3"* && "$AR_MD" == "## ❌ No está listo"* ]] \
+  && pass "architecture rules: a change that breaks one isn't applied, and stratum check gives one verdict" \
+  || { echo "$AR_ADD"; echo "$AR_OK"; echo "$AR_PLAN"; echo "$AR_APPLY"; echo "$AR_NOWHY"; echo "$AR_BAD"; echo "$AR_MD"; fail "architecture rules (0.99)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \

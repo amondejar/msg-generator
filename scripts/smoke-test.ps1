@@ -701,6 +701,36 @@ public sealed partial class Product
         -and [System.IO.File]::ReadAllText($cbTests).Contains('new OrderCreated(Guid.NewGuid(), "a, b", null, 3m)')) {
         Pass 'change build: what a new field of an event breaks in another service, and its fix'
     } else { $cbPlan; $cbBad; $cbFix; Fail 'change build (0.98.1)' }
+    # 0.99: the rules of the architecture: a change that breaks one isn't applied, and stratum check gives one verdict.
+    $ar = Join-Path $Work 'rules'
+    if (Test-Path $ar) { Remove-Item $ar -Recurse -Force }
+    $arSales = Join-Path $ar 'sales'
+    $arNotices = Join-Path $ar 'notices'
+    $null = Get-DotnetOutput $StratumDll new Sales -o $arSales --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll new Notices -o $arNotices --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Email:string' --path $arSales
+    $null = Get-DotnetOutput $StratumDll events on Order --path $arSales
+    $null = Get-DotnetOutput $StratumDll rules init --path $ar
+    $null = Get-DotnetOutput $StratumDll rules add never notices sales --because 'Los avisos no saben de ventas' --path $ar
+    $arOk = (Get-DotnetOutput $StratumDll check --path $ar) -join "`n"
+    $arReady = $LASTEXITCODE -eq 0
+    $null = Get-DotnetOutput $StratumDll change new 'Avisar' --services notices --path $ar
+    $arChange = (Get-ChildItem (Join-Path $ar 'docs\cambios') -Directory | Where-Object { $_.Name -like 'CAM-01-*' } | Select-Object -First 1).FullName
+    $arDesign = Join-Path $arChange 'diseno.md'
+    $arStep = @('### notices', '', ($nxFence + 'bash'), 'stratum subscribe sales Order.Created', $nxFence, '', '## Decisiones') -join "`n"
+    [System.IO.File]::WriteAllText($arDesign, [System.IO.File]::ReadAllText($arDesign).Replace('## Decisiones', $arStep), $nxUtf8)
+    $arPlan = (Get-DotnetOutput $StratumDll change plan CAM-01 --path $ar) -join "`n"
+    $null = Get-DotnetOutput $StratumDll change plan CAM-01 --apply --path $ar   # expected to fail: it breaks A4
+    $arStopped = $LASTEXITCODE -ne 0 -and -not [System.IO.File]::ReadAllText((Join-Path $arNotices 'stratum.json')).Contains('subscriptions')
+    $null = Get-DotnetOutput $StratumDll rules allow A4 notices --because 'Lo pide R1' --path $ar
+    $null = Get-DotnetOutput $StratumDll change plan CAM-01 --apply --path $ar
+    $arApplied = [System.IO.File]::ReadAllText((Join-Path $arNotices 'stratum.json')).Contains('subscriptions')
+    [System.IO.File]::WriteAllText((Join-Path $arSales 'src\Sales.Domain\Mine.cs'), "using Microsoft.EntityFrameworkCore;`r`n", $nxUtf8)
+    $arBad = (Get-DotnetOutput $StratumDll check --path $ar) -join "`n"   # expected to fail: checked through $LASTEXITCODE
+    $arRejected = $LASTEXITCODE -ne 0
+    if ($arReady -and $arPlan.Contains('Los avisos no saben de ventas') -and $arStopped -and $arApplied -and $arRejected -and $arBad.Contains('sales/src/Sales.Domain/Mine.cs:1')) {
+        Pass 'architecture rules: a change that breaks one is not applied, and stratum check gives one verdict'
+    } else { $arOk; $arPlan; $arBad; Fail 'architecture rules (0.99)' }
     Invoke-Dotnet test $gdNotices -v quiet --nologo 
     Pass 'what the guides write compiles, and all the tests of the service pass (a repeated email is rejected)'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean

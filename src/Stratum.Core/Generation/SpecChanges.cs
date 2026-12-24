@@ -654,6 +654,8 @@ public static partial class SpecChanges
     /// <summary>The design of a change from its requirements (0.91): spec_change_design checks it on a copy and adds it.</summary>
     public const string ProposeDesignInstructions = """
         Propón el diseño de un cambio de docs/cambios a partir de sus requisitos. Solo el diseño: no apliques el plan ni escribas código.
+        0. Lee las reglas de arquitectura del sistema con architecture_rules: el diseño no puede romperlas. Si un requisito
+           lo pide, dímelo como pregunta; no las cambies tú.
         1. Lee el cambio con spec_change_get (propuesta, requisitos con sus escenarios, el diseño que ya tenga) y el modelo
            de cada servicio tal como lo deja ese diseño con spec_change_model. Para el sistema entero, list_services y event_map.
         2. Por cada requisito, piensa qué necesita en el modelo: datos nuevos, una lista de valores, un valor compuesto, una
@@ -683,7 +685,8 @@ public static partial class SpecChanges
         ArgumentNullException.ThrowIfNull(change);
         return $"""
             Implementa el cambio {change.Id} · {change.Title} de Stratum ({change.RelativeFolder}).
-            1. Lee propuesta.md, requisitos.md, diseno.md y tareas.md (o spec_change_get del MCP de Stratum).
+            1. Lee propuesta.md, requisitos.md, diseno.md y tareas.md (o spec_change_get del MCP de Stratum), y las reglas de
+               arquitectura del sistema (stratum.rules.json o architecture_rules): no las rompas ni las cambies.
             2. Si el diseño tiene comandos sin aplicar, aplícalos con spec_change_plan (apply) y no edites los .g.cs.
             3. Haz las tareas pendientes de tareas.md en los archivos que nombran y márcalas con spec_change_task al terminarlas.
             4. Escribe un test por escenario con [Trait("Escenario", "{change.Id} · <título del escenario>")].

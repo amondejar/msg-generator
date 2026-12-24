@@ -206,7 +206,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/scenarios"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
@@ -508,6 +508,28 @@ try {
     await button("Parar", box).click({ timeout: 5000 }).catch(() => {});   // or it had already ended
     await button("Comprobar otra vez", box).waitFor();
     await until(() => !running().some((p) => (p.Title ?? "").startsWith("Comprobar ")), "the build is still running");
+  });
+
+  await step("the verdict on the system, and an architecture rule added and removed with the form", async () => {
+    await open("system/check");
+    const verdict = page.locator(".verdict");
+    await until(async () => !(await verdict.innerText()).includes("Comprobando"), "it doesn't end", 60000);
+    await button("Empezar con las recomendadas").click();
+    const rules = page.locator(".rules > li");
+    await until(async () => await rules.count() === 3, "the recommended rules aren't there");
+    await page.locator("#rule-kind").selectOption("forbid");
+    check(await button("Añadir la regla").isDisabled(), "a rule about nothing can be added");
+    await page.locator("#rule-what").fill("AutoMapper");
+    await page.locator("#rule-because").fill("Los mapeos se escriben");
+    await until(() => button("Añadir la regla").isEnabled(), "the button doesn't turn on");
+    await button("Añadir la regla").click();
+    await until(async () => await rules.count() === 4, "the rule isn't there");
+    check(read(join(system, "stratum.rules.json")).includes("Los mapeos se escriben"), "the reason isn't in the file");
+    await button("Quitar A4").click();
+    await button("Sí, quitar").click();
+    await until(async () => await rules.count() === 3, "the rule is still there");
+    await until(async () => !(await verdict.innerText()).includes("Comprobando"), "it doesn't end", 60000);
+    rmSync(join(system, "stratum.rules.json"));
   });
 
   await step("deployment from GitHub: what's missing, on with a click, the commands to copy, and off", async () => {

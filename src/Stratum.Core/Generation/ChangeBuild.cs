@@ -80,15 +80,26 @@ public static partial class ChangeBuild
     public static ServiceBuild Run(SpecChange change, BuildTarget target, bool tests)
     {
         ArgumentNullException.ThrowIfNull(change);
+        return Run(change.Root, target, tests, change);
+    }
+
+    /// <summary>Without a change (stratum check): the edits it offers are the ones that are clear without knowing what changed.</summary>
+    public static ServiceBuild Run(string root, BuildTarget target, bool tests, SpecChange? change = null)
+    {
         ArgumentNullException.ThrowIfNull(target);
-        var run = GitHubTools.Run("dotnet", Path.Combine(change.Root, target.Directory), Arguments(tests), null, TimeSpan.FromMinutes(20), Environment);
-        return Read(change, target, run.ExitCode, run.Output + "\n" + run.Error);
+        var run = GitHubTools.Run("dotnet", Path.Combine(root, target.Directory), Arguments(tests), null, TimeSpan.FromMinutes(20), Environment);
+        return Read(root, change, target, run.ExitCode, run.Output + "\n" + run.Error);
     }
 
     /// <summary>What the output of a build says, with the edits Stratum offers.</summary>
     public static ServiceBuild Read(SpecChange change, BuildTarget target, int exitCode, string output)
     {
         ArgumentNullException.ThrowIfNull(change);
+        return Read(change.Root, change, target, exitCode, output);
+    }
+
+    private static ServiceBuild Read(string root, SpecChange? change, BuildTarget target, int exitCode, string output)
+    {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(output);
         if (exitCode == 0)
@@ -104,12 +115,12 @@ public static partial class ChangeBuild
         var problems = new List<BuildProblem>();
         foreach (Match m in Error().Matches(output))
         {
-            var file = Path.GetRelativePath(change.Root, m.Groups["file"].Value.Trim()).Replace('\\', '/');
+            var file = Path.GetRelativePath(root, m.Groups["file"].Value.Trim()).Replace('\\', '/');
             var (line, column) = (int.Parse(m.Groups["line"].Value, System.Globalization.CultureInfo.InvariantCulture), int.Parse(m.Groups["col"].Value, System.Globalization.CultureInfo.InvariantCulture));
             var (code, message) = (m.Groups["code"].Value, m.Groups["message"].Value.Trim());
             if (!problems.Any(p => p.File == file && p.Line == line && p.Column == column && p.Code == code))
             {
-                problems.Add(Explain(change, target, file, line, column, code, message));
+                problems.Add(Explain(root, change, target, file, line, column, code, message));
             }
         }
 
@@ -123,7 +134,7 @@ public static partial class ChangeBuild
             : new(target, BuildDiagnostics.IsLocked(output) ? BuildOutcome.Locked : BuildOutcome.Failed, [], [], output);
     }
 
-    private static BuildProblem Explain(SpecChange change, BuildTarget target, string file, int line, int column, string code, string message)
+    private static BuildProblem Explain(string root, SpecChange? change, BuildTarget target, string file, int line, int column, string code, string message)
     {
         // There is no argument given that corresponds to the required parameter 'Reason' of 'BookingCancelled.BookingCancelled(Guid, …)'
         if (code != "CS7036" || Missing().Match(message) is not { Success: true } missing)
@@ -135,16 +146,16 @@ public static partial class ChangeBuild
         var parameter = missing.Groups["parameter"].Value;
         try
         {
-            var folder = Path.Combine(change.Root, target.Directory);
+            var folder = Path.Combine(root, target.Directory);
             var contract = Directory.EnumerateFiles(folder, "*.g.cs", SearchOption.AllDirectories)
                 .Where(f => !Path.GetRelativePath(folder, f).Split('/', '\\').Any(p => p is "bin" or "obj"))
                 .Select(f => (Path: f, Parameters: CallFixer.Parameters(File.ReadAllText(f), type)))
                 .FirstOrDefault(f => f.Parameters is not null);
             if (contract.Parameters is { } now)
             {
-                var old = ChangeUndo.Previous(change, Path.GetRelativePath(change.Root, contract.Path).Replace('\\', '/')) is { } text ? CallFixer.Parameters(text, type) : null;
+                var old = change is not null && ChangeUndo.Previous(change, Path.GetRelativePath(root, contract.Path).Replace('\\', '/')) is { } text ? CallFixer.Parameters(text, type) : null;
                 var added = old is null ? [] : now.Where(p => !old.Any(o => o.Name == p.Name)).ToList();
-                var fix = CallFixer.Suggest(file, File.ReadAllText(Path.Combine(change.Root, file)), line, column, type, now, old);
+                var fix = CallFixer.Suggest(file, File.ReadAllText(Path.Combine(root, file)), line, column, type, now, old);
                 var names = fix?.Added ?? (added.Count > 0 ? [.. added.Select(p => p.Name)] : [parameter]);
                 var list = string.Join(", ", names);
                 return new(file, line, column, code,

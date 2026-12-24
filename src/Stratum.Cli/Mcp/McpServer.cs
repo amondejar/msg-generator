@@ -41,6 +41,8 @@ public sealed class McpServer(string root, string? packageSource)
         (the default): show the plan to the user and call the tool again with "apply": true only after they agree.
         After adding or changing entities, the user creates an EF Core migration (the tool result says how) and can
         run review_migration. Services that exchange events must use the same broker; event_map shows problems.
+        The architecture rules (architecture_rules) are the user's decisions: read them before a design or code, never break
+        or change them. When you finish, run system_check, and don't say it's ready if it isn't.
         Property types: string, int, long, decimal, bool, guid, date, datetime; add ? for optional ("Notes:string?").
         An enumeration of the service (set_enum) is used by its name as type ("Status:OrderStatus"), stored as text.
         Lists use []: "Tags:string[]", "Statuses:OrderStatus[]", or of objects with an item type (set_type) such as

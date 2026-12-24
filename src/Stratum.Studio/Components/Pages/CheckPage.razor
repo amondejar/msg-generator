@@ -1,0 +1,288 @@
+@page "/system/check"
+@inject StudioState State
+
+<PageTitle>@L("Comprobar", "Check") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Comprobar", "Check")</h1>
+        <p class="lead">@L("¿Está bien el sistema? Una respuesta, lo haya escrito una persona o una IA: el código generado es el de sus modelos, se cumplen las reglas de arquitectura, los eventos casan y cada requisito tiene su test. Es lo mismo que stratum check en el CI.",
+                             "Is the system right? One answer, whoever wrote it, a person or an AI: the generated code is its models', the architecture rules hold, the events match and each requirement has its test. It's the same as stratum check in the CI.")</p>
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="msg warn" role="alert">⚠ @error</div>
+    }
+
+    <section class="card stack" style="gap: 10px" aria-labelledby="h-check">
+        <div class="row" style="justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center">
+            <h2 id="h-check" class="verdict" style="margin: 0; font-size: 18px">
+                @if (checking || verdict is null)
+                {
+                    @L("Comprobando…", "Checking…")
+                }
+                else if (verdict.Ready)
+                {
+                    <span style="color: var(--ok)">✔</span> @L("Bien, a falta de compilar y pasar los tests", "Fine, still to be built and tested")
+                }
+                else
+                {
+                    <span style="color: var(--err)">✕</span> @L($"No está listo: {verdict.Errors} cosa(s) por arreglar", $"Not ready: {verdict.Errors} thing(s) to fix")
+                }
+            </h2>
+            <button type="button" class="btn" disabled="@checking" @onclick="CheckAsync">@L("Comprobar otra vez", "Check again")</button>
+        </div>
+        @if (verdict is not null)
+        {
+            <ul class="checks builds">
+                @foreach (var part in verdict.Parts)
+                {
+                    <li>
+                        <span style="color: @Color(part.State)">@Mark(part.State)</span>
+                        <div style="flex: 1; min-width: 0">
+                            <b>@L(part.TitleEs, part.TitleEn)</b><text> </text><span>@L(part.Es, part.En)</span>
+                            @if (part.Key == "build")
+                            {
+                                <text> </text><a href="run?tab=build">@L("Ejecutar › Compilar y tests", "Run › Build and tests")</a>
+                            }
+                            @foreach (var finding in part.Findings.Take(all.Contains(part.Key) ? int.MaxValue : 8))
+                            {
+                                <div class="build-problem">
+                                    <span style="color: @Color(finding.State)">@Mark(finding.State)</span>
+                                    <span style="flex: 1; min-width: 200px">@L(finding.Es, finding.En)</span>
+                                    @if (finding.File is { } file)
+                                    {
+                                        <span class="mono hint">@System.IO.Path.GetFileName(file)@(finding.Line > 0 ? $":{finding.Line}" : string.Empty)</span>
+                                        @if (file.EndsWith(".cs", StringComparison.Ordinal))
+                                        {
+                                            <OpenInEditor Path="@System.IO.Path.Combine(State.Workspace, file)" Line="@finding.Line" Compact="true" WithStratum="true" />
+                                        }
+                                    }
+                                </div>
+                            }
+                            @if (part.Findings.Count > 8 && !all.Contains(part.Key))
+                            {
+                                <button type="button" class="btn" style="margin-top: 6px" @onclick="() => all.Add(part.Key)">@L($"Ver los {part.Findings.Count}", $"See all {part.Findings.Count}")</button>
+                            }
+                        </div>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+
+    <section class="card stack" style="gap: 10px" aria-labelledby="h-rules">
+        <h2 class="section" id="h-rules">@L("Reglas de arquitectura", "Architecture rules")</h2>
+        <span class="hint">@L("Decisiones que se cumplen solas: un cambio que rompe una no se aplica, y los asistentes de IA las leen antes de escribir. Están en stratum.rules.json, en el repositorio.",
+                                "Decisions that keep themselves: a change that breaks one isn't applied, and AI assistants read them before writing. They're in stratum.rules.json, in the repository.")</span>
+        @if (rules.Count == 0)
+        {
+            <div><button type="button" class="btn btn-primary" @onclick="() => Do(() => ArchitectureRules.Save(Root, ArchitectureRules.Recommended))">@L("Empezar con las recomendadas", "Start with the recommended ones")</button></div>
+        }
+        else
+        {
+            <ul class="checks builds rules">
+                @foreach (var rule in rules)
+                {
+                    <li>
+                        <span class="mono">@rule.Id</span>
+                        <div style="flex: 1; min-width: 0">
+                            <span>@L(ArchitectureRules.Describe(rule).Es, ArchitectureRules.Describe(rule).En)</span>
+                            @if (rule.Warning)
+                            {
+                                <text> </text><small class="hint">@L("(solo avisa)", "(only warns)")</small>
+                            }
+                            @if (rule.Because is { } why)
+                            {
+                                <div class="hint">@why</div>
+                            }
+                            @foreach (var exception in rule.Except ?? [])
+                            {
+                                <div class="hint">@L("Menos", "Except") <b>@exception.Service</b>: @exception.Because</div>
+                            }
+                        </div>
+                        @if (removing == rule.Id)
+                        {
+                            <span>@L("¿Quitarla?", "Remove it?")</span>
+                            <button type="button" class="btn" @onclick="() => Do(() => ArchitectureRules.Remove(Root, rule.Id))">@L("Sí, quitar", "Yes, remove")</button>
+                            <button type="button" class="btn" @onclick="() => removing = null">@L("No", "No")</button>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn" aria-label="@L($"Quitar {rule.Id}", $"Remove {rule.Id}")" @onclick="() => removing = rule.Id">✕</button>
+                        }
+                    </li>
+                }
+            </ul>
+        }
+
+        <div class="rule-form">
+            <label class="field">@L("Regla nueva", "New rule")
+                <select id="rule-kind" @bind="kind">
+                    <option value="only">@L("Un servicio solo puede depender de…", "A service can only depend on…")</option>
+                    <option value="never">@L("Un servicio no puede depender de…", "A service can't depend on…")</option>
+                    <option value="forbid">@L("Nadie usa un paquete o un namespace", "Nobody uses a package or a namespace")</option>
+                    <option value="private">@L("Un dato no sale en los eventos", "Some data never goes in the events")</option>
+                    @foreach (var single in new[] { RuleKinds.Cycles, RuleKinds.Isolation, RuleKinds.Layers }.Where(k => rules.All(r => r.Kind != k)))
+                    {
+                        <option value="@single">@L(ArchitectureRules.Describe(new ArchitectureRule { Kind = single }).Es, ArchitectureRules.Describe(new ArchitectureRule { Kind = single }).En)</option>
+                    }
+                </select>
+            </label>
+            @if (kind is RuleKinds.Only or RuleKinds.Never or RuleKinds.Forbid or RuleKinds.Private)
+            {
+                <label class="field">@L("Servicio", "Service")
+                    <select id="rule-service" @bind="service">
+                        @if (kind != RuleKinds.Only)
+                        {
+                            <option value="">@L("Todos", "All of them")</option>
+                        }
+                        else
+                        {
+                            <option value="">@L("Elige…", "Choose…")</option>
+                        }
+                        @foreach (var name in services)
+                        {
+                            <option value="@name">@name</option>
+                        }
+                    </select>
+                </label>
+            }
+            @if (kind is RuleKinds.Only or RuleKinds.Never)
+            {
+                <fieldset class="field" style="border: 0; padding: 0; margin: 0">
+                    <legend>@(kind == RuleKinds.Only ? L("Solo de (ninguno: de nadie)", "Only on (none: on nobody)") : L("Nunca de", "Never on"))</legend>
+                    <div class="row" style="gap: 10px; flex-wrap: wrap">
+                        @foreach (var name in services.Where(s => s != service))
+                        {
+                            <label class="check"><input type="checkbox" checked="@on.Contains(name)" @onchange="e => Toggle(name, e.Value is true)" /> <span>@name</span></label>
+                        }
+                    </div>
+                </fieldset>
+            }
+            else if (kind is RuleKinds.Forbid or RuleKinds.Private)
+            {
+                <label class="field">@(kind == RuleKinds.Forbid ? L("Paquetes o namespaces, separados por comas", "Packages or namespaces, separated by commas") : L("Datos, separados por comas", "Data, separated by commas"))
+                    <input type="text" id="rule-what" placeholder="@(kind == RuleKinds.Forbid ? "AutoMapper, Newtonsoft.Json" : "Email, Phone")" @bind="what" @bind:event="oninput" />
+                </label>
+            }
+            <label class="field">@L("Por qué (lo leerá quien la rompa)", "Why (whoever breaks it reads this)")
+                <input type="text" id="rule-because" @bind="because" @bind:event="oninput" />
+            </label>
+            <label class="check"><input type="checkbox" @bind="warning" /> <span>@L("Solo avisa: no impide aplicar un cambio", "Only warns: it doesn't stop a change")</span></label>
+            <div><button type="button" class="btn" disabled="@(!Complete)" @onclick="AddRule">@L("Añadir la regla", "Add the rule")</button></div>
+        </div>
+    </section>
+</main>
+
+@code {
+    private SystemVerdict? verdict;
+    private IReadOnlyList<ArchitectureRule> rules = [];
+    private List<string> services = [];
+    private readonly HashSet<string> all = [];
+    private readonly HashSet<string> on = [];
+    private bool checking;
+    private string? error;
+    private string? removing;
+    private string kind = RuleKinds.Only;
+    private string service = string.Empty;
+    private string what = string.Empty;
+    private string because = string.Empty;
+    private bool warning;
+
+    private string Root => ArchitectureRules.SystemOf(State.Workspace);
+
+    private bool Complete => kind switch
+    {
+        RuleKinds.Only => service.Length > 0,
+        RuleKinds.Never => on.Count > 0,
+        RuleKinds.Forbid or RuleKinds.Private => !string.IsNullOrWhiteSpace(what),
+        _ => true,
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        Read();
+        if (RendererInfo.IsInteractive)
+        {
+            await CheckAsync();   // it reads every service: never while prerendering
+        }
+    }
+
+    private void Read()
+    {
+        try
+        {
+            rules = ArchitectureRules.Load(Root);
+            services = [.. SpecChanges.Services(Root).Select(s => s.RelativeDirectory.Replace('\\', '/').TrimEnd('/')).Order(StringComparer.Ordinal)];
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private async Task CheckAsync()
+    {
+        checking = true;
+        StateHasChanged();
+        try
+        {
+            var root = Root;
+            verdict = await Task.Run(() => SystemCheck.Run(root));
+            error = null;
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            checking = false;
+        }
+    }
+
+    private async Task Do(Action action)
+    {
+        error = removing = null;
+        try
+        {
+            action();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+            return;
+        }
+
+        Read();
+        await CheckAsync();
+    }
+
+    private async Task AddRule()
+    {
+        IReadOnlyList<string>? targets = kind switch
+        {
+            RuleKinds.Only or RuleKinds.Never => [.. on.Where(s => s != service)],
+            RuleKinds.Forbid or RuleKinds.Private => what.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            _ => null,
+        };
+        var about = kind is RuleKinds.Cycles or RuleKinds.Isolation or RuleKinds.Layers || service.Length == 0 ? null : new[] { service };
+        await Do(() => ArchitectureRules.Add(Root, new ArchitectureRule { Kind = kind, Services = about, Targets = targets, Because = string.IsNullOrWhiteSpace(because) ? null : because.Trim(), Warning = warning }));
+        if (error is null)
+        {
+            (what, because, warning) = (string.Empty, string.Empty, false);
+            on.Clear();
+        }
+    }
+
+    private void Toggle(string name, bool value)
+    {
+        if (value) { on.Add(name); } else { on.Remove(name); }
+    }
+
+    private static string Mark(CheckState state) => state switch { CheckState.Ok => "✔", CheckState.Warning => "·", CheckState.Error => "✕", _ => "–" };
+
+    private static string Color(CheckState state) => state switch { CheckState.Ok => "var(--ok)", CheckState.Error => "var(--err)", _ => "var(--muted)" };
+}
