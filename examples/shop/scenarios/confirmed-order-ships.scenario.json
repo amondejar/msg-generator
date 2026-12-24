@@ -1,0 +1,15 @@
+{
+  "name": "A confirmed order ships",
+  "description": "An order is placed and confirmed; shipping hears about it and prepares its shipment, and the order can't be confirmed twice.",
+  "steps": [
+    {
+      "request": "POST orders /api/v1/orders",
+      "body": { "number": "A-1", "address": "1 Main Street", "total": 25, "status": "Placed" },
+      "expect": 201,
+      "capture": { "orderId": "$.id" }
+    },
+    { "request": "POST orders /api/v1/orders/{{orderId}}/confirm", "expect": 204 },
+    { "event": "orders.order-confirmed", "payload": { "id": "{{orderId}}" }, "handledBy": ["shipping"], "within": "15s" },
+    { "request": "POST orders /api/v1/orders/{{orderId}}/confirm", "expect": 422 }
+  ]
+}

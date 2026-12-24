@@ -570,6 +570,64 @@ AR_MD="$("${MSG[@]}" check --markdown --path "$AR" || true)"
    && $AR_BAD_CODE == 1 && "$AR_BAD" == *"A3 · sales: El dominio usa Microsoft.EntityFrameworkCore  (sales/src/Sales.Domain/Mine.cs:1)"* && "$AR_BAD" == *"A5 · sales: OrderCreated lleva Email"* && "$AR_BAD" == *"No está listo: 3"* && "$AR_MD" == "## ❌ No está listo"* ]] \
   && pass "architecture rules: a change that breaks one isn't applied, and stratum check gives one verdict" \
   || { echo "$AR_ADD"; echo "$AR_OK"; echo "$AR_PLAN"; echo "$AR_APPLY"; echo "$AR_NOWHY"; echo "$AR_BAD"; echo "$AR_MD"; fail "architecture rules (0.99)"; }
+# 1.0: stratum eject, the system as an ordinary .NET solution in another folder: the packages are source code, nothing needs
+# the tool, and the original stays as it was.
+EJ="$WORK/eject"; EJO="$WORK/ejected"; rm -rf "${EJ:?}" "${EJO:?}"; mkdir -p "$EJ"
+"${MSG[@]}" new Sales -o "$EJ/sales" --architecture clean-ddd >/dev/null
+"${MSG[@]}" new Notices -o "$EJ/notices" >/dev/null
+"${MSG[@]}" add entity Order --props "Number:string, Total:decimal" --path "$EJ/sales" >/dev/null
+"${MSG[@]}" add entity Notice --props "Text:string" --path "$EJ/notices" >/dev/null
+for s in sales notices; do "${MSG[@]}" messaging on --broker kafka --path "$EJ/$s" >/dev/null; done
+"${MSG[@]}" events on Order --path "$EJ/sales" >/dev/null
+"${MSG[@]}" subscribe "$EJ/sales" Order.Created --path "$EJ/notices" >/dev/null
+"${MSG[@]}" rules init --path "$EJ" >/dev/null
+"${MSG[@]}" spec --path "$EJ" >/dev/null
+"${MSG[@]}" aspire --path "$EJ" >/dev/null
+"${MSG[@]}" gateway on --path "$EJ" >/dev/null
+mkdir -p "$EJ/.github/workflows"
+cat > "$EJ/.github/workflows/system.yml" <<'YML'
+# Generado por Stratum (stratum github).
+name: system
+on: [push]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The rules and the contracts.
+      - name: Check
+        run: |
+          dotnet tool install StratumKit.Cli --tool-path "$RUNNER_TEMP/stratum"
+          "$RUNNER_TEMP/stratum/stratum" check
+
+      - name: Build
+        run: dotnet build
+  plan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: '"$RUNNER_TEMP/stratum/stratum" diff'
+YML
+EJ_BEFORE="$(cd "$EJ" && find . -type f -not -path '*/obj/*' -not -path '*/bin/*' -exec cksum {} + | LC_ALL=C sort)"
+EJ_OUT="$("${MSG[@]}" eject --path "$EJ" --output "$EJO")" && EJ_CODE=0 || EJ_CODE=$?
+EJ_AFTER="$(cd "$EJ" && find . -type f -not -path '*/obj/*' -not -path '*/bin/*' -exec cksum {} + | LC_ALL=C sort)"
+EJ_AGAIN="$("${MSG[@]}" eject --path "$EJ" --output "$EJO" 2>&1 || true)"
+EJ_LEFT="$(cd "$EJO" && { find . -name '*.g.cs' -o -name '*.g.md' -o -name 'stratum*.json'; grep -rlE 'StratumKit|stratum-hash' . || true; } | head -5)"
+[[ $EJ_CODE == 0 && "$EJ_OUT" == *"el sistema sin Stratum"* && "$EJ_BEFORE" == "$EJ_AFTER" && "$EJ_AGAIN" == *"ya existe y no está vacía"* && -z "$EJ_LEFT" ]] \
+  && [[ -f "$EJO/sales/src/Shared/Stratum.Messaging.Kafka/Stratum.Messaging.Kafka.csproj" && -f "$EJO/sales/src/Sales.Domain/Orders/Order.Generated.cs" && -f "$EJO/shared/LICENSE" ]] \
+  && grep -q 'run: dotnet build' "$EJO/.github/workflows/system.yml" && ! grep -q 'plan:' "$EJO/.github/workflows/system.yml" && ! grep -rq 'tratum' "$EJO/.github" && dotnet build "$EJO/sales/src/Sales.Application" -v q -nologo >"$WORK/eject.log" 2>&1 \
+  && pass "eject: the system without Stratum, in another folder; the original stays the same" \
+  || { echo "$EJ_OUT"; echo "$EJ_AGAIN"; echo "$EJ_LEFT"; tail -20 "$WORK/eject.log" 2>/dev/null; grep -rn 'tratum' "$EJO/.github"; fail "eject (1.0)"; }
+# 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
+SHOP="$WORK/shop"; SHOPO="$WORK/shop-ejected"; rm -rf "${SHOP:?}" "${SHOPO:?}"
+SHOP_OUT="$(STRATUM="${MSG[*]}" bash "$ROOT/examples/shop/create.sh" "$SHOP" 2>&1)" && SHOP_CODE=0 || SHOP_CODE=$?
+[[ $SHOP_CODE == 0 && -d "$SHOP/Shop.AppHost" && -d "$SHOP/Shop.Gateway" ]] \
+  && grep -q 'ExistsAsync(integrationEvent.Id' "$SHOP/shipping/src/Shipping.Application/Events/Orders/OrderConfirmedHandler.cs" \
+  && "${MSG[@]}" eject --path "$SHOP" --output "$SHOPO" >/dev/null \
+  && dotnet build "$SHOPO/shipping/src/Shipping.Application" -v q -nologo >"$WORK/shop.log" 2>&1 \
+  && pass "example: examples/shop makes its system, and stratum check approves it" \
+  || { echo "$SHOP_OUT"; tail -20 "$WORK/shop.log" 2>/dev/null; fail "examples/shop (1.0)"; }
 "${MSG[@]}" feature on mcp --path "$WORK/clean" >/dev/null
 grep -q 'app.MapMcp("/mcp")' "$CR/Catalog.Api/StratumWiring.g.cs" \
   && grep -q 'Name = "discontinue_product"' "$CR/Catalog.Api/Features/Products/ProductMcpTools.g.cs" \
@@ -2471,6 +2529,18 @@ if [[ $ONLINE == 1 ]]; then
     dotnet test  "$WORK/$s" -c Release --no-build -v q -nologo >/dev/null && pass "$s tests pass"
   done
   dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds (deploys to Azure)"
+  # 1.0: what stratum eject left is an ordinary system: it builds and its tests pass without a package of Stratum.
+  for s in sales notices; do
+    dotnet build "$EJO/$s" -c Release -v q -nologo >/dev/null && pass "ejected: $s builds" || fail "ejected: $s doesn't build"
+    dotnet test  "$EJO/$s" -c Release --no-build -v q -nologo >/dev/null && pass "ejected: $s tests pass" || fail "ejected: $s tests"
+  done
+  for s in orders shipping; do
+    dotnet build "$SHOPO/$s" -c Release -v q -nologo >/dev/null && dotnet test "$SHOPO/$s" -c Release --no-build -v q -nologo >/dev/null \
+      && pass "example: $s builds and its tests pass" || fail "example: $s"
+  done
+  for p in "$EJO"/*.AppHost "$EJO"/*.Gateway; do
+    dotnet build "$p" -c Release -v q -nologo >/dev/null && pass "ejected: $(basename "$p") builds" || fail "ejected: $(basename "$p") doesn't build"
+  done
   "${MSG[@]}" monolith on --path "$SYS" >/dev/null
   dotnet build "$SYS/Shop.AppHost" -c Release -v q -nologo >/dev/null && pass "Aspire AppHost builds as a modular monolith (the gateway with every service inside)"
   "${MSG[@]}" monolith off --path "$SYS" >/dev/null

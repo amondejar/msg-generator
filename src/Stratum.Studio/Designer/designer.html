@@ -59,8 +59,10 @@
   .card { position: absolute; width: 250px; background: var(--panel); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.35); cursor: default; }
   .card.target { border-color: var(--new); box-shadow: 0 0 0 3px rgba(163,230,53,.25); }
   .card.self { opacity: .55; }
-  .card-head { display: flex; align-items: center; gap: 6px; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--line); cursor: move; }
-  .card-head b { font-size: 15px; flex: 1; }
+  .card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--line); cursor: move; }
+  .card-head b { font-size: 15px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .card-head::after { content: ""; flex-basis: 100%; order: 1; margin-top: -6px; }   /* the badges, on a line of their own: a long name fits */
+  .card-head .badge { order: 2; }
   .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--text-2); white-space: nowrap; }
   .badge.live { color: var(--accent); border-color: #115E59; }
   .sec { padding: 8px 0 8px 14px; }

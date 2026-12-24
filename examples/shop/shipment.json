@@ -1,0 +1,5 @@
+{
+  "entity": "Shipment",
+  "once": ["OrderId"],
+  "values": { "OrderId": "event:Id", "Label": "text:{Number} · {Address}" }
+}

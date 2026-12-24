@@ -264,8 +264,8 @@ public static partial class HandlerWriter
             void Read()
             {
                 body.Append(spec.RetryWhenMissing
-                    ? $"        // Si aún no ha llegado a la copia local, el error hace que el evento se reintente.\n        var {copyVariable} = await {name}.FindAsync({id}, cancellationToken)\n{retry}{copy.Entity} {{{id}}} aún no está en la copia local.\");\n\n"
-                    : $"        var {copyVariable} = await {name}.FindAsync({id}, cancellationToken);\n        if ({copyVariable} is null)\n        {{\n            return;   // no está en la copia local\n        }}\n\n");
+                    ? $"        // If it hasn't reached the local copy yet, the error makes the event be retried.\n        var {copyVariable} = await {name}.FindAsync({id}, cancellationToken)\n{retry}{copy.Entity} {{{id}}} isn't in the local copy yet.\");\n\n"
+                    : $"        var {copyVariable} = await {name}.FindAsync({id}, cancellationToken);\n        if ({copyVariable} is null)\n        {{\n            return;   // it isn't in the local copy\n        }}\n\n");
             }
 
             if (spec.Action == HandlerSpec.Create && spec.Once.Count > 0 && !spec.Once.Any(o => spec.Values.GetValueOrDefault(o)?.StartsWith("copy:", StringComparison.Ordinal) == true))
@@ -316,7 +316,7 @@ public static partial class HandlerWriter
         var transition = runs is not null && EntityCodeGen.Transition(entity, runs) is not null;
         if (transition)
         {
-            body.Append($"        if (!{variable}.Can{runs!.Name})\n        {{\n            return;   // ya está hecho (evento repetido), o su estado no lo permite\n        }}\n\n");
+            body.Append($"        if (!{variable}.Can{runs!.Name})\n        {{\n            return;   // already done (the same event again), or its state doesn't allow it\n        }}\n\n");
         }
 
         var targets = Targets(definition, spec).ToDictionary(t => t.Name, Short);
@@ -336,8 +336,8 @@ public static partial class HandlerWriter
             var id = $"integrationEvent.{spec.FindKey}";
             var found = spec.Find == "Id" ? $"{many}.GetAsync({id}, cancellationToken)" : $"{many}.{Query(entity.Properties.First(p => p.Name == spec.Find))}({id}, cancellationToken)";
             body.Insert(0, spec.RetryWhenMissing
-                ? $"        // Si aún no está, el error hace que el evento se reintente.\n        var {variable} = await {found}\n{retry}No hay {entity.Name} para {{{id}}}.\");\n\n"
-                : $"        var {variable} = await {found};\n        if ({variable} is null)\n        {{\n            return;   // no hay nada que hacer\n        }}\n\n");
+                ? $"        // If it isn't there yet, the error makes the event be retried.\n        var {variable} = await {found}\n{retry}There is no {entity.Name} for {{{id}}}.\");\n\n"
+                : $"        var {variable} = await {found};\n        if ({variable} is null)\n        {{\n            return;   // nothing to do\n        }}\n\n");
             var arguments = operation.Parameters.Select(p =>
                 p.IsList ? "[]" : !p.IsObject ? targets[p.Name] : $"new {p.Of}({string.Join(", ", CodeWriter.Flatten([p], definition.Types).Select(f => targets[f.Name]))})");
             body.Append($"        {variable}.{(transition ? "Perform" : string.Empty)}{operation.Name}({string.Join(", ", arguments)});\n");
@@ -351,9 +351,9 @@ public static partial class HandlerWriter
         }
 
         var what = spec.Action == HandlerSpec.Create
-            ? $"crea {entity.Name}{(spec.Once.Count > 0 ? "; con el evento repetido, solo una vez" : string.Empty)}"
-            : $"ejecuta {spec.Operation} de {entity.Name}";
-        handler.Append($"/// <summary>Cuando {subscription.Service} publica {event_}, {what}. Escrito con el formulario de Stratum: es tuyo.</summary>\n")
+            ? $"creates {entity.Name}{(spec.Once.Count > 0 ? ", only once even if the event arrives again" : string.Empty)}"
+            : $"runs {spec.Operation} of {entity.Name}";
+        handler.Append($"/// <summary>When {subscription.Service} publishes {event_}: {what}. Written from Stratum's form; it's yours now.</summary>\n")
             .Append($"public sealed partial class {event_}Handler(\n    {string.Join(", ", dependencies)}, ILogger<{event_}Handler> logger)\n    : IIntegrationEventHandler<{event_}>\n{{\n")
             .Append($"    public async Task HandleAsync({event_} integrationEvent, MessageContext context, CancellationToken cancellationToken)\n    {{\n")
             .Append("        ArgumentNullException.ThrowIfNull(integrationEvent);\n        ArgumentNullException.ThrowIfNull(context);\n\n")
@@ -392,16 +392,16 @@ public static partial class HandlerWriter
                 condition = $"await db.{entity.Plural}.AnyAsync(e => {string.Join(" && ", by.Select((p, i) => $"e.{p.Name} == {values[i]}"))}, cancellationToken)";
             }
 
-            body.Append($"        if ({condition})\n        {{\n            return;   // evento repetido: ya está hecho\n        }}\n\n");
+            body.Append($"        if ({condition})\n        {{\n            return;   // the same event again: already done\n        }}\n\n");
         }
 
         string Exists(List<PropertyDefinition> by) => Repository(
             "Task<bool>", by, taken => taken ? $"ExistsBy{string.Join("And", by.Select(p => p.Name))}Async" : "ExistsAsync",
-            $"Si ya hay {entity.Name} con {(by.Count == 1 ? "ese valor" : "esos valores")}.",
-            (db, where) => $"async Task<bool> {{0}} =>\n        db.{entity.Plural}.Local.Any({where})   // lo añadido y aún sin guardar\n        || await db.{entity.Plural}.AnyAsync({where}, cancellationToken);".Replace("db.", db + ".", StringComparison.Ordinal));
+            $"Whether there is already a {entity.Name} with {(by.Count == 1 ? "that value" : "those values")}.",
+            (db, where) => $"async Task<bool> {{0}} =>\n        db.{entity.Plural}.Local.Any({where})   // added and not saved yet\n        || await db.{entity.Plural}.AnyAsync({where}, cancellationToken);".Replace("db.", db + ".", StringComparison.Ordinal));
 
         string Query(PropertyDefinition by) => Repository(
-            $"Task<{entity.Name}?>", [by], _ => $"FindBy{by.Name}Async", $"Con ese {by.Name}, o null.",
+            $"Task<{entity.Name}?>", [by], _ => $"FindBy{by.Name}Async", $"The one with that {by.Name}, or null.",
             (db, where) => $"Task<{entity.Name}?> {{0}} =>\n        {db}.{entity.Plural}.FirstOrDefaultAsync({where}, cancellationToken);");
 
         // The query in the repository (both files are yours): the one there already is, or a new one.

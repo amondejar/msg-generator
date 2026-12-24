@@ -15,6 +15,15 @@
                       LogicalName="templates/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- El código de los paquetes StratumKit.*, para "stratum eject": quien deja Stratum se lo lleva como código suyo. -->
+  <ItemGroup>
+    <StratumShared Include="..\Stratum.Ddd\**\*.cs;..\Stratum.Ddd\*.csproj;..\Stratum.Messaging*\**\*.cs;..\Stratum.Messaging*\*.csproj;..\Stratum.ServiceDefaults*\**\*.cs;..\Stratum.ServiceDefaults*\*.csproj"
+                   Exclude="..\**\obj\**;..\**\bin\**" />
+    <EmbeddedResource Include="@(StratumShared)" LogicalName="shared/$([MSBuild]::MakeRelative('$(MSBuildThisFileDirectory)..', '%(FullPath)').Replace('\', '/'))" />
+    <EmbeddedResource Include="..\..\Directory.Packages.props" LogicalName="shared/Directory.Packages.props" />
+    <EmbeddedResource Include="..\..\LICENSE" LogicalName="shared/LICENSE" />
+  </ItemGroup>
+
   <!-- Sin plantillas la CLI compila pero no sabe generar nada: mejor que falle aquí, diciendo por qué. -->
   <Target Name="StratumCheckTemplates" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('$(MSBuildThisFileDirectory)..\..\templates\service') Or !Exists('$(MSBuildThisFileDirectory)..\..\templates\entity')"

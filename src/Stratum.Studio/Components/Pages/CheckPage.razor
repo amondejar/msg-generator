@@ -7,7 +7,7 @@
     <div>
         <h1>@L("Comprobar", "Check")</h1>
         <p class="lead">@L("¿Está bien el sistema? Una respuesta, lo haya escrito una persona o una IA: el código generado es el de sus modelos, se cumplen las reglas de arquitectura, los eventos casan y cada requisito tiene su test. Es lo mismo que stratum check en el CI.",
-                             "Is the system right? One answer, whoever wrote it, a person or an AI: the generated code is its models', the architecture rules hold, the events match and each requirement has its test. It's the same as stratum check in the CI.")</p>
+                             "Is the system right? One answer, whoever wrote it, a person or an AI: the generated code matches its models, the architecture rules hold, the events match and each requirement has its test. It's the same as stratum check in the CI.")</p>
     </div>
 
     @if (error is not null)
@@ -39,7 +39,7 @@
                 @foreach (var part in verdict.Parts)
                 {
                     <li>
-                        <span style="color: @Color(part.State)">@Mark(part.State)</span>
+                        <span style="color: @Color(part.State); min-width: 1em">@Mark(part.State)</span>
                         <div style="flex: 1; min-width: 0">
                             <b>@L(part.TitleEs, part.TitleEn)</b><text> </text><span>@L(part.Es, part.En)</span>
                             @if (part.Key == "build")
@@ -49,8 +49,8 @@
                             @foreach (var finding in part.Findings.Take(all.Contains(part.Key) ? int.MaxValue : 8))
                             {
                                 <div class="build-problem">
-                                    <span style="color: @Color(finding.State)">@Mark(finding.State)</span>
-                                    <span style="flex: 1; min-width: 200px">@L(finding.Es, finding.En)</span>
+                                    <span style="color: @Color(finding.State); min-width: 1em">@Mark(finding.State)</span>
+                                    <span style="flex: 1; min-width: 200px">@L(finding.Es, finding.En)@if (finding.Why is { Length: > 0 } why) { <span class="hint" style="display: block">@why</span> }</span>
                                     @if (finding.File is { } file)
                                     {
                                         <span class="mono hint">@System.IO.Path.GetFileName(file)@(finding.Line > 0 ? $":{finding.Line}" : string.Empty)</span>

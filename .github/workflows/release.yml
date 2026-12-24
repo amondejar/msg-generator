@@ -1,7 +1,7 @@
 name: release
 
 # Publishes Stratum to nuget.org when a version tag is pushed (git tag v0.36.0 && git push origin v0.36.0).
-# Uses nuget.org Trusted Publishing: no API key stored here. One-time setup (see README, "Publicar una versión"):
+# Uses nuget.org Trusted Publishing: no API key stored here. One-time setup (see docs/guia.md, "Publicar una versión"):
 #   - nuget.org → your user → Trusted Publishing → policy for this repository and the workflow file release.yml
 #   - GitHub → Settings → Secrets and variables → Actions → secret NUGET_USER = your nuget.org user name (not a key)
 

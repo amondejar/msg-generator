@@ -1,7 +1,7 @@
 # Ideas para siguientes versiones
 
 Lo que podría hacer Stratum más atractivo para desarrolladores y arquitectos. No es un compromiso: cuando una idea se decide,
-pasa al roadmap del README con su versión. Última revisión: 24/12/2026.
+pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 24/12/2026.
 
 **La idea de fondo:** la IA (o la persona) propone; Stratum genera lo repetitivo siempre igual y **comprueba** el resultado.
 Cada idea nueva debería reforzar eso. Si solo añade opciones, espera.
@@ -11,14 +11,13 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 ## Hecho
 
 - **I1 Reglas de arquitectura** e **I2 un solo veredicto**: en la 0.99 (`stratum rules`, `stratum check`).
+- **I3 Sin ataduras** (`stratum eject`) e **I4 que se entienda en diez minutos** (README en inglés y `examples/shop`): en la 1.0. Queda un vídeo corto.
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
 | I10 | **MongoDB como base de datos por servicio**, solo en servicios nuevos. La prueba previa ya está (`docs/pruebas/mongodb`): con su resultado se decide qué se genera. Sin migraciones, y necesita modo réplica para las transacciones. | Los dos | L |
-| I3 | **Sin ataduras** (`stratum eject`): quitar Stratum y quedarse con un proyecto .NET normal que compila, con su prueba en el CI. | Los dos | S |
-| I4 | **Que se entienda en diez minutos**: README en inglés, sistema de ejemplo publicado (padel86), vídeo corto. Revisar la nota sobre el nombre del principio del README, que quedó mal tras el cambio de nombre. | Quien no lo conoce | S |
 
 ## Después
 
@@ -33,6 +32,7 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 
 | # | Idea | Tamaño |
 |---|---|---|
+| I15 | **La CLI en inglés**: sus mensajes y los documentos que escribe (especificación, cambios) solo están en español. El Studio ya está en los dos. | M |
 | I9 | **JSON flexible dentro de PostgreSQL** para datos sin forma fija: conserva transacciones, migraciones y despliegue. | S |
 | I11 | **RabbitMQ** como broker, además de Kafka y Azure Service Bus. | M |
 | I12 | **Kubernetes** como destino de `stratum deploy`, apoyado en lo que ya trae Aspire (Helm). | M |

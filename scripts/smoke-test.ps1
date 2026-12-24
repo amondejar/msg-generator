@@ -731,6 +731,38 @@ public sealed partial class Product
     if ($arReady -and $arPlan.Contains('Los avisos no saben de ventas') -and $arStopped -and $arApplied -and $arRejected -and $arBad.Contains('sales/src/Sales.Domain/Mine.cs:1')) {
         Pass 'architecture rules: a change that breaks one is not applied, and stratum check gives one verdict'
     } else { $arOk; $arPlan; $arBad; Fail 'architecture rules (0.99)' }
+    # 1.0: stratum eject, the system as an ordinary .NET solution in another folder; the original stays.
+    $ej = Join-Path $Work 'eject'
+    $ejOut = Join-Path $Work 'ejected'
+    foreach ($folder in @($ej, $ejOut)) { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
+    $ejSales = Join-Path $ej 'sales'
+    $ejNotices = Join-Path $ej 'notices'
+    $null = Get-DotnetOutput $StratumDll new Sales -o $ejSales --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll new Notices -o $ejNotices
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Total:decimal' --path $ejSales
+    $null = Get-DotnetOutput $StratumDll add entity Notice --props 'Text:string' --path $ejNotices
+    foreach ($service in @($ejSales, $ejNotices)) { $null = Get-DotnetOutput $StratumDll messaging on --broker kafka --path $service }
+    $null = Get-DotnetOutput $StratumDll events on Order --path $ejSales
+    $null = Get-DotnetOutput $StratumDll subscribe $ejSales Order.Created --path $ejNotices
+    $null = Get-DotnetOutput $StratumDll aspire --path $ej
+    $null = Get-DotnetOutput $StratumDll gateway on --path $ej
+    $ejText = (Get-DotnetOutput $StratumDll eject --path $ej --output $ejOut) -join "`n"
+    $ejDone = $LASTEXITCODE -eq 0
+    $ejLeft = @(Get-ChildItem $ejOut -Recurse -File | Where-Object { $_.Name -like '*.g.cs' -or $_.Name -like 'stratum*.json' })
+    if ($ejDone -and $ejLeft.Count -eq 0 -and (Test-Path (Join-Path $ejOut 'sales\src\Sales.Domain\Orders\Order.Generated.cs')) -and (Test-Path (Join-Path $ejSales 'stratum.json'))) {
+        Pass 'eject: the system without Stratum, in another folder; the original stays the same'
+    } else { $ejText; $ejLeft; Fail 'eject (1.0)' }
+    Invoke-Dotnet build (Join-Path $ejOut 'sales\src\Sales.Application') -v quiet --nologo
+    Pass 'eject: the application layer builds from its own source'
+    # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
+    $shop = Join-Path $Work 'shop'
+    $shopOut = Join-Path $Work 'shop-ejected'
+    foreach ($folder in @($shop, $shopOut)) { if (Test-Path $folder) { Remove-Item $folder -Recurse -Force } }
+    & (Join-Path $Root 'examples\shop\create.ps1') -Shop $shop -StratumDll $StratumDll *> $null
+    $null = Get-DotnetOutput $StratumDll eject --path $shop --output $shopOut
+    if ($LASTEXITCODE -eq 0 -and (Test-Path (Join-Path $shop 'Shop.AppHost')) -and (Test-Path (Join-Path $shop 'Shop.Gateway'))) {
+        Pass 'example: examples/shop makes its system, and stratum check approves it'
+    } else { Fail 'examples/shop (1.0)' }
     Invoke-Dotnet test $gdNotices -v quiet --nologo 
     Pass 'what the guides write compiles, and all the tests of the service pass (a repeated email is rejected)'
     Invoke-Dotnet $StratumDll feature on mcp --path $clean
@@ -2648,6 +2680,18 @@ components:
         Invoke-Dotnet test  (Join-Path $Work $s) -c Release --no-build -v q -nologo; Pass "$s tests pass"
     }
     Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (deploys to Azure)'
+    # 1.0: what stratum eject left is an ordinary system: it builds and its tests pass without a package of Stratum.
+    foreach ($s in 'sales', 'notices') {
+        Invoke-Dotnet build (Join-Path $ejOut $s) -c Release -v q -nologo;           Pass "ejected: $s builds"
+        Invoke-Dotnet test  (Join-Path $ejOut $s) -c Release --no-build -v q -nologo; Pass "ejected: $s tests pass"
+    }
+    foreach ($s in 'orders', 'shipping') {
+        Invoke-Dotnet build (Join-Path $shopOut $s) -c Release -v q -nologo
+        Invoke-Dotnet test  (Join-Path $shopOut $s) -c Release --no-build -v q -nologo; Pass "example: $s builds and its tests pass"
+    }
+    foreach ($p in @(Get-ChildItem $ejOut -Directory | Where-Object { $_.Name -like '*.AppHost' -or $_.Name -like '*.Gateway' })) {
+        Invoke-Dotnet build $p.FullName -c Release -v q -nologo; Pass "ejected: $($p.Name) builds"
+    }
     Invoke-Dotnet $StratumDll monolith on --path $sys
     Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds as a modular monolith (the gateway with every service inside)'
     Invoke-Dotnet $StratumDll monolith off --path $sys

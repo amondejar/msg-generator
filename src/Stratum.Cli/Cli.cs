@@ -119,6 +119,7 @@ internal static partial class Cli
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
           stratum check [--build | --test] [--markdown] [--path <sistema>]  El veredicto: generado, reglas, contratos, requisitos y tests
           stratum rules [init | add … | allow … | remove <regla>]  Reglas de arquitectura del sistema y lo que las rompe
+          stratum eject --output <carpeta nueva> [--build] [--path <sistema>]  El sistema sin Stratum: un proyecto .NET normal, en otra carpeta
           stratum clean  [--path <sistema>]         Borra bin y obj de los proyectos (paquetes restaurados con otra versión de .NET)
           stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off  [--path <sistema>]
           stratum deploy github [on [--manual] | off | now [<versión>]]     desplegar en tu servidor Linux desde GitHub
@@ -269,6 +270,7 @@ internal static partial class Cli
             "owners" => Owners(args[1..], output),
             "deploy" => Deploy(args[1..], output),
             "clean" => Clean(args[1..], output),
+            "eject" => Eject(args[1..], output),
             "rules" => RulesCommand.Run(args[1..], output),
             "check" => Check(args[1..], output),
             "gateway" => Gateway(args[1..], output),
@@ -5776,6 +5778,64 @@ internal static partial class Cli
         var verdict = SystemCheck.Run(path, build, tests, markdown ? null : service => output.WriteLine($"… {(tests ? "compilando y pasando los tests de" : "compilando")} {service}"));
         output.Write(markdown ? SystemCheck.Markdown(verdict) : SystemCheck.Text(verdict));
         return verdict.Ready ? 0 : 1;
+    }
+
+    /// <summary>"stratum eject": a copy of the system that doesn't need Stratum. The system stays as it is.</summary>
+    private static int Eject(string[] args, TextWriter output)
+    {
+        const string usage = "Uso: stratum eject --output <carpeta nueva> [--build] [--path <sistema>]";
+        var path = ".";
+        string? to = null;
+        var build = false;
+        for (var i = 0; i < args.Length; i++)
+        {
+            switch (args[i])
+            {
+                case "--path": path = Value(args, ref i, args[i]); break;
+                case "--output" or "-o": to = Value(args, ref i, args[i]); break;
+                case "--build": build = true; break;
+                case "-h" or "--help": output.WriteLine(usage); return 0;
+                default: throw new StratumException($"Argumento inesperado '{args[i]}'. {usage}");
+            }
+        }
+
+        var result = SystemEject.Run(ArchitectureRules.SystemOf(path), to ?? throw new StratumException(usage));
+        output.WriteLine($"✔ {result.Output}: el sistema sin Stratum. El original no se ha tocado.");
+        output.WriteLine($"  Servicios: {string.Join(", ", result.Services)}");
+        output.WriteLine($"  Los paquetes de Stratum son ahora código tuyo: {string.Join(", ", result.Libraries)}");
+        output.WriteLine($"  {result.Renamed} archivo(s) generados (.g.cs) son ahora archivos normales (.Generated.cs)");
+        output.WriteLine($"  Fuera: {string.Join(", ", result.Removed)}, y los pasos de Stratum en el CI");
+        if (result.ToFix.Count > 0)
+        {
+            output.WriteLine("  Todavía usan Stratum; cámbialos a mano:");
+            foreach (var file in result.ToFix)
+            {
+                output.WriteLine($"    {file}");
+            }
+        }
+
+        if (result.Mentions.Count > 0)
+        {
+            output.WriteLine($"  Textos que aún hablan de Stratum (no rompen nada): {string.Join(", ", result.Mentions)}");
+        }
+
+        var ok = result.ToFix.Count == 0;
+        if (build)
+        {
+            foreach (var target in result.Services.Concat(Directory.EnumerateDirectories(result.Output, "*.AppHost").Select(d => Path.GetFileName(d))))
+            {
+                output.WriteLine($"… compilando {target}");
+                var run = Stratum.Core.GitHub.GitHubTools.Run("dotnet", Path.Combine(result.Output, target), ChangeBuild.Arguments(tests: false), null, TimeSpan.FromMinutes(20), ChangeBuild.Environment);
+                output.WriteLine(run.ExitCode == 0 ? $"  ✔ {target} compila" : $"  ✕ {target} no compila:\n{string.Join('\n', BuildDiagnostics.Errors(run.Output + "\n" + run.Error, 10).Select(e => "      " + e))}");
+                ok &= run.ExitCode == 0;
+            }
+        }
+        else
+        {
+            output.WriteLine("  Compruébalo: dotnet build en cada servicio y en el AppHost (o repite con --build en otra carpeta).");
+        }
+
+        return ok ? 0 : 1;
     }
 
     /// <summary>"stratum clean": bin and obj of every project, and the system's global.json if it lacks it.</summary>
