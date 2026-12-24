@@ -58,9 +58,15 @@
     <!-- @stratum:if sqlserver -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.15" />
     <!-- @stratum:end -->
+    <!-- @stratum:if mongodb -->
+    <!-- This provider brings breaking changes in minor versions: read its BREAKING-CHANGES.md before changing it. -->
+    <PackageVersion Include="MongoDB.EntityFrameworkCore" Version="10.1.0" />
+    <!-- @stratum:end -->
     <!-- @stratum:if persistence -->
     <PackageVersion Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" Version="10.0.15" />
+    <!-- @stratum:if migrations -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.15" />
+    <!-- @stratum:end -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
     <!-- @stratum:end -->
     <!-- @stratum:if tests -->

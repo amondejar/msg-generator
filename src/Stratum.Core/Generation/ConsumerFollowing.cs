@@ -70,7 +70,7 @@ public static class ConsumerFollowing
 
             var plan = ServicePlanner.Plan(consumerDirectory, current, updated,
                 new GenerationOptions { Team = Templating.TeamTemplates.Find(consumerDirectory) }, system: services);
-            var needsMigration = !SameReplicas(current, updated);
+            var needsMigration = updated.HasMigrations && !SameReplicas(current, updated);
             updates.Add(new ConsumerUpdate(current.Service.Name, consumerDirectory, plan, summary, needsMigration));
         }
 

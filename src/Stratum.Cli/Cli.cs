@@ -24,7 +24,7 @@ internal static partial class Cli
         Uso:
           stratum new <Nombre> [opciones]        Crea un servicio nuevo
           stratum new --from <stratum.json> [opc.]   Crea un servicio a partir de una definición
-          stratum add entity <Nombre> --props "Campo:tipo, ..." [--plural <P>] [--db postgres|sqlserver] [--path] [--dry-run]
+          stratum add entity <Nombre> --props "Campo:tipo, ..." [--plural <P>] [--db postgres|sqlserver|mongodb] [--path] [--dry-run]
                                                  Añade una entidad con CRUD, EF Core y tests
           stratum entity list [--path <carpeta>]          Entidades del servicio y sus propiedades
           stratum entity update <Entidad> --props "..." [--rename Viejo=Nuevo]... [--path] [--dry-run]
@@ -186,7 +186,7 @@ internal static partial class Cli
                                    los escuchan (por defecto siguen el cambio: contrato, réplica, renombrados)
               --architecture <a>   vertical-slice (por defecto) o clean-ddd
               --worker             Servicio sin API pública: reacciona a eventos, réplicas y tareas
-                                   programadas (con base de datos: --db postgres|sqlserver)
+                                   programadas (con base de datos: --db postgres|sqlserver|mongodb)
               --package-source <carpeta>
                                    Usa paquetes Stratum.* empaquetados en local (antes de publicarlos
                                    en nuget.org). Genera un nuget.config con source mapping.
@@ -2613,6 +2613,11 @@ internal static partial class Cli
                     throw new StratumException($"{current.Service.Name} no tiene base de datos.");
                 }
 
+                if (current.UsesMongo)
+                {
+                    throw new StratumException($"{current.Service.Name} usa MongoDB, que no tiene esquemas: cada servicio tiene su base de datos.");
+                }
+
                 if (persistence.Schema is { } existing)
                 {
                     output.WriteLine($"{current.Service.Name} ya tiene sus tablas en el esquema {existing}.");
@@ -2898,7 +2903,7 @@ internal static partial class Cli
     private static int Import(string[] args, TextWriter output)
     {
         const string usage = "Uso: stratum import openapi <fichero o URL .json|.yaml> [--name <Servicio>] [-o <carpeta>] [--architecture vertical-slice|clean-ddd]\n" +
-                             "     [--db postgres|sqlserver] [--path <servicio existente>] [--dry-run] [opciones de 'stratum new']";
+                             "     [--db postgres|sqlserver|mongodb] [--path <servicio existente>] [--dry-run] [opciones de 'stratum new']";
         if (args.Length < 2 || args[0] != "openapi")
         {
             throw new StratumException(usage);
@@ -3128,7 +3133,7 @@ internal static partial class Cli
             else if (current.Persistence is not null)
             {
                 output.WriteLine();
-                output.WriteLine("Siguientes pasos (o desde el Studio: Datos y migraciones):");
+                output.WriteLine(current.UsesMongo ? "Siguientes pasos:" : "Siguientes pasos (o desde el Studio: Datos y migraciones):");
                 foreach (var line in NextSteps.AfterModelChange(path, current, "<Nombre>", path))
                 {
                     output.WriteLine("  " + line);
@@ -3254,7 +3259,7 @@ internal static partial class Cli
             else if (used.Count > 0 && updated.Persistence is not null)
             {
                 output.WriteLine();
-                output.WriteLine($"Cambia la tabla de {string.Join(", ", used)}. Siguientes pasos:");
+                output.WriteLine($"Cambia lo que se guarda de {string.Join(", ", used)}. Siguientes pasos:");
                 foreach (var line in NextSteps.AfterModelChange(path, updated, $"Change{ServiceName.Normalize(name)}", path))
                 {
                     output.WriteLine("  " + line);
@@ -3713,7 +3718,7 @@ internal static partial class Cli
         if (!dryRun && plan.Changes.Count > 0)
         {
             plan.Apply();
-            if (updated.Messaging is not null && current.Messaging is null && current.Persistence is not null)
+            if (updated.Messaging is not null && current.Messaging is null && current.HasMigrations)
             {
                 output.WriteLine();
                 output.WriteLine("Siguiente paso: crea la migración con las tablas msg_outbox, msg_inbox y msg_received (Studio, o dotnet ef migrations add AddMessaging).");
@@ -6292,7 +6297,7 @@ internal static partial class Cli
         if (!dryRun && plan.Changes.Count > 0)
         {
             output.WriteLine();
-            output.WriteLine("Siguiente: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
+            output.WriteLine(updated.UsesMongo ? "MongoDB no tiene migraciones: al arrancar, el servicio crea las colecciones y los índices que falten." : "Siguiente: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
         }
 
         return 0;
@@ -6407,7 +6412,7 @@ internal static partial class Cli
         if (!dryRun && plan.Changes.Any(c => c.Path.EndsWith("Configuration.g.cs", StringComparison.Ordinal)))
         {
             output.WriteLine();
-            output.WriteLine("Cambia la columna o su índice: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
+            output.WriteLine(updated.UsesMongo ? "MongoDB no tiene migraciones: al arrancar, el servicio crea las colecciones y los índices que falten." : "Cambia la columna o su índice: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
         }
 
         return 0;
@@ -6581,7 +6586,7 @@ internal static partial class Cli
         if (!dryRun && plan.Changes.Any(c => c.Path.Contains("/Replicas/", StringComparison.Ordinal)))
         {
             output.WriteLine();
-            output.WriteLine("La tabla de la réplica cambia: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
+            output.WriteLine(updated.UsesMongo ? "MongoDB no tiene migraciones: al arrancar, el servicio crea las colecciones y los índices que falten." : "La tabla de la réplica cambia: crea la migración (en el Studio: Datos y migraciones; o dotnet ef migrations add … y stratum migration review).");
             if (action == "add")
             {
                 output.WriteLine("Carga inicial: al arrancar con la réplica vacía, copia lo que ya existía leyendo la API del publicador (GET /api/v1/…).");

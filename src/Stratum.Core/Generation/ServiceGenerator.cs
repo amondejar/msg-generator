@@ -382,6 +382,8 @@ public static class ServiceGenerator
             "persistence" => provider is not null,
             "postgres" => provider == PersistenceSettings.Postgres,
             "sqlserver" => provider == PersistenceSettings.SqlServer,
+            "mongodb" => provider == PersistenceSettings.MongoDb,
+            "migrations" => definition.HasMigrations,
             "messaging" => definition.Messaging is not null,
             "connectionStrings" => provider is not null || definition.Messaging?.Broker is MessagingSettings.Kafka or MessagingSettings.AzureServiceBus,
             "kafka" => definition.Messaging?.Broker == MessagingSettings.Kafka,
@@ -401,7 +403,7 @@ public static class ServiceGenerator
             "audit" => provider is not null && definition.Entities.Any(e => e.IsAudited),
             _ when !FeatureSet.Names.Contains(feature, StringComparer.OrdinalIgnoreCase) => throw new StratumException(
                 $"condición desconocida '{feature}'. Válidas: {string.Join(", ", FeatureSet.Names)}, " +
-                "persistence, postgres, sqlserver, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, testEvents, worker, api, jobs, schema, entityCache, audit " +
+                "persistence, postgres, sqlserver, mongodb, migrations, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, testEvents, worker, api, jobs, schema, entityCache, audit " +
                 "(y hasRequiredString, publishEvents, hasReferences, hasRequiredReferences, referenced, relations, unlinks, deleteChecks, hasLinks, hasOperations, hasLists, searchable, cached, audited, integrationEvents, publishCreated/Updated/Deleted en plantillas de entidad)."),
             _ => definition.Features.IsEnabled(feature),
         };

@@ -52,11 +52,19 @@ stratum replica add ../customers Customer --fields "Name"   # local copy of anot
 stratum entity operation add Order Cancel --params "Reason:string"
 stratum entity lifecycle Order --state Status --transition "Cancel: Draft, Paid -> Cancelled"   # state machine: 422 outside those states
 <!-- @stratum:end -->
+<!-- @stratum:if migrations -->
 stratum migration review                              # after "dotnet ef migrations add": fixes renames, warns about data loss
 stratum migration undo [--revert]                     # undo the newest migration (asks the system database, not localhost:5432)
+<!-- @stratum:end -->
 ```
 
+<!-- @stratum:if mongodb -->
+Every command accepts `--dry-run` to see the plan first. The database is MongoDB: there are no migrations. When a change affects
+documents that already exist (a new required field, a rename), the plan prints the `updateMany` to run before starting this version.
+Two entities can't share the same value object instance: copy it (`price with { }`).
+<!-- @stratum:else -->
 Every command accepts `--dry-run` to see the plan first. After changing the model, create an EF Core migration.
+<!-- @stratum:end -->
 
 ## Architecture
 

@@ -11,6 +11,10 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+// @stratum:if mongodb
+using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.ValueGeneration;
+// @stratum:end
 // @stratum:end
 // @stratum:if messaging
 using Stratum.Messaging;
@@ -110,8 +114,32 @@ internal sealed class SqliteModelCustomizer(ModelCustomizerDependencies dependen
                 rowVersion.IsConcurrencyToken = false;
                 rowVersion.ValueGenerated = ValueGenerated.Never;
             }
+            // @stratum:if mongodb
+
+            // The lists inside a document (Lines) are tables here, with the key (OrderId, Id). SQLite doesn't generate values
+            // in composite keys, so the Id of each one is given.
+            if (entity.IsOwned() && entity.FindPrimaryKey() is { Properties.Count: > 1 } key)
+            {
+                foreach (var id in key.Properties.Where(p => p.ClrType == typeof(int) && p.IsShadowProperty() && !p.IsForeignKey()))
+                {
+                    entity.FindProperty(id.Name)!.ValueGenerated = ValueGenerated.OnAdd;
+                    entity.FindProperty(id.Name)!.SetValueGeneratorFactory((_, _) => new ListItemIds());
+                }
+            }
+            // @stratum:end
         }
     }
+    // @stratum:if mongodb
+
+    private sealed class ListItemIds : ValueGenerator<int>
+    {
+        private static int last;
+
+        public override bool GeneratesTemporaryValues => false;
+
+        public override int Next(EntityEntry entry) => Interlocked.Increment(ref last);
+    }
+    // @stratum:end
 }
 // @stratum:end
 // @stratum:if replicas

@@ -22,7 +22,7 @@ public sealed record {{Entity}}Dto(Guid Id, {{CommandParameters}}, DateTimeOffse
         ArgumentNullException.ThrowIfNull(entity);
         return new(entity.Id, {{EntityArguments}}, entity.CreatedAt, entity.UpdatedAt)
         {
-            // @stratum:if postgres
+            // @stratum:if !sqlserver
             RowVersion = entity.RowVersion.ToString(global::System.Globalization.CultureInfo.InvariantCulture),
             // @stratum:else
             RowVersion = Convert.ToHexString(entity.RowVersion),

@@ -1,3 +1,47 @@
+// @stratum:if mongodb
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace {{Service}}.Infrastructure.Persistence;
+
+/// <summary>
+/// Creates the collections and indexes that are missing when the service starts. MongoDB has no migrations: what changes in
+/// the documents you already have is yours (stratum says how when a change needs it). Database:MigrateOnStartup=false turns it off.
+/// </summary>
+internal sealed class DatabaseMigrator(IServiceProvider services, ILogger<DatabaseMigrator> logger) : IHostedService
+{
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(1);
+
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        var limit = DateTimeOffset.UtcNow + Patience;
+        while (true)
+        {
+            using var scope = services.CreateScope();
+            try
+            {
+                await scope.ServiceProvider.GetRequiredService<{{Service}}DbContext>().Database.EnsureCreatedAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (ex.GetType().Namespace?.StartsWith("MongoDB.Driver", StringComparison.Ordinal) == true || ex is TimeoutException)
+            {
+                // A replica set that has just started has no primary for a few seconds: it answers, but doesn't write yet.
+                if (DateTimeOffset.UtcNow > limit)
+                {
+                    throw;
+                }
+
+                logger.LogInformation("MongoDB isn't ready yet ({Reason}): trying again", ex.GetType().Name);
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+}
+// @stratum:else
 using System.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -66,3 +110,4 @@ internal sealed class DatabaseMigrator(IServiceProvider services, ILogger<Databa
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 }
+// @stratum:end

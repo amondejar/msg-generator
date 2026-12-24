@@ -61,6 +61,24 @@ public static class NextSteps
             lines.Add($"{cd,-46}# las rutas de dotnet ef son relativas al servicio");
         }
 
+        if (definition.UsesMongo)
+        {
+            // No migrations: the service creates the collections and indexes that are missing when it starts.
+            lines.Clear();
+            lines.Add($"{$"dotnet test{(cd is null ? string.Empty : $" {pathArgument}")}",-46}# los tests usan SQLite en memoria");
+            if (FindAppHost(serviceDirectory, definition.Service.Name, from: serviceDirectory) is { } host)
+            {
+                lines.Add($"{$"dotnet run --project {(cd is null ? host : Path.GetRelativePath(".", Path.Combine(serviceDirectory, host)))}",-46}# Aspire: MongoDB, y sus colecciones al arrancar");
+            }
+            else
+            {
+                lines.Add($"{"docker compose up -d",-46}# en la carpeta del servicio: MongoDB local");
+                lines.Add($"{$"dotnet run --project src/{definition.Service.Name}.Api",-46}# crea las colecciones; o 'stratum aspire' en la carpeta del sistema");
+            }
+
+            return lines;
+        }
+
         lines.Add($"{"dotnet build",-46}# restaura y compila: dotnet ef lo necesita");
         lines.Add($"dotnet ef migrations add {migrationName} {EfProjects(definition)}");
         lines.Add($"{"stratum migration review",-46}# renombrados sin perder datos, avisos de borrados");

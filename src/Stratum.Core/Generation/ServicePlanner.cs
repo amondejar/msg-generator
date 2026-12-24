@@ -1110,7 +1110,12 @@ public static class ServicePlanner
 
         // 5. stratum.json. stratumVersion follows the Stratum.* packages: it only changes when they were brought to this
         //    version above (the generated code goes with its packages; the plan shows Directory.Packages.props).
-        var definition = ServiceGenerator.Serialize(updated with { StratumVersion = packagesUpgraded ? StratumInfo.Version : current.StratumVersion });
+        //    (Renames wait there for the migration that does them: MongoDB has none, the plan says the command.)
+        var definition = ServiceGenerator.Serialize(updated with
+        {
+            StratumVersion = packagesUpgraded ? StratumInfo.Version : current.StratumVersion,
+            PendingRenames = updated.UsesMongo ? null : updated.PendingRenames,
+        });
         var definitionPrevious = Read(ServiceGenerator.DefinitionFileName);
         if (definitionPrevious is null || !Same(definition, definitionPrevious) || changes.Count > 0)
         {
@@ -1220,6 +1225,11 @@ public static class ServicePlanner
             }
 
             var gone = before.Properties.Where(p => !entity.Properties.Any(n => n.Name == p.Name)).ToList();
+            if (updated.UsesMongo)
+            {
+                warnings.AddRange(DocumentsLeftBehind(before, entity, [.. (updated.PendingRenames ?? []).Where(r => r.Entity == entity.Name)]));
+            }
+
             if (gone.Count == 0)
             {
                 continue;
@@ -1255,7 +1265,7 @@ public static class ServicePlanner
                                  string.Join("\n", usedIn.Select(p => "      " + p)) + "\n    Actualízalo para que compile.");
                 }
 
-                if (Renamed(property.Name) is null && updated.Persistence is not null)
+                if (Renamed(property.Name) is null && updated.HasMigrations)
                 {
                     warnings.Add($"{entity.Name}.{property.Name} se elimina: la próxima migración borrará su columna y los datos que tenga.");
                 }
@@ -1265,6 +1275,32 @@ public static class ServicePlanner
         }
 
         return warnings;
+    }
+
+    /// <summary>
+    /// MongoDB: what a change leaves behind in the documents that already exist. EF Core refuses to read a document
+    /// without a required field, so a new one (or a rename) would break the list of the entity until they have it.
+    /// </summary>
+    private static IEnumerable<string> DocumentsLeftBehind(EntityDefinition before, EntityDefinition after, IReadOnlyList<PropertyRename> renames)
+    {
+        var collection = EntityCodeGen.Collection(after);
+        foreach (var rename in renames.Where(r => before.Properties.Any(p => p.Name == r.From) && after.Properties.Any(p => p.Name == r.To)))
+        {
+            yield return $"{after.Name}.{rename.From} pasa a {rename.To}: los documentos que ya existen siguen con el nombre de antes. Antes de arrancar esta versión, en mongosh:\n" +
+                         $"      db.{collection}.updateMany({{}}, {{ $rename: {{ \"{rename.From}\": \"{rename.To}\" }} }})";
+        }
+
+        foreach (var property in after.Properties.Where(p => !p.Nullable && !p.IsList && !before.Properties.Any(b => b.Name == p.Name) && !renames.Any(r => r.To == p.Name)))
+        {
+            yield return $"{after.Name}.{property.Name} es obligatorio y los documentos que ya existen no lo tienen: no se podrían leer. Hazlo opcional, o antes de arrancar esta versión, en mongosh:\n" +
+                         $"      db.{collection}.updateMany({{ \"{property.Name}\": {{ $exists: false }} }}, {{ $set: {{ \"{property.Name}\": <valor> }} }})";
+        }
+
+        foreach (var property in after.Properties.Where(p => !p.Nullable && before.Properties.Any(b => b.Name == p.Name && b.Nullable)))
+        {
+            yield return $"{after.Name}.{property.Name} pasa a ser obligatorio: los documentos que lo tengan vacío no se podrían leer. Antes de arrancar esta versión, en mongosh:\n" +
+                         $"      db.{collection}.updateMany({{ \"{property.Name}\": null }}, {{ $set: {{ \"{property.Name}\": <valor> }} }})";
+        }
     }
 
     public static ServiceDefinition Load(string directory)

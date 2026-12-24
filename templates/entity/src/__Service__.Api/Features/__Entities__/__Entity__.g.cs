@@ -24,6 +24,10 @@ public sealed partial class {{Entity}}
     // @stratum:if postgres
     public uint RowVersion { get; set; }   // PostgreSQL's xmin
     // @stratum:else
+    // @stratum:if mongodb
+    public long RowVersion { get; set; }   // a counter: "_version" in the document
+    // @stratum:else
     public byte[] RowVersion { get; set; } = [];   // SQL Server's rowversion
+    // @stratum:end
     // @stratum:end
 }

@@ -51,12 +51,21 @@ Clean Architecture + DDD. Las dependencias apuntan hacia el dominio: `Api → Ap
 <!-- @stratum:if postgres -->
 PostgreSQL con EF Core. Para levantar una base de datos local:
 <!-- @stratum:else -->
+<!-- @stratum:if mongodb -->
+MongoDB con EF Core. No tiene migraciones: al arrancar, el servicio crea las colecciones y los índices que falten. Necesita un
+servidor en modo réplica (el del `compose.yaml` ya lo está), porque el outbox y el inbox usan transacciones. Para levantar una base
+de datos local:
+<!-- @stratum:else -->
 SQL Server con EF Core. Para levantar una base de datos local:
+<!-- @stratum:end -->
 <!-- @stratum:end -->
 
 ```bash
+<!-- @stratum:if migrations -->
 dotnet tool install -g dotnet-ef                                # una sola vez
+<!-- @stratum:end -->
 docker compose up -d
+<!-- @stratum:if migrations -->
 <!-- @stratum:if cleanDdd -->
 dotnet ef migrations add Initial --project src/{{Service}}.Infrastructure --startup-project src/{{Service}}.Api
 dotnet ef database update --project src/{{Service}}.Infrastructure --startup-project src/{{Service}}.Api
@@ -64,10 +73,15 @@ dotnet ef database update --project src/{{Service}}.Infrastructure --startup-pro
 dotnet ef migrations add Initial --project src/{{Service}}.Api   # la primera vez y tras cada cambio de modelo
 dotnet ef database update --project src/{{Service}}.Api
 <!-- @stratum:end -->
+<!-- @stratum:end -->
 ```
 
 En producción, la cadena de conexión se pasa por la variable `ConnectionStrings__Database`. Si falta, el servicio no arranca.
-Los tests no necesitan Docker, porque usan SQLite en memoria (`tests/{{Service}}.Api.Tests/ApiFactory.Database.g.cs`).
+<!-- @stratum:if mongodb -->
+Si cambias lo que ya guardan los documentos (un campo obligatorio nuevo, un renombrado), los que ya existen hay que ponerlos al día:
+Stratum te da el comando al hacer el cambio.
+<!-- @stratum:end -->
+Los tests no necesitan Docker, porque usan SQLite en memoria (`tests/{{Service}}.Api.Tests/ApiFactory.g.cs`).
 
 <!-- @stratum:end -->
 <!-- @stratum:if worker -->
@@ -83,7 +97,7 @@ Si falla, se registra y la siguiente llega a su hora. En ejecución: `Jobs:SendD
 ## Entidades
 
 ```bash
-msg add entity Product --props "Name:string, Price:decimal, Description:string?"
+stratum add entity Product --props "Name:string, Price:decimal, Description:string?"
 ```
 
 Genera en `src/{{Service}}.Api/Features/<Plural>/` la entidad, su mapeo de EF, los DTOs con validación, los endpoints CRUD paginados
@@ -96,7 +110,7 @@ Lo que todos los servicios hacen igual no está copiado aquí: viene de los paqu
 (versión en `Directory.Packages.props`). Para recibir mejoras y parches de seguridad:
 
 ```bash
-msg upgrade
+stratum upgrade
 ```
 
 ## Convenciones incluidas

@@ -23,6 +23,14 @@ public sealed record ServiceDefinition
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsWorker => Kind == ServiceKinds.Worker;
 
+    /// <summary>Its database is MongoDB: documents, without schemas or migrations (1.1).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UsesMongo => Persistence?.Provider == PersistenceSettings.MongoDb;
+
+    /// <summary>It has a database whose changes go in EF Core migrations.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasMigrations => Persistence is not null && !UsesMongo;
+
     public FeatureSet Features { get; init; } = new();
 
     /// <summary>Scheduled jobs: tasks run in the background every interval ("stratum job add"). Null when there are none.</summary>

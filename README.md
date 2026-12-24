@@ -31,7 +31,7 @@ the architecture rules, made by a short script of `stratum` commands. The smoke 
 
 | | |
 |---|---|
-| **Services** | Vertical slices, or Clean Architecture with DDD: aggregates, operations, lifecycles, value objects. EF Core on PostgreSQL or SQL Server, with migrations |
+| **Services** | Vertical slices, or Clean Architecture with DDD: aggregates, operations, lifecycles, value objects. EF Core on PostgreSQL or SQL Server, with migrations, or on MongoDB; each service has its own |
 | **API** | REST with validation, ProblemDetails, paging, search, ETag / `If-Match`, idempotency keys, OpenAPI |
 | **Events** | Kafka or Azure Service Bus, with outbox, inbox, retries and dead-letter. Local copies of another service's data |
 | **System** | Aspire AppHost, gateway (YARP, optional BFF with sign-in), a React back office, or everything in one process as a modular monolith |
@@ -100,7 +100,7 @@ files are ordinary files, and the models and the CI steps that need the tool are
   service's README) are in Spanish for now**; the generated code and its comments are in English.
 - It's a young project: version 1.0 is the first one meant for people who haven't talked with its author. Read the plan before
   you apply it, and keep your system in git.
-- It doesn't generate MongoDB, RabbitMQ or Kubernetes. What may come next is in [docs/ideas.md](docs/ideas.md) (Spanish).
+- MongoDB is new in 1.1, and `stratum deploy` doesn't deploy it yet. There is no RabbitMQ or Kubernetes. What may come next is in [docs/ideas.md](docs/ideas.md) (Spanish).
 
 ## Work on Stratum
 

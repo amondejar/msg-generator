@@ -37,6 +37,11 @@ internal sealed class {{Replica}}Loader(IServiceScopeFactory scopes, IHttpClient
     protected override Task<bool> HasRowsAsync(IServiceProvider services, CancellationToken cancellationToken) =>
         services.GetRequiredService<{{Service}}DbContext>().{{ReplicaPlural}}.AnyAsync(cancellationToken);
 
+    // @stratum:if mongodb
+    protected override Task ForgetAsync(IServiceProvider services, CancellationToken cancellationToken) =>
+        services.GetRequiredService<{{Service}}DbContext>().{{ReplicaPlural}}.ExecuteDeleteAsync(cancellationToken);
+
+    // @stratum:end
     protected override async Task<int> UpsertAsync(IServiceProvider services, IReadOnlyList<Row> rows, CancellationToken cancellationToken)
     {
         var db = services.GetRequiredService<{{Service}}DbContext>();

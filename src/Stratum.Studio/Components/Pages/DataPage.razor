@@ -21,11 +21,23 @@ else
             <div class="seg" role="group" aria-label="@L("Proveedor de base de datos", "Database provider")">
                 <button type="button" aria-pressed="@(draft.Provider == PersistenceSettings.Postgres ? "true" : "false")" disabled="@draft.ProviderLocked" @onclick="() => SetProvider(PersistenceSettings.Postgres)">PostgreSQL</button>
                 <button type="button" aria-pressed="@(draft.Provider == PersistenceSettings.SqlServer ? "true" : "false")" disabled="@draft.ProviderLocked" @onclick="() => SetProvider(PersistenceSettings.SqlServer)">SQL Server</button>
+                <button type="button" aria-pressed="@(draft.Provider == PersistenceSettings.MongoDb ? "true" : "false")" disabled="@draft.ProviderLocked" @onclick="() => SetProvider(PersistenceSettings.MongoDb)">MongoDB</button>
             </div>
             <span class="hint">@(draft.ProviderLocked ? L("Fijada: el servicio ya tiene entidades en esta base de datos.", "Fixed: the service already has entities in this database.") : L("Se fija con la primera entidad. Los tests usan SQLite en memoria, así que no necesitan Docker.", "It's set with the first entity. Tests use in-memory SQLite, so they don't need Docker."))</span>
+            @if (draft.Provider == PersistenceSettings.MongoDb)
+            {
+                <ul class="hint" style="margin: 4px 0 0; padding-left: 18px">
+                    <li>@L("Los objetos y las listas de una entidad se guardan dentro de su documento.", "The objects and lists of an entity are kept inside its document.")</li>
+                    <li>@L("No hay migraciones: al arrancar, el servicio crea las colecciones y los índices que falten. Si un cambio afecta a los documentos que ya existen, el plan te da el comando.", "There are no migrations: when it starts, the service creates the collections and indexes that are missing. When a change affects the documents you already have, the plan gives you the command.")</li>
+                    <li>@L("Todavía no: monolito modular, stratum deploy, borrado en cascada ni listas de enumerados.", "Not yet: modular monolith, stratum deploy, cascade delete or lists of enumerations.")</li>
+                </ul>
+            }
         </section>
 
-        @if (!draft.IsNew && draft.ProviderLocked)
+        @if (!draft.IsNew && draft.ProviderLocked && draft.Provider == PersistenceSettings.MongoDb)
+        {
+        }
+        else if (!draft.IsNew && draft.ProviderLocked)
         {
             <section class="stack" aria-labelledby="h-schema">
                 <h2 class="section" id="h-schema">@L("Esquema", "Schema")</h2>

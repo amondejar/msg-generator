@@ -7,6 +7,9 @@
 #nullable enable
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+// @stratum:if mongodb
+using MongoDB.EntityFrameworkCore.Extensions;
+// @stratum:end
 using Stratum.Messaging;
 using Stratum.Messaging.EntityFrameworkCore;
 
@@ -17,6 +20,9 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
     public void Configure(EntityTypeBuilder<OutboxMessage> builder)
     {
         MessagingModel.ConfigureOutbox(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("msg_outbox");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
         // @stratum:end
@@ -28,6 +34,9 @@ internal sealed class InboxMessageConfiguration : IEntityTypeConfiguration<Inbox
     public void Configure(EntityTypeBuilder<InboxMessage> builder)
     {
         MessagingModel.ConfigureInbox(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("msg_inbox");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
         // @stratum:end
@@ -39,6 +48,9 @@ internal sealed class ReceivedMessageConfiguration : IEntityTypeConfiguration<Re
     public void Configure(EntityTypeBuilder<ReceivedMessage> builder)
     {
         MessagingModel.ConfigureReceived(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("msg_received");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
         // @stratum:end

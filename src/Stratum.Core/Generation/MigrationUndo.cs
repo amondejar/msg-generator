@@ -38,7 +38,7 @@ public static partial class MigrationUndo
     public static (string Provider, string Database)? DatabaseOf(string root, string? appHost, ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        if (definition.Persistence is not { } persistence)
+        if (definition.Persistence is not { } persistence || definition.UsesMongo)
         {
             return null;
         }

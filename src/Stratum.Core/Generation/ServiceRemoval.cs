@@ -87,8 +87,13 @@ public static class ServiceRemoval
             notes.Add("La carpeta del servicio es un repositorio Git: al borrarla se pierde también su historial local (lo que no hayas subido).");
         }
 
+        if (definition.UsesMongo)
+        {
+            notes.Add($"Su base de datos ({ContainerDatabase.DatabaseName(name)}) sigue en el contenedor de MongoDB. Si ya no la quieres: docker exec <contenedor mongodb> mongosh {ContainerDatabase.DatabaseName(name)} --eval \"db.dropDatabase()\".");
+        }
+
         return new ServiceRemovalPlan(rootFull, name, directory, !WorkspaceFile.IsInside(rootFull, directory), consumers, appHost, notes,
-            definition.Persistence?.Provider);
+            definition.UsesMongo ? null : definition.Persistence?.Provider);
     }
 
     /// <summary>

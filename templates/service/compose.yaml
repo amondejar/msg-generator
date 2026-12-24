@@ -13,6 +13,15 @@ services:
     volumes:
       - db-data:/var/lib/postgresql/data
     # @stratum:else
+    # @stratum:if mongodb
+    # A replica set of one: MongoDB only has transactions in a replica set, and the outbox and the inbox need them.
+    image: mongo:8
+    command: ["bash", "-c", "(until mongosh --quiet --eval 'try { rs.status().ok } catch { rs.initiate({ _id: \"rs0\", members: [{ _id: 0, host: \"localhost:27017\" }] }).ok }'; do sleep 1; done) & exec docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all"]
+    ports:
+      - "127.0.0.1:27017:27017"   # no password: only for this machine
+    volumes:
+      - db-data:/data/db
+    # @stratum:else
     image: mcr.microsoft.com/mssql/server:2022-latest
     environment:
       ACCEPT_EULA: "Y"
@@ -21,6 +30,7 @@ services:
       - "1433:1433"
     volumes:
       - db-data:/var/opt/mssql
+    # @stratum:end
     # @stratum:end
 
 volumes:

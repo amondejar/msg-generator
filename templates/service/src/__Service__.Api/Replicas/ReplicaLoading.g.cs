@@ -15,6 +15,9 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+// @stratum:if mongodb
+using MongoDB.EntityFrameworkCore.Extensions;
+// @stratum:end
 
 namespace {{Service}}.Api.Replicas;
 
@@ -103,6 +106,59 @@ public static class ReplicaLoading
     }
 }
 
+// @stratum:if mongodb
+/// <summary>Which fields a replica was loaded with (collection __StratumReplicas).</summary>
+internal sealed class ReplicaFingerprint
+{
+    /// <summary>The replica: "Orders/Catalog.Product".</summary>
+    public string Id { get; set; } = string.Empty;
+
+    public string Fingerprint { get; set; } = string.Empty;
+
+    public DateTime LoadedAt { get; set; }
+}
+
+internal sealed class ReplicaFingerprintConfiguration : IEntityTypeConfiguration<ReplicaFingerprint>
+{
+    public void Configure(global::Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<ReplicaFingerprint> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.ToCollection("__StratumReplicas");
+        builder.HasKey(r => r.Id);
+    }
+}
+
+internal static class ReplicaFingerprints
+{
+    /// <summary>The fingerprint the replica was loaded with: "" when it was never recorded, null when it can't be known.</summary>
+    public static async Task<string?> ReadAsync(DbContext db, string key, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await db.Set<ReplicaFingerprint>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == key, cancellationToken))?.Fingerprint ?? string.Empty;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Replica {Replica}: couldn't read __StratumReplicas", key);
+            return null;
+        }
+    }
+
+    public static async Task SaveAsync(DbContext db, string key, string fingerprint, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.Set<ReplicaFingerprint>().Where(r => r.Id == key).ExecuteDeleteAsync(cancellationToken);
+            db.Set<ReplicaFingerprint>().Add(new ReplicaFingerprint { Id = key, Fingerprint = fingerprint, LoadedAt = DateTime.UtcNow });
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Replica {Replica}: couldn't record its fields in __StratumReplicas (it will load again on the next start)", key);
+        }
+    }
+}
+// @stratum:else
 /// <summary>
 /// Which fields each replica was loaded with: a small table, __StratumReplicas, outside the EF model (it needs no
 /// migration). A database that can't have it (in-memory, tests) leaves the replicas as before: loaded when empty.
@@ -164,6 +220,7 @@ internal static class ReplicaFingerprints
         return true;
     }
 }
+// @stratum:end
 
 /// <summary>A page of the publisher's list (only what the load needs).</summary>
 public sealed record ReplicaPage<TRow>(IReadOnlyList<TRow> Items, int Total);
@@ -204,6 +261,11 @@ public abstract class ReplicaLoader<TRow>(IServiceScopeFactory scopes, IHttpClie
     /// <summary>The service's DbContext (where the replica and __StratumReplicas are).</summary>
     protected abstract DbContext Database(IServiceProvider services);
 
+    // @stratum:if mongodb
+    /// <summary>Removes every copy: the documents saved with other fields can't be read with the new ones.</summary>
+    protected abstract Task ForgetAsync(IServiceProvider services, CancellationToken cancellationToken);
+
+    // @stratum:end
     /// <summary>Writes the rows newer than the copy; returns how many it wrote.</summary>
     protected abstract Task<int> UpsertAsync(IServiceProvider services, IReadOnlyList<TRow> rows, CancellationToken cancellationToken);
 
@@ -327,6 +389,9 @@ public abstract class ReplicaLoader<TRow>(IServiceScopeFactory scopes, IHttpClie
                             }
 
                             logger.LogInformation("Replica {Replica}: its fields changed since it was loaded, loading it again from {Publisher}", Name, Publisher);
+                            // @stratum:if mongodb
+                            await ForgetAsync(scope.ServiceProvider, stoppingToken);
+                            // @stratum:end
                         }
                     }
 

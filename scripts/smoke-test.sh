@@ -619,6 +619,28 @@ EJ_LEFT="$(cd "$EJO" && { find . -name '*.g.cs' -o -name '*.g.md' -o -name 'stra
   && grep -q 'run: dotnet build' "$EJO/.github/workflows/system.yml" && ! grep -q 'plan:' "$EJO/.github/workflows/system.yml" && ! grep -rq 'tratum' "$EJO/.github" && dotnet build "$EJO/sales/src/Sales.Application" -v q -nologo >"$WORK/eject.log" 2>&1 \
   && pass "eject: the system without Stratum, in another folder; the original stays the same" \
   || { echo "$EJ_OUT"; echo "$EJ_AGAIN"; echo "$EJ_LEFT"; tail -20 "$WORK/eject.log" 2>/dev/null; grep -rn 'tratum' "$EJO/.github"; fail "eject (1.0)"; }
+# 1.1: MongoDB as the database of a service: documents instead of tables, no migrations, and what it can't do is said.
+MG="$WORK/mongo"; rm -rf "${MG:?}"; mkdir -p "$MG"
+"${MSG[@]}" new Orders -o "$MG/orders" --architecture clean-ddd >/dev/null
+"${MSG[@]}" enum add OrderStatus --values "Placed, Confirmed" --path "$MG/orders" >/dev/null
+"${MSG[@]}" valueobject add Money --props "Currency:string, Amount:decimal" --path "$MG/orders" >/dev/null
+"${MSG[@]}" add entity Customer --props "Name:string, Code:string?" --db mongodb --path "$MG/orders" >/dev/null
+"${MSG[@]}" rule set Customer.Code --unique --path "$MG/orders" >/dev/null
+MG_ADD="$("${MSG[@]}" add entity Order --props "Number:string, Total:Money, Status:OrderStatus, CustomerId:Customer" --path "$MG/orders")"
+"${MSG[@]}" messaging on --broker kafka --path "$MG/orders" >/dev/null
+"${MSG[@]}" aspire --name Shop --path "$MG" >/dev/null
+MG_P="$MG/orders/src/Orders.Infrastructure/Persistence"
+MG_NEW="$("${MSG[@]}" entity update Order --props "Code:string, Total:Money, Status:OrderStatus, CustomerId:Customer, Notes:string" --rename Number=Code --path "$MG/orders" --dry-run)"
+MG_NO="$("${MSG[@]}" monolith on --path "$MG" 2>&1 || true) $("${MSG[@]}" deploy add docker --path "$MG" 2>&1 || true) $("${MSG[@]}" migration review --path "$MG/orders" 2>&1 || true)"
+[[ "$MG_ADD" != *"dotnet ef"* ]] && grep -q 'UseMongoDB(connectionString)' "$MG_P/PersistenceExtensions.cs" && [[ -f "$MG_P/MongoSaveErrors.g.cs" ]] \
+  && grep -q 'ToCollection("orders")' "$MG_P/Orders/OrderConfiguration.g.cs" && grep -q 'OwnsOne(e => e.Total' "$MG_P/Orders/OrderConfiguration.g.cs" \
+  && grep -q 'HasOrderPreservingStorage' "$MG_P/Orders/OrderConfiguration.g.cs" && grep -q 'PartialFilterExpression' "$MG_P/Customers/CustomerConfiguration.g.cs" \
+  && ! grep -q 'EntityFrameworkCore.Design\|Npgsql' "$MG/orders/Directory.Packages.props" && grep -q 'replSet rs0' "$MG/Shop.AppHost/StratumServices.g.cs" \
+  && grep -q 'replSet rs0' "$MG/orders/compose.yaml" && ! grep -rq '@stratum' "$MG/orders" \
+  && [[ "$MG_NEW" == *'$rename: { "Number": "Code" }'* && "$MG_NEW" == *'"Notes": { $exists: false }'* ]] \
+  && [[ "$MG_NO" == *"no puede ser un módulo del monolito"* && "$MG_NO" == *"todavía no lo despliega"* && "$MG_NO" == *"no tiene migraciones"* ]] \
+  && pass "MongoDB: documents, a replica set, no migrations; what a change leaves in the documents, and what isn't there yet" \
+  || { echo "$MG_ADD"; echo "$MG_NEW"; echo "$MG_NO"; fail "MongoDB (1.1)"; }
 # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
 SHOP="$WORK/shop"; SHOPO="$WORK/shop-ejected"; rm -rf "${SHOP:?}" "${SHOPO:?}"
 SHOP_OUT="$(STRATUM="${MSG[*]}" bash "$ROOT/examples/shop/create.sh" "$SHOP" 2>&1)" && SHOP_CODE=0 || SHOP_CODE=$?
@@ -2576,6 +2598,12 @@ if [[ $ONLINE == 1 ]]; then
       || { echo "$EF_OUT" | tail -12; fail "stratum merge with migrations"; }
   else
     echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
+  fi
+  # 1.1: services with MongoDB, built and running against a real one (needs Docker and Node.js: it says so when they aren't there).
+  if [[ "${STRATUM_SKIP_E2E:-0}" != 1 ]] && command -v node >/dev/null; then
+    node "$ROOT/scripts/mongodb-test.mjs" --stratum "$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll" --packages "$PKGS" && pass "MongoDB: see the list above" || fail "MongoDB with a real server (1.1)"
+  else
+    echo "  – MongoDB with a real server skipped (it needs Node.js 22+)"
   fi
   if [[ "${STRATUM_SKIP_E2E:-0}" == 1 ]]; then
     echo "  – end to end skipped (STRATUM_SKIP_E2E=1)"

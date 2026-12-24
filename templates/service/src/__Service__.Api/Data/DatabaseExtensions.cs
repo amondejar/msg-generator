@@ -26,12 +26,22 @@ public static class DatabaseExtensions
             // @stratum:if postgres
             options.UseNpgsql(connectionString));
             // @stratum:else
+            // @stratum:if mongodb
+            options.UseMongoDB(connectionString)   // with the database in it: mongodb://server/orders
+                .AddInterceptors(MongoSaveErrors.Instance));
+            // @stratum:else
             options.UseSqlServer(connectionString));
+            // @stratum:end
             // @stratum:end
 
         builder.Services.AddHealthChecks().AddDbContextCheck<{{Service}}DbContext>("database");
 
+        // @stratum:if mongodb
+        // MongoDB has no migrations: the collections and their indexes (the unique ones too) are checked on every start.
+        if (builder.Configuration.GetValue("Database:MigrateOnStartup", true))
+        // @stratum:else
         if (builder.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+        // @stratum:end
         {
             builder.Services.AddHostedService<DatabaseMigrator>();
         }

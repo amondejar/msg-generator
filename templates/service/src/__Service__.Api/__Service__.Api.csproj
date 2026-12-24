@@ -49,11 +49,14 @@
     <!-- @stratum:if sqlserver -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" />
     <!-- @stratum:end -->
+    <!-- @stratum:if mongodb -->
+    <PackageReference Include="MongoDB.EntityFrameworkCore" />
+    <!-- @stratum:end -->
     <!-- @stratum:if persistence -->
     <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.EntityFrameworkCore" />
     <!-- @stratum:end -->
     <!-- @stratum:end -->
-    <!-- @stratum:if persistence -->
+    <!-- @stratum:if migrations -->
     <!-- Startup project for "dotnet ef" migrations. -->
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
     <!-- @stratum:end -->

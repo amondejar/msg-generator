@@ -158,7 +158,7 @@ await suite.Try("Relación 1-N con Include (Stratum la usa en los detalles)", as
 await suite.Try("Borrar la base de datos de la prueba", db => db.Database.EnsureDeletedAsync());
 
 Console.WriteLine();
-Console.WriteLine($"MongoDB.EntityFrameworkCore {typeof(MongoDB.EntityFrameworkCore.Extensions.MongoDbContextOptionsExtensions).Assembly.GetName().Version} · EF Core {typeof(DbContext).Assembly.GetName().Version}");
+Console.WriteLine($"MongoDB.EntityFrameworkCore {typeof(MongoDbContextOptionsExtensions).Assembly.GetName().Version} · EF Core {typeof(DbContext).Assembly.GetName().Version}");
 foreach (var (name, problem) in suite.Results)
 {
     Console.WriteLine($"{(problem is null ? "SI " : "NO ")} {name}{(problem is null ? string.Empty : $"\n      {problem}")}");

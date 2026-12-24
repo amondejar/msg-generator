@@ -14,6 +14,9 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+// @stratum:if mongodb
+using MongoDB.EntityFrameworkCore.Extensions;
+// @stratum:end
 
 using {{Service}}.Application.Auditing;
 
@@ -52,7 +55,11 @@ internal sealed class AuditEntryConfiguration : IEntityTypeConfiguration<AuditEn
     public void Configure(EntityTypeBuilder<AuditEntry> builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("audit_entries");
+        // @stratum:else
         builder.ToTable("audit_entries");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
         // @stratum:end

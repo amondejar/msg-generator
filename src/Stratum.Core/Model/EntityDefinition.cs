@@ -5,7 +5,11 @@ public sealed record PersistenceSettings
 {
     public const string Postgres = "postgres";
     public const string SqlServer = "sqlserver";
-    public static IReadOnlyList<string> Providers { get; } = [Postgres, SqlServer];
+    public const string MongoDb = "mongodb";
+    public static IReadOnlyList<string> Providers { get; } = [Postgres, SqlServer, MongoDb];
+
+    /// <summary>The ones with tables, schemas and migrations.</summary>
+    public static IReadOnlyList<string> Relational { get; } = [Postgres, SqlServer];
 
     public required string Provider { get; init; }
 
@@ -19,7 +23,7 @@ public sealed record PersistenceSettings
 
     /// <summary>The database of a new service: its provider, and its tables in a schema of its own.</summary>
     public static PersistenceSettings For(string provider, string serviceName) =>
-        new() { Provider = provider, Schema = DefaultSchema(serviceName) };
+        new() { Provider = provider, Schema = provider == MongoDb ? null : DefaultSchema(serviceName) };
 
     /// <summary>"orders", "order_lines": the service's name in snake_case (an identifier in every database).</summary>
     public static string DefaultSchema(string serviceName) => ServiceName.ToKebab(serviceName).Replace('-', '_');

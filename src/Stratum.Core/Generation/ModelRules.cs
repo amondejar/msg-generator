@@ -189,6 +189,11 @@ public static partial class ModelRules
                     throw new StratumException($"{entity.Name}.{reference.Name}: '{onDelete}' no es un comportamiento al borrar. Usa {string.Join(", ", DeleteBehaviors.All)}.");
                 }
 
+                if (definition.UsesMongo && reference.DeleteBehavior != DeleteBehaviors.Restrict)
+                {
+                    throw new StratumException($"{entity.Name}.{reference.Name}: MongoDB no borra ni vacía en cascada. Déjalo en restrict (no se puede borrar mientras se use) y borra lo demás en tu código, o guarda {entity.Name} dentro de {reference.References} como un tipo (stratum type add, \"{entity.Plural}:{entity.Name}[]\").");
+                }
+
                 if (reference.DeleteBehavior == DeleteBehaviors.SetNull && !reference.Nullable)
                 {
                     throw new StratumException($"{entity.Name}.{reference.Name}: «vaciar al borrar» (setNull) solo vale para una relación opcional ({reference.Name}:{reference.References}?).");
@@ -203,6 +208,11 @@ public static partial class ModelRules
             foreach (var p in entity.Properties.Where(p => p.References is null && (p.Unique == true || p.OnDelete is not null)))
             {
                 throw new StratumException($"{entity.Name}.{p.Name}: 1–1 (unique) y el comportamiento al borrar (onDelete) son de las relaciones; {p.Name} no apunta a otra entidad.");
+            }
+
+            if (definition.UsesMongo && entity.Properties.FirstOrDefault(p => p.IsList && p.Type == PropertyTypes.EnumType) is { } enums)
+            {
+                throw new StratumException($"{entity.Name}.{enums.Name}: con MongoDB una lista de enumerados se guardaría como números, y al añadir un valor en medio cambiaría lo que ya hay guardado. Usa {enums.Name}:string[], o un tipo con el enumerado dentro (stratum type add).");
             }
 
             ValidateOperations(definition, entity);

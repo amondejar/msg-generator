@@ -544,7 +544,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
     /// <summary>A database with tables of its own: the entities', or a worker's (inbox, outbox, replicas).</summary>
     private static bool HasTables(ServiceDefinition definition) =>
-        definition.Persistence is not null && (definition.Entities.Count > 0 || definition.IsWorker);
+        definition.HasMigrations && (definition.Entities.Count > 0 || definition.IsWorker);
 
     private static bool HasEntitiesInDatabase(string serviceDirectory)
     {

@@ -26,7 +26,7 @@ public sealed partial class {{Service}}DbContext
 
 /// <summary>
 /// Optimistic concurrency of one request: the version of each aggregate the client had (If-Match, set by the API's
-/// endpoint filter) is the one its save checks (WHERE xmin/rowversion = …): when someone saved it in between, the
+/// endpoint filter) is the one its save checks (WHERE version = …): when someone saved it in between, the
 /// save fails (DbUpdateConcurrencyException → 412) instead of overwriting their change.
 /// </summary>
 public sealed class RowVersions
@@ -52,6 +52,12 @@ public sealed class RowVersions
     public static bool TryParse(string? text, out uint version) =>
         uint.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out version);
     // @stratum:else
+    // @stratum:if mongodb
+    public static string Format(long version) => version.ToString(CultureInfo.InvariantCulture);
+
+    public static bool TryParse(string? text, out long version) =>
+        long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out version);
+    // @stratum:else
     public static string Format(byte[] version) => Convert.ToHexString(version ?? []);
 
     public static bool TryParse(string? text, out byte[] version)
@@ -67,6 +73,7 @@ public sealed class RowVersions
             return false;
         }
     }
+    // @stratum:end
     // @stratum:end
 }
 
@@ -147,7 +154,11 @@ internal sealed class RowVersionInterceptor : SaveChangesInterceptor
                 // @stratum:if postgres
                 && entry.Property("Id").CurrentValue is Guid id && entry.Property("RowVersion").CurrentValue is uint version)
                 // @stratum:else
+                // @stratum:if mongodb
+                && entry.Property("Id").CurrentValue is Guid id && entry.Property("RowVersion").CurrentValue is long version)
+                // @stratum:else
                 && entry.Property("Id").CurrentValue is Guid id && entry.Property("RowVersion").CurrentValue is byte[] version)
+                // @stratum:end
                 // @stratum:end
             {
                 db.RowVersions.Saved(id, RowVersions.Format(version));

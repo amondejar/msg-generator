@@ -145,7 +145,7 @@ guarda réplicas de sus entidades (`stratum replica add`) y ejecuta tareas progr
 el servicio que manda los correos cuando se crea un pedido, o el que cada noche concilia pagos.
 
 ```bash
-stratum new Mailer --worker                         # PostgreSQL; --db sqlserver para SQL Server
+stratum new Mailer --worker                         # PostgreSQL; --db sqlserver o --db mongodb
 stratum messaging on --broker kafka --path mailer
 stratum subscribe orders Order.Created --path mailer
 stratum job add SendDigest --every 1h --path mailer
@@ -2186,6 +2186,32 @@ una propuesta de diseño),
 Max) con el MCP de Stratum configurado (`stratum mcp config`). Stratum no inicia sesión en tu cuenta de Claude: el
 asistente integrado del Studio sigue usando una API key o GitHub Copilot.
 
+## MongoDB (1.1)
+
+La base de datos se elige por servicio, con la primera entidad, así que en un sistema pueden convivir PostgreSQL, SQL Server y MongoDB:
+
+```bash
+stratum add entity Product --props "Name:string, Price:Money, Images:ProductImage[]" --db mongodb --path catalog
+```
+
+En el Studio: **Datos y migraciones → Base de datos → MongoDB**. Encaja cuando lo que guardas es un documento con sus listas y objetos
+dentro (un catálogo, un perfil, un formulario). Si tus datos se cruzan entre sí o necesitas informes, PostgreSQL sigue siendo la opción por defecto.
+
+- **Igual que con las demás**: la API, la búsqueda y el orden, `If-Match`, los datos únicos, el outbox y el inbox (el dato y su evento
+  se guardan juntos o no se guarda ninguno), las réplicas, el historial de cambios y los tests con SQLite en memoria.
+- **Los objetos van dentro del documento**: los value objects, los tipos y las listas de tipos son objetos y arrays, no tablas. Dos
+  entidades no pueden compartir la misma instancia de un value object: cópiala (`price with { }`).
+- **No hay migraciones.** Al arrancar, el servicio crea las colecciones y los índices que falten (`Database:MigrateOnStartup=false` lo
+  quita). Si un cambio afecta a los documentos que ya existen (un campo obligatorio nuevo, un renombrado), el plan te da el
+  `updateMany` que tienes que ejecutar antes: EF Core no lee un documento al que le falta un campo obligatorio.
+- **Necesita un MongoDB en modo réplica**, porque las transacciones solo existen ahí. El del AppHost y el de `compose.yaml` ya lo son
+  (de un solo nodo, sin contraseña y solo para tu máquina). MongoDB Atlas también lo es.
+- **Todavía no**: el monolito modular, `stratum deploy` (el contenedor de desarrollo no tiene contraseña), «Ver datos» en Bases de datos,
+  el borrado en cascada y las listas de enumerados. Stratum lo dice en vez de generar algo que falle.
+
+El proveedor de EF Core de MongoDB cambia cosas en versiones menores: Stratum fija la suya (10.1.0) y la prueba
+`node scripts/mongodb-test.mjs` lo comprueba todo contra un MongoDB de verdad antes de subirla.
+
 ## Dejar Stratum (`stratum eject`) (1.0)
 
 El sistema, como un proyecto .NET normal, en otra carpeta. El original no se toca: si no te convence, borras la copia.
@@ -2532,5 +2558,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 97. ✅ Lo que rompe un cambio, al momento (0.98.1): aplicar compila lo que toca y a quien escucha sus eventos, con los errores en palabras y los `null` que faltan a un clic; el plan avisa antes; `TestEvents` para que los tests no se rompan; `global.json` del sistema y `stratum clean`.
 98. ✅ Reglas de arquitectura y un solo veredicto (0.99): `stratum rules` (un cambio que rompe una no se aplica; las leen los asistentes) y `stratum check` (generado, reglas, contratos, requisitos y tests), también en el Studio (**Comprobar**), el CI y los pull requests.
 99. ✅ Primera versión para quien no lo conoce (1.0): `stratum eject` (irse sin ataduras), README en inglés, un [ejemplo](../examples/shop/README.md) que se hace con un script y que la prueba de humo repite en cada cambio, el porqué de la regla en `stratum check`, y los handlers escritos con el formulario, en inglés como el resto de lo generado.
-100. ⏳ MongoDB como base de datos por servicio. ✅ Prueba previa (0.99): `docs/pruebas/mongodb` dice qué de lo que hace Stratum funciona con su proveedor. Con esa respuesta se decide qué se genera. El resto de ideas, en [docs/ideas.md](ideas.md).
+100. ✅ MongoDB como base de datos por servicio (1.1), con lo que respondió la prueba previa (`docs/pruebas/mongodb`: 12 de 14, y los dos NO eran el mismo error con otro nombre) y una prueba contra un MongoDB de verdad. ⏳ Con MongoDB: desplegarlo (contraseña), «Ver datos» y el monolito. El resto de ideas, en [docs/ideas.md](ideas.md).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -57,8 +57,8 @@ public static partial class EntityCodeGen
             // --- shared / vertical slice ---
             ["EntityProperties"] = string.Join("\n\n", props.Select(p =>
                 $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p, types)}")),
-            ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types)).Where(l => l.Length > 0)
-                .Concat(props.Where(ValueRules.IsUnique).Select(p => $"        builder.HasIndex(e => e.{p.Name}).IsUnique();   // no two rows with the same one"))),
+            ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types, definition?.UsesMongo == true)).Where(l => l.Length > 0)
+                .Concat(props.Where(ValueRules.IsUnique).Select(p => $"        builder.HasIndex(e => e.{p.Name}).IsUnique(){(definition?.UsesMongo == true ? OnlyWithValue(p) : string.Empty)};   // no two rows with the same one"))),
             ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}")),
             ["ResponseParameters"] = string.Join("\n", props.Select(p => $"    {PropertyTypes.ApiCSharp(p, types)} {p.Name},")),
             ["ResponseArguments"] = string.Join("\n", props.Select(p => $"            {PropertyTypes.ToApi(p, $"entity.{p.Name}", types)},")),
@@ -144,7 +144,8 @@ public static partial class EntityCodeGen
             // Configuration: appended after the property configurations (ends with a newline when not empty).
             // 1–N: WithMany; 1–1: WithOne (a unique index on the foreign key). What deleting the target does, in the database.
             ["ReferenceConfigurations"] = string.Concat(references.Select(r => r.IsOneToOne
-                ? $"        builder.HasOne<{EntityType(r.References!)}>().WithOne().HasForeignKey<{EntityType(entity.Name)}>(e => e.{r.Name}).OnDelete(DeleteBehavior.{EfDeleteBehavior(r)});\n"
+                ? $"        builder.HasOne<{EntityType(r.References!)}>().WithOne().HasForeignKey<{EntityType(entity.Name)}>(e => e.{r.Name}).OnDelete(DeleteBehavior.{EfDeleteBehavior(r)});\n" +
+                  (definition.UsesMongo && r.Nullable ? $"        builder.HasIndex(e => e.{r.Name}).IsUnique(){OnlyWithValue(r)};\n" : string.Empty)
                 : $"        builder.HasOne<{EntityType(r.References!)}>().WithMany().HasForeignKey(e => e.{r.Name}).OnDelete(DeleteBehavior.{EfDeleteBehavior(r)});\n")),
 
             // 1–1: another row can't point to the same target (checked before the database's unique index says so).
@@ -968,11 +969,20 @@ public static partial class EntityCodeGen
         return attributes.Count == 0 ? string.Empty : $"[property: {string.Join(", ", attributes)}] ";
     }
 
-    private static string Configuration(PropertyDefinition p, EntityDefinition entity, IReadOnlyList<ItemTypeDefinition> types)
+    private static string Configuration(PropertyDefinition p, EntityDefinition entity, IReadOnlyList<ItemTypeDefinition> types, bool mongo)
     {
         if (PropertyTypes.ValueObjectOf(p, types) is { } valueObject)
         {
-            return ValueObjectConfiguration(p, valueObject);
+            return ValueObjectConfiguration(p, valueObject, mongo);
+        }
+
+        if (p.IsObjectList && mongo)
+        {
+            // An array of documents inside the entity's: nothing to say about tables or keys.
+            var fields = (types.FirstOrDefault(t => t.Name == p.Of)?.Properties ?? []).Select(x => ItemFieldConfiguration(x, "items", "i", "            ", types, mongo: true)).Where(l => l.Length > 0).ToList();
+            return fields.Count == 0
+                ? $"        builder.OwnsMany(e => e.{p.Name});"
+                : $"        builder.OwnsMany(e => e.{p.Name}, items =>\n        {{\n{string.Join("\n", fields)}\n        }});";
         }
 
         if (p.IsObjectList)
@@ -993,11 +1003,16 @@ public static partial class EntityCodeGen
         {
             // One item inside the entity: its columns in the entity's table (ShippingAddress_Street…).
             var item = types.FirstOrDefault(t => t.Name == p.Of);
-            var lines = (item?.Properties ?? []).Select(x => ItemFieldConfiguration(x, "item", "i", "            ", types)).Where(l => l.Length > 0).ToList();
+            var lines = (item?.Properties ?? []).Select(x => ItemFieldConfiguration(x, "item", "i", "            ", types, mongo)).Where(l => l.Length > 0).ToList();
             var owns = lines.Count == 0
                 ? $"        builder.OwnsOne(e => e.{p.Name});"
                 : $"        builder.OwnsOne(e => e.{p.Name}, item =>\n        {{\n{string.Join("\n", lines)}\n        }});";
             return p.Nullable ? owns : owns + $"\n        builder.Navigation(e => e.{p.Name}).IsRequired();";
+        }
+
+        if (p.IsList && mongo)
+        {
+            return string.Empty;   // an array of the document
         }
 
         if (p.IsList)
@@ -1010,15 +1025,23 @@ public static partial class EntityCodeGen
             };
         }
 
-        return Configuration(p, "builder", "e", "        ");
+        var configured = Configuration(p, "builder", "e", "        ");
+        return mongo && p.Type == PropertyTypes.EnumType
+            ? configured[..^1] + ".HasOrderPreservingStorage();   // ?sort= by its name, as in the other databases"
+            : configured;
     }
+
+    /// <summary>MongoDB counts an empty value as one more in a unique index: this one only looks at the ones that have it.</summary>
+    private static string OnlyWithValue(PropertyDefinition p) => !p.Nullable ? string.Empty
+        : ".HasCreateIndexOptions(new global::MongoDB.Driver.CreateIndexOptions<global::MongoDB.Bson.BsonDocument>\n        {\n" +
+          $"            PartialFilterExpression = \"{{ \\\"{p.Name}\\\": {{ \\\"$type\\\": \\\"{(p.References is not null ? "binData" : p.Type == "string" ? "string" : "number")}\\\" }} }}\",   // the empty ones don't repeat\n        }})";
 
     /// <summary>
     /// A value object in EF Core: a complex type (its columns in the entity's table, Price_Currency…; a list, a JSON
     /// column), or a single-value one as a column with a conversion. Its fields are mapped one by one: they only have
     /// private init setters.
     /// </summary>
-    private static string ValueObjectConfiguration(PropertyDefinition p, ItemTypeDefinition valueObject)
+    private static string ValueObjectConfiguration(PropertyDefinition p, ItemTypeDefinition valueObject, bool mongo)
     {
         if (valueObject.IsSingleValue && !p.IsList)
         {
@@ -1037,6 +1060,14 @@ public static partial class EntityCodeGen
             !p.IsList && Configuration(f, "value", "v", "            ") is { Length: > 0 } configured ? configured
             : f.Type == PropertyTypes.EnumType ? $"            value.Property(v => v.{f.Name}).HasConversion<string>();"
             : $"            value.Property(v => v.{f.Name});");
+        if (mongo)
+        {
+            // A document inside the entity's (its provider doesn't have complex types). EF Core follows it as part of its entity:
+            // two entities can't share the same instance (with { } makes a copy).
+            var owned = $"        builder.{(p.IsList ? "OwnsMany" : "OwnsOne")}(e => e.{p.Name}, value =>\n        {{\n{string.Join("\n", lines)}\n        }});";
+            return p.IsList || p.Nullable ? owned : owned + $"\n        builder.Navigation(e => e.{p.Name}).IsRequired();";
+        }
+
         return p.IsList
             ? $"        builder.ComplexCollection(e => e.{p.Name}, value =>\n        {{\n            value.ToJson();\n{string.Join("\n", lines)}\n        }});"
             : $"        builder.ComplexProperty(e => e.{p.Name}, value =>\n        {{\n{string.Join("\n", lines)}\n        }});";
@@ -1048,7 +1079,7 @@ public static partial class EntityCodeGen
     /// Owned types can't hold complex types, and an owned type would make the value object an entity (two items couldn't
     /// share the same Money).
     /// </summary>
-    private static string ItemFieldConfiguration(PropertyDefinition p, string builder, string lambda, string indent, IReadOnlyList<ItemTypeDefinition> types)
+    private static string ItemFieldConfiguration(PropertyDefinition p, string builder, string lambda, string indent, IReadOnlyList<ItemTypeDefinition> types, bool mongo = false)
     {
         if (PropertyTypes.ValueObjectOf(p, types) is not { } valueObject)
         {
@@ -1068,6 +1099,14 @@ public static partial class EntityCodeGen
             return $"{indent}{builder}.Property({lambda} => {lambda}.{p.Name}).HasConversion(v => v!.{field.Name}, v => new {valueObject.Name}(v)){facet}{required}";
         }
 
+        if (mongo)
+        {
+            // One more document inside.
+            var lines = valueObject.Properties.Select(f => Configuration(f, "value", "v", indent + "    ") is { Length: > 0 } configured ? configured : $"{indent}    value.Property(v => v.{f.Name});");
+            return $"{indent}{builder}.OwnsOne({lambda} => {lambda}.{p.Name}, value =>\n{indent}{{\n{string.Join("\n", lines)}\n{indent}}});"
+                   + (p.Nullable ? string.Empty : $"\n{indent}{builder}.Navigation({lambda} => {lambda}.{p.Name}).IsRequired();");
+        }
+
         // Its constructor checks it again when it's read (its enumerations go as text: [JsonConverter] on them).
         return $"{indent}{builder}.Property({lambda} => {lambda}.{p.Name}).HasConversion(\n" +
                $"{indent}    v => global::System.Text.Json.JsonSerializer.Serialize(v, (global::System.Text.Json.JsonSerializerOptions?)null),\n" +
@@ -1083,6 +1122,9 @@ public static partial class EntityCodeGen
                     (p.Nullable ? ";" : ".IsRequired();"),
         _ => string.Empty,
     };
+
+    /// <summary>"order_lines": the entity's table, or its collection in MongoDB.</summary>
+    internal static string Collection(EntityDefinition entity) => Snake(entity.Plural);
 
     private static string Snake(string name) => WordBoundary().Replace(name, "_$1").ToLowerInvariant();
 }

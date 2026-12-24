@@ -32,7 +32,12 @@ public static class PersistenceExtensions
             // @stratum:if postgres
             .UseNpgsql(connectionString)
             // @stratum:else
+            // @stratum:if mongodb
+            .UseMongoDB(connectionString)   // with the database in it: mongodb://server/orders
+            .AddInterceptors(MongoSaveErrors.Instance)
+            // @stratum:else
             .UseSqlServer(connectionString)
+            // @stratum:end
             // @stratum:end
             .AddInterceptors(services.GetServices<IInterceptor>()));
 
@@ -40,7 +45,12 @@ public static class PersistenceExtensions
         builder.Services.AddRepositories();
         builder.Services.AddHealthChecks().AddDbContextCheck<{{Service}}DbContext>("database");
 
+        // @stratum:if mongodb
+        // MongoDB has no migrations: the collections and their indexes (the unique ones too) are checked on every start.
+        if (builder.Configuration.GetValue("Database:MigrateOnStartup", true))
+        // @stratum:else
         if (builder.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+        // @stratum:end
         {
             builder.Services.AddHostedService<DatabaseMigrator>();
         }

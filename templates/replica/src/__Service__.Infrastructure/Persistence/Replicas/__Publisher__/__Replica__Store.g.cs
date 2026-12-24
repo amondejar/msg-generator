@@ -8,6 +8,9 @@ using {{Service}}.Application.Replicas.{{Publisher}};
 using {{Service}}.IntegrationEvents.{{Publisher}};
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+// @stratum:if mongodb
+using MongoDB.EntityFrameworkCore.Extensions;
+// @stratum:end
 using Stratum.Messaging;
 
 namespace {{Service}}.Infrastructure.Persistence.Replicas.{{Publisher}};
@@ -17,7 +20,11 @@ internal sealed class {{Replica}}Configuration : IEntityTypeConfiguration<{{Repl
     public void Configure(EntityTypeBuilder<{{Replica}}> builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("{{ReplicaTable}}");
+        // @stratum:else
         builder.ToTable("{{ReplicaTable}}");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");   // the service's tables in its schema (a shared database in the modular monolith)
         // @stratum:end

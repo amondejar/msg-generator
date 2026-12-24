@@ -12,12 +12,13 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 
 - **I1 Reglas de arquitectura** e **I2 un solo veredicto**: en la 0.99 (`stratum rules`, `stratum check`).
 - **I3 Sin ataduras** (`stratum eject`) e **I4 que se entienda en diez minutos** (README en inglés y `examples/shop`): en la 1.0. Queda un vídeo corto.
+- **I10 MongoDB como base de datos por servicio**: en la 1.1.
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
-| I10 | **MongoDB como base de datos por servicio**, solo en servicios nuevos. La prueba previa ya está (`docs/pruebas/mongodb`): con su resultado se decide qué se genera. Sin migraciones, y necesita modo réplica para las transacciones. | Los dos | L |
+| I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 
 ## Después
 

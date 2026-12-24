@@ -754,6 +754,20 @@ public sealed partial class Product
     } else { $ejText; $ejLeft; Fail 'eject (1.0)' }
     Invoke-Dotnet build (Join-Path $ejOut 'sales\src\Sales.Application') -v quiet --nologo
     Pass 'eject: the application layer builds from its own source'
+    # 1.1: MongoDB as the database of a service: documents instead of tables, no migrations.
+    $mg = Join-Path $Work 'mongo'
+    if (Test-Path $mg) { Remove-Item $mg -Recurse -Force }
+    $mgOrders = Join-Path $mg 'orders'
+    $null = Get-DotnetOutput $StratumDll new Orders -o $mgOrders --architecture clean-ddd
+    $null = Get-DotnetOutput $StratumDll valueobject add Money --props 'Currency:string, Amount:decimal' --path $mgOrders
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Total:Money' --db mongodb --path $mgOrders
+    $null = Get-DotnetOutput $StratumDll aspire --name Shop --path $mg
+    $mgNew = (Get-DotnetOutput $StratumDll entity update Order --props 'Number:string, Total:Money, Notes:string' --path $mgOrders --dry-run) -join "`n"
+    $mgConfig = Get-Content (Join-Path $mgOrders 'src\Orders.Infrastructure\Persistence\Orders\OrderConfiguration.g.cs') -Raw
+    $mgHost = Get-Content (Join-Path $mg 'Shop.AppHost\StratumServices.g.cs') -Raw
+    if ($mgConfig.Contains('ToCollection("orders")') -and $mgConfig.Contains('OwnsOne(e => e.Total') -and $mgHost.Contains('--replSet rs0') -and $mgNew.Contains('updateMany')) {
+        Pass 'MongoDB: documents, a replica set, no migrations; what a change leaves in the documents'
+    } else { $mgConfig; $mgNew; Fail 'MongoDB (1.1)' }
     # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
     $shop = Join-Path $Work 'shop'
     $shopOut = Join-Path $Work 'shop-ejected'
@@ -2739,6 +2753,15 @@ components:
         } else { $efOut | Out-String -Width 400 | Write-Host; Fail 'stratum merge with migrations' }
     } else {
         Write-Host '  - merge with migrations skipped (dotnet-ef could not be installed)' -ForegroundColor Yellow
+    }
+    # 1.1: services with MongoDB, built and running against a real one (needs Docker and Node.js: it says so when they aren't there).
+    if (-not $SkipE2e -and (Get-Command node -ErrorAction SilentlyContinue)) {
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try { & node (Join-Path $Root 'scripts\mongodb-test.mjs') --stratum $StratumDll --packages $Pkgs 2>&1 | ForEach-Object { "$_" } | Write-Host; $mongoCode = $LASTEXITCODE } finally { $ErrorActionPreference = $eap }
+        if ($mongoCode -eq 0) { Pass 'MongoDB: see the list above' } else { Fail 'MongoDB with a real server (1.1)' }
+    } else {
+        Write-Host '  - MongoDB with a real server skipped (it needs Node.js 22+)' -ForegroundColor Yellow
     }
     if ($SkipE2e) {
         Write-Host '  - end to end skipped (-SkipE2e)' -ForegroundColor Yellow

@@ -31,7 +31,11 @@ public sealed partial class {{Entity}} : AggregateRoot<Guid>
     // @stratum:if postgres
     public uint RowVersion { get; private set; }   // PostgreSQL's xmin
     // @stratum:else
+    // @stratum:if mongodb
+    public long RowVersion { get; private set; }   // a counter: "_version" in the document
+    // @stratum:else
     public byte[] RowVersion { get; private set; } = [];   // SQL Server's rowversion
+    // @stratum:end
     // @stratum:end
 
     public static {{Entity}} Create({{FactoryParameters}})

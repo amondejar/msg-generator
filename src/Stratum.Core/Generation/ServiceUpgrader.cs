@@ -153,7 +153,7 @@ public static partial class ServiceUpgrader
                 "      generated_code = true");
         }
 
-        if (definition.Messaging is not null && definition.Persistence is not null && !HasMigrationFor(directory, "msg_received"))
+        if (definition.Messaging is not null && definition.HasMigrations && !HasMigrationFor(directory, "msg_received"))
         {
             hints.Add(
                 "Stratum 0.35 añade la tabla msg_received (lo que recibe cada handler, también los fallos: las trazas de eventos del Studio). " +

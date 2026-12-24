@@ -146,13 +146,13 @@ internal sealed class ConcurrencyExceptionHandler(IProblemDetailsService problem
 /// <summary>
 /// Two requests with the same unique value at once: both pass the check and the database's unique index rejects the
 /// second (DbUpdateException) → 409 Conflict. Matched by name and by the database's code (PostgreSQL 23505, SQL Server
-/// 2601 and 2627, SQLite 2067): this package doesn't depend on EF Core.
+/// 2601 and 2627, SQLite 2067, MongoDB E11000): this package doesn't depend on EF Core.
 /// </summary>
 internal sealed class UniqueValueExceptionHandler(IProblemDetailsService problemDetails) : IExceptionHandler
 {
     public async ValueTask<bool> TryHandleAsync(HttpContext httpContext, Exception exception, CancellationToken cancellationToken)
     {
-        if (exception.GetType().FullName != "Microsoft.EntityFrameworkCore.DbUpdateException" || exception.InnerException is not System.Data.Common.DbException inner || !IsRepeated(inner))
+        if (exception.GetType().FullName != "Microsoft.EntityFrameworkCore.DbUpdateException" || !IsRepeated(exception.InnerException))
         {
             return false;
         }
@@ -171,10 +171,11 @@ internal sealed class UniqueValueExceptionHandler(IProblemDetailsService problem
         }).ConfigureAwait(false);
     }
 
-    private static bool IsRepeated(System.Data.Common.DbException exception) =>
-        exception.SqlState == "23505"
-        || exception.GetType().Name == "SqlException" && Code(exception, "Number") is 2601 or 2627
-        || exception.GetType().Name == "SqliteException" && Code(exception, "SqliteExtendedErrorCode") is 2067;
+    private static bool IsRepeated(Exception? exception) =>
+        exception is System.Data.Common.DbException { SqlState: "23505" }
+        || exception?.GetType().Namespace == "MongoDB.Driver" && exception.Message.Contains("E11000", StringComparison.Ordinal)
+        || exception?.GetType().Name == "SqlException" && Code(exception, "Number") is 2601 or 2627
+        || exception?.GetType().Name == "SqliteException" && Code(exception, "SqliteExtendedErrorCode") is 2067;
 
     private static int? Code(Exception exception, string property) => exception.GetType().GetProperty(property)?.GetValue(exception) as int?;
 }

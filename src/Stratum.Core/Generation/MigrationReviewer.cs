@@ -68,6 +68,11 @@ public static partial class MigrationReviewer
     {
         var definition = ServicePlanner.Load(serviceDirectory);
         var migrations = List(serviceDirectory, definition);
+        if (definition.UsesMongo)
+        {
+            throw new StratumException($"{definition.Service.Name} usa MongoDB, que no tiene migraciones: al arrancar crea las colecciones y los índices que falten.");
+        }
+
         if (migrations.Count == 0)
         {
             throw new StratumException("El servicio no tiene migraciones. Crea una con 'dotnet ef migrations add <Nombre>' (o desde el Studio).");

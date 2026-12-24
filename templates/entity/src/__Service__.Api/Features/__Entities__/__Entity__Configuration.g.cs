@@ -6,6 +6,9 @@
 
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
+// @stratum:if mongodb
+using MongoDB.EntityFrameworkCore.Extensions;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 
@@ -20,7 +23,11 @@ public sealed partial class {{Entity}}Configuration : IEntityTypeConfiguration<{
     {
         ArgumentNullException.ThrowIfNull(builder);
 
+        // @stratum:if mongodb
+        builder.ToCollection("{{entities_snake}}");
+        // @stratum:else
         builder.ToTable("{{entities_snake}}");
+        // @stratum:end
         // @stratum:if schema
         builder.Metadata.Model.SetDefaultSchema("{{Schema}}");   // the service's tables in its schema (a shared database in the modular monolith)
         // @stratum:end

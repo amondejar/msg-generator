@@ -192,6 +192,12 @@ public static class AspireGenerator
             return $"No conozco el destino '{target}'. Destinos: {string.Join(", ", DeployTargets)}.";
         }
 
+        if (services.Where(s => s.Definition.UsesMongo).Select(s => s.Name).ToList() is { Count: > 0 } mongo)
+        {
+            return $"{string.Join(", ", mongo)} usa{(mongo.Count == 1 ? string.Empty : "n")} MongoDB, y stratum deploy todavía no lo despliega: su contenedor de desarrollo no tiene contraseña. " +
+                   "Despliega esos servicios por tu cuenta con un MongoDB en modo réplica (o MongoDB Atlas) en ConnectionStrings__Database.";
+        }
+
         return target == DeployDocker && UsesServiceBus(services)
             ? "Azure Service Bus no funciona en Docker Compose (su emulador es solo para desarrollo): despliega en Azure, o usa Kafka en los servicios que quieras llevar a Docker."
             : null;
@@ -374,6 +380,11 @@ public static class AspireGenerator
             }
 
             outside.RemoveWhere(name => !services.Any(s => s.ResourceName == name));   // a service that left the system
+        }
+
+        if (asMonolith && services.Where(s => s.Definition.UsesMongo && !outside.Contains(s.ResourceName)).Select(s => s.ResourceName).ToList() is { Count: > 0 } mongoModules)
+        {
+            throw new StratumException($"{string.Join(", ", mongoModules)}: un servicio con MongoDB todavía no puede ser un módulo del monolito. Déjalo fuera (stratum monolith extract {mongoModules[0]}) o vuelve a microservicios (stratum monolith off).");
         }
 
         if (asMonolith && outside.Count == services.Count)
@@ -883,6 +894,20 @@ public static class AspireGenerator
             }
         }
 
+        if (providers.Contains(PersistenceSettings.MongoDb))
+        {
+            // A replica set of one: MongoDB only has transactions in a replica set, and the outbox and the inbox need them.
+            // It starts itself the first time. No password: it only listens on this machine (Aspire's proxy).
+            body.Append("        var mongodb = builder.AddContainer(\"mongodb\", \"mongo\", \"8\")\n")
+                .Append("            .WithEntrypoint(\"bash\")\n")
+                .Append("            .WithArgs(\"-c\", \"(until mongosh --quiet --eval 'try { rs.status().ok } catch { rs.initiate({ _id: \\\"rs0\\\", members: [{ _id: 0, host: \\\"localhost:27017\\\" }] }).ok }'; do sleep 1; done) & exec docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all\")\n")
+                .Append("            .WithEndpoint(targetPort: 27017, name: \"tcp\", scheme: \"mongodb\")\n")
+                .Append(System.Globalization.CultureInfo.InvariantCulture, $"            .WithVolume(\"{ServiceName.ToKebab(appHostName)}-mongodb-data\", \"/data/db\")\n")
+                .Append("            .WithLifetime(ContainerLifetime.Persistent)\n")
+                .Append(System.Globalization.CultureInfo.InvariantCulture, $"            {ServerLabel(appHostName)};\n")
+                .Append("        var mongodbEndpoint = mongodb.GetEndpoint(\"tcp\");\n\n");
+        }
+
         if (UsesKafka(services) && !noBroker)
         {
             // One broker for the whole system; Kafka UI (link in the dashboard, fixed port for Stratum Studio's event
@@ -977,7 +1002,7 @@ public static class AspireGenerator
             var variable = Variable(service);
             var provider = SharedVariable(service) is null ? service.Definition.Persistence?.Provider : null;
 
-            if (provider is not null)
+            if (provider is not null && provider != PersistenceSettings.MongoDb)
             {
                 var server = provider == PersistenceSettings.Postgres ? "postgres" : "sqlserver";
                 body.Append(azure
@@ -993,7 +1018,14 @@ public static class AspireGenerator
             }
 
             body.Append($"        var {variable} = builder.AddProject<Projects.{service.Name}_Api>(\"{service.ResourceName}\")\n");
-            if (provider is not null)
+            if (provider == PersistenceSettings.MongoDb)
+            {
+                // Each service with its own database in the server; directConnection: the set is only that server.
+                body.Append("            .WithEnvironment(\"ConnectionStrings__Database\", ReferenceExpression.Create(\n")
+                    .Append($"                $\"mongodb://{{mongodbEndpoint.Property(EndpointProperty.Host)}}:{{mongodbEndpoint.Property(EndpointProperty.Port)}}/{service.ResourceName}-db?directConnection=true\"))\n")
+                    .Append("            .WaitFor(mongodb)\n");
+            }
+            else if (provider is not null)
             {
                 body.Append($"            .WithReference({variable}Db, connectionName: \"Database\")\n")
                     .Append($"            .WaitFor({variable}Db)\n")

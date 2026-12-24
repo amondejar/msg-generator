@@ -60,6 +60,7 @@ else
                     <select value="@draft.Provider" @onchange="e => { draft.Provider = e.Value?.ToString() ?? PersistenceSettings.Postgres; State.Recompute(); }">
                         <option value="@PersistenceSettings.Postgres">PostgreSQL</option>
                         <option value="@PersistenceSettings.SqlServer">SQL Server</option>
+                        <option value="@PersistenceSettings.MongoDb">MongoDB</option>
                     </select>
                 </label>
             }

@@ -240,7 +240,7 @@ public static class ContainerDatabase
         var databases = new List<ServerDatabase>();
         var notes = new List<string>();
         var stopped = new List<DatabaseContainer>();
-        foreach (var provider in PersistenceSettings.Providers)
+        foreach (var provider in PersistenceSettings.Relational)
         {
             var location = Locate(provider, "-", appHost);
             if (location.Container is not { } container)
@@ -309,7 +309,7 @@ public static class ContainerDatabase
     {
         ArgumentNullException.ThrowIfNull(services);
         var found = new List<ServerDatabase>();
-        foreach (var provider in PersistenceSettings.Providers)
+        foreach (var provider in PersistenceSettings.Relational)
         {
             var mine = services.Where(s => s.Definition.Persistence?.Provider == provider).ToList();
             if (mine.Count == 0 || Locate(provider, "-", appHost).Container is not { } container)
