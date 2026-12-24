@@ -38,7 +38,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: studio-clicks-${{ matrix.os }}
-          path: |
-            /tmp/stratum-studio-clicks
-            ~/AppData/Local/Temp/stratum-studio-clicks
+          # Only the one of this system: with both, the action looks for a folder that has the two, and there is none on Windows.
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/Temp/stratum-studio-clicks' || '/tmp/stratum-studio-clicks' }}
           if-no-files-found: ignore

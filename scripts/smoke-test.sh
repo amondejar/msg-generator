@@ -491,7 +491,7 @@ for step in job["steps"]:
 sys.exit(code)
 PY
 }
-cd_commit() { git -C "$CD/sys" add -A && git -C "$CD/sys" commit -qm "$1"; git -C "$CD/sys" rev-parse --short=12 HEAD; }
+cd_commit() { git -C "$CD/sys" add -A && git -C "$CD/sys" -c user.name=smoke -c user.email=smoke@example.com commit -qm "$1"; git -C "$CD/sys" rev-parse --short=12 HEAD; }
 git -C "$CD/sys" init -q -b main; CD_V1="$(cd_commit uno)"
 CD_NOKEY="$(CD_KEY="" cd_deploy 2>&1 || true)"
 CD_OK="$(cd_deploy 2>&1)" && CD_OK_CODE=0 || CD_OK_CODE=1; CD_NOW1="$(cat "$CD/server/stratum/$CD_SYS/current" 2>/dev/null)"

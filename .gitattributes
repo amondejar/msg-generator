@@ -1,4 +1,5 @@
 # Normalize line endings in the repo; keep scripts runnable on each platform.
-* text=auto
+# LF everywhere, Windows included: the texts and templates inside the code are the same wherever Stratum is built.
+* text=auto eol=lf
 *.sh  text eol=lf
 *.ps1 text eol=crlf

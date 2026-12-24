@@ -69,11 +69,11 @@ function insist(run) {
   }
 }
 const write = (path, text) => insist(() => writeFileSync(path, text));
-/** A file the Studio writes: for an instant it is empty. */
+/** A file the Studio writes: for an instant it is empty. Its line endings (Windows, or as git left them) don't matter. */
 function read(path) {
   for (let i = 0; ; i++) {
     const text = insist(() => readFileSync(path, "utf8"));
-    if (text.length > 0 || i >= 40) return text;
+    if (text.length > 0 || i >= 40) return text.replaceAll("\r\n", "\n");
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
 }
