@@ -2098,6 +2098,43 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     $hostProj = Get-Content (Join-Path $sys 'Shop.AppHost\Shop.AppHost.csproj') -Raw
     if ($hostCode -like '*Notifications_Api*' -and $hostProj -like '*Notifications.Api.csproj*') { Pass 'a new service is added to the AppHost' } else { Fail 'new service not added' }
 
+    Step 'stratum adopt (a system that was not made with Stratum)'
+    $old = Join-Path $Work 'legacy-system'; $adw = Join-Path $Work 'adopt-ws'
+    Copy-Item (Join-Path $Root 'scripts\legacy-system') $old -Recurse -Force
+    New-Item -ItemType Directory -Force $adw | Out-Null
+    function Get-AdoptState { (@(Get-ChildItem $old -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }) -join "`n") }
+    $adBefore = Get-AdoptState
+    $ad = Get-DotnetOutput $StratumDll adopt $old
+    if ($ad -like '*3 servicios*' -and $ad -like '*Gateway (puerta de entrada)*' -and $ad -like '*Sales espera Currency en ProductPriceChanged*' -and $ad -like '*Sales escucha ProductRetired*' -and $ad -like '*ProductsApi.cs:33*' -and $ad -like '*Clients.cs:12*' -and $ad -like '*3 de 4 *') {
+        Pass 'adopt: reads services, API, data and events, and says what doesn''t fit, with file and line'
+    } else { Write-Host $ad; Fail 'adopt: the summary' }
+    $ad = Get-DotnetOutput $StratumDll adopt $old --service Sales
+    if ($ad -like '*POST /api/Orders/{id:int}/ship*' -and $ad -like '*Catalog: HTTP GET /api/products/*' -and $ad -like '*se identifican con int*') { Pass 'adopt: the detail of a service' } else { Write-Host $ad; Fail 'adopt: the detail' }
+    Get-DotnetOutput $StratumDll adopt $old --save --name Store --path $adw | Out-Null
+    $adIn = Get-DotnetOutput $StratumDll adopt $old --save --path $old
+    if ($adIn -like '*Stratum no escribe nada en*' -and (Get-AdoptState) -eq $adBefore -and (Test-Path (Join-Path $adw 'adopted\.gitignore')) -and (Get-Content (Join-Path $adw 'adopted\Store.json') -Raw) -notlike '*not-a-secret*' -and (Get-DotnetOutput $StratumDll adopt list --path $adw) -like '*Store  3 servicios*') {
+        Pass 'adopt --save: it stays in Stratum''s system, out of git and without passwords; nothing is written in the one that was read'
+    } else { Write-Host $adIn; Fail 'adopt --save' }
+    $adMcpIn = @(
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}',
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"adopt_suggest","arguments":{"system":"Store","service":"Sales","kind":"call","name":"POST /pickups","detail":"Catalog","file":"src/Store.Sales.API/Clients.cs","line":12,"code":"http.PostAsync(invented)","why":"x"}}}',
+        '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"adopt_suggest","arguments":{"system":"Store","service":"Sales","kind":"call","name":"POST /pickups","detail":"Catalog","file":"src/Store.Sales.API/Clients.cs","line":12,"code":"public Task Collect(int order) =>","why":"x"}}}'
+    )
+    $eap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $adMcp = @($adMcpIn | & dotnet $StratumDll mcp --path $adw 2>$null | ForEach-Object { "$_" }) -join "`n" }
+    finally { $ErrorActionPreference = $eap }
+    $adAsk = Get-DotnetOutput $StratumDll adopt show Store --path $adw
+    Get-DotnetOutput $StratumDll adopt accept Store IA-1 --path $adw | Out-Null
+    $adYes = Get-DotnetOutput $StratumDll adopt show Store --service Sales --path $adw
+    Get-DotnetOutput $StratumDll adopt refresh Store --path $adw | Out-Null
+    $adAgain = Get-DotnetOutput $StratumDll adopt show Store --service Sales --path $adw
+    if ($adMcp -like '*Clients.cs:12 no est*' -and $adMcp -like '*IA-1 anotada*' -and $adAsk -like '*sin aceptar (1)*' -and $adYes -like '*POST /pickups*lo dice la IA*' -and $adAgain -like '*POST /pickups*lo dice la IA*') {
+        Pass 'adopt with an AI: an invented line isn''t accepted; a real one waits for a yes, and stays after reading again'
+    } else { Write-Host $adMcp; Write-Host $adAsk; Write-Host $adYes; Fail 'adopt with an AI' }
+    Get-DotnetOutput $StratumDll adopt remove Store --path $adw | Out-Null
+    if (-not (Test-Path (Join-Path $adw 'adopted\Store.json')) -and (Test-Path (Join-Path $old 'src'))) { Pass 'adopt remove: only the reading goes' } else { Fail 'adopt remove' }
+
     Step 'Teams: stratum merge (two branches changing the same system)'
     $mrg = Join-Path $Work 'merge'
     New-Item -ItemType Directory -Path $mrg | Out-Null
@@ -2596,6 +2633,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         } finally { Pop-Location; $ErrorActionPreference = $eap }
         if ($npmCode -ne 0) { $npmOut | Select-Object -Last 20 | Out-String -Width 400 | Write-Host; Fail 'npm install playwright-core' }
         Copy-Item (Join-Path $PSScriptRoot 'studio-clicks.mjs') $ck
+        Copy-Item (Join-Path $PSScriptRoot 'legacy-system') $ck -Recurse   # the system that a step reads
         $ckVariables = @{ STRATUM = $StratumDll; PACKAGES = $Pkgs; ASCII = '1'; BROWSER = $env:E2E_BROWSER }
         $ckSaved = @{}
         foreach ($name in $ckVariables.Keys) { $ckSaved[$name] = [Environment]::GetEnvironmentVariable($name); [Environment]::SetEnvironmentVariable($name, $ckVariables[$name]) }

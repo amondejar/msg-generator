@@ -2091,6 +2091,37 @@ MCP_OUT=$(printf '%s\n' \
 grep -q 'Notifications_Api' "$SYS/Shop.AppHost/StratumServices.g.cs" && grep -q 'Notifications.Api.csproj' "$SYS/Shop.AppHost/Shop.AppHost.csproj" \
   && pass "a new service is added to the AppHost" || fail "new service not added"
 
+echo "▶ stratum adopt (a system that wasn't made with Stratum)"
+OLD="$WORK/legacy-system"; ADW="$WORK/adopt-ws"; rm -rf "$OLD" "$ADW"; cp -r "$ROOT/scripts/legacy-system" "$OLD"; mkdir -p "$ADW"
+AD_BEFORE="$(cd "$OLD" && find . -type f -exec cksum {} + | sort)"
+AD="$("${MSG[@]}" adopt "$OLD" 2>&1 || true)"
+[[ "$AD" == *"3 servicios"* && "$AD" == *"Gateway (puerta de entrada)"* && "$AD" == *"1 de tests"* ]] \
+  && [[ "$AD" == *"Sales espera Currency en ProductPriceChanged, pero Catalog no lo envía"* && "$AD" == *"Sales escucha ProductRetired, pero nadie lo publica"* ]] \
+  && [[ "$AD" == *"ProductsApi.cs:33"* && "$AD" == *"Clients.cs:12"* && "$AD" == *"3 de 4 "* ]] \
+  && pass "adopt: reads services, API, data and events, and says what doesn't fit, with file and line" || { echo "$AD"; fail "adopt: the summary"; }
+AD="$("${MSG[@]}" adopt "$OLD" --service Sales 2>&1 || true)"
+[[ "$AD" == *"POST /api/Orders/{id:int}/ship"* && "$AD" == *"Catalog: HTTP GET /api/products/…"* && "$AD" == *"se identifican con int"* ]] \
+  && pass "adopt: the detail of a service" || { echo "$AD"; fail "adopt: the detail"; }
+"${MSG[@]}" adopt "$OLD" --save --name Store --path "$ADW" >/dev/null
+AD_IN="$("${MSG[@]}" adopt "$OLD" --save --path "$OLD" 2>&1 || true)"
+[[ "$AD_IN" == *"Stratum no escribe nada en él"* && "$(cd "$OLD" && find . -type f -exec cksum {} + | sort)" == "$AD_BEFORE" ]] \
+  && grep -q '^\*$' "$ADW/adopted/.gitignore" && ! grep -q "not-a-secret" "$ADW/adopted/Store.json" && [[ "$("${MSG[@]}" adopt list --path "$ADW")" == *"Store  3 servicios"* ]] \
+  && pass "adopt --save: it stays in Stratum's system, out of git and without passwords; nothing is written in the one that was read" || { echo "$AD_IN"; fail "adopt --save"; }
+AD_MCP="$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"adopt_system","arguments":{"system":"Store"}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"adopt_suggest","arguments":{"system":"Store","service":"Sales","kind":"call","name":"POST /pickups","detail":"Catalog","file":"src/Store.Sales.API/Clients.cs","line":12,"code":"http.PostAsync(invented)","why":"x"}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"adopt_suggest","arguments":{"system":"Store","service":"Sales","kind":"call","name":"POST /pickups","detail":"Catalog","file":"src/Store.Sales.API/Clients.cs","line":12,"code":"public Task Collect(int order) =>","why":"x"}}}' \
+  | "${MSG[@]}" mcp --path "$ADW" 2>/dev/null)"
+AD_ASK="$("${MSG[@]}" adopt show Store --path "$ADW")"
+"${MSG[@]}" adopt accept Store IA-1 --path "$ADW" >/dev/null
+AD_YES="$("${MSG[@]}" adopt show Store --service Sales --path "$ADW")"
+"${MSG[@]}" adopt refresh Store --path "$ADW" >/dev/null
+[[ "$AD_MCP" == *"no está esa línea"* && "$AD_MCP" == *"IA-1 anotada"* && "$AD_MCP" != *'settings['* && "$AD_ASK" == *"sin aceptar (1)"* && "$AD_YES" == *"POST /pickups  [lo dice la IA]"* && "$AD_YES" != *"No lo he entendido"* ]] \
+  && [[ "$("${MSG[@]}" adopt show Store --service Sales --path "$ADW")" == *"[lo dice la IA]"* ]] \
+  && pass "adopt with an AI: an invented line isn't accepted; a real one waits for a yes, and stays after reading again" || { echo "$AD_MCP"; echo "$AD_ASK"; echo "$AD_YES"; fail "adopt with an AI"; }
+"${MSG[@]}" adopt remove Store --path "$ADW" >/dev/null; [[ ! -e "$ADW/adopted/Store.json" && -d "$OLD/src" ]] && pass "adopt remove: only the reading goes" || fail "adopt remove"
+
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
 GIT=(git -C "$MRG" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
@@ -2663,7 +2694,7 @@ elif ! command -v node >/dev/null || ! command -v npm >/dev/null; then
 else
   CK="$WORK/clicks"; mkdir -p "$CK"
   (cd "$CK" && npm init -y >/dev/null && npm install --no-audit --no-fund playwright-core@1 >"$WORK/npm.log" 2>&1) || { tail -20 "$WORK/npm.log"; fail "npm install playwright-core"; }
-  cp "$ROOT/scripts/studio-clicks.mjs" "$CK/"
+  cp -r "$ROOT/scripts/studio-clicks.mjs" "$ROOT/scripts/legacy-system" "$CK/"
   CK_CODE=0
   STRATUM="$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll" PACKAGES="$PKGS" BROWSER="${E2E_BROWSER:-}" node "$CK/studio-clicks.mjs" || CK_CODE=$?
   case $CK_CODE in

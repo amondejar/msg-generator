@@ -1,0 +1,456 @@
+@page "/system/adopt"
+@using Stratum.Core.Adopt
+@using Stratum.Studio.Adopt
+@implements IDisposable
+@inject StudioState State
+@inject IJSRuntime JS
+
+<PageTitle>@L("Sistema existente", "Existing system") · Stratum Studio</PageTitle>
+
+@* Reads a .NET system that wasn't made with Stratum (stratum adopt). Read only: nothing is written in it. *@
+<main class="content wide">
+    <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 16px">
+        <div>
+            <h1>@L("Sistema existente", "Existing system") <span class="badge">@L("solo lectura", "read only")</span></h1>
+            <p class="lead">@L("Lee un sistema .NET que no se hizo con Stratum y dice qué servicios tiene, qué datos guardan, cómo se hablan y qué no cuadra. No lo compila, no lo ejecuta y no escribe nada en él.",
+                                 "Reads a .NET system that wasn't made with Stratum and says which services it has, what data they keep, how they talk and what doesn't fit. It doesn't build it, run it or write anything in it.")</p>
+        </div>
+        @if (system is not null)
+        {
+            <div class="row" style="gap: 8px">
+                @if (kept.Count > 1)
+                {
+                    <select aria-label="@L("Sistema leído", "System that was read")" value="@system.Name" @onchange="e => Open(e.Value?.ToString())">
+                        @foreach (var one in kept)
+                        {
+                            <option value="@one.Name">@one.Name</option>
+                        }
+                    </select>
+                }
+                <button type="button" class="btn" disabled="@reading" @onclick="() => ReadAsync(system.Root, system.Name)">@(reading ? L("Leyendo…", "Reading…") : L("Leer otra vez", "Read again"))</button>
+                <button type="button" class="btn" @onclick="() => adding = !adding">@L("Leer otro", "Read another")</button>
+                @if (removing)
+                {
+                    <span>@L("¿Quitar la lectura?", "Remove the reading?")</span>
+                    <button type="button" class="btn danger" @onclick="Remove">@L("Sí, quitar", "Yes, remove")</button>
+                    <button type="button" class="btn" @onclick="() => removing = false">@L("No", "No")</button>
+                }
+                else
+                {
+                    <button type="button" class="btn" @onclick="() => removing = true">@L("Quitar", "Remove")</button>
+                }
+            </div>
+        }
+    </div>
+
+    @if (error is not null)
+    {
+        <div class="msg warn" role="alert">⚠ @error</div>
+    }
+    @if (note is not null)
+    {
+        <div class="msg ok" role="status">@note</div>
+    }
+
+    @if (system is null || adding)
+    {
+        <section class="card stack" aria-labelledby="h-read">
+            <h2 class="section" id="h-read">@L("Carpeta del sistema", "Folder of the system")</h2>
+            <FolderPicker Value="@folder" ValueChanged="f => folder = f" Label="@L("Carpeta del sistema que quieres leer", "Folder of the system to read")" />
+            <div class="row" style="gap: 10px">
+                <button type="button" class="btn btn-primary" disabled="@(reading || folder.Length == 0)" @onclick="() => ReadAsync(folder, null)">@(reading ? L("Leyendo…", "Reading…") : L("Leer", "Read"))</button>
+                <span class="hint">@L("Tarda unos segundos. No usa ninguna IA. Lo leído se queda en la carpeta adopted/ de tu sistema, fuera de git.", "It takes a few seconds. It uses no AI. What's read stays in the adopted/ folder of your system, out of git.")</span>
+            </div>
+        </section>
+    }
+
+    @if (system is not null)
+    {
+        <div class="hint">
+            <b style="color: var(--text)">@system.Name</b> · @L($"{system.Services.Count} servicios · {Thousands(system.Lines)} líneas de C# · leído el", $"{system.Services.Count} services · {Thousands(system.Lines)} lines of C# · read on") @system.ReadAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm")@(system.Commit is { Length: > 7 } commit ? $" · commit {commit[..7]}" : string.Empty) · <span class="mono">@system.Root</span>
+        </div>
+        @if (system.FromStratum > 0)
+        {
+            <div class="msg warn" role="alert">⚠ @L($"{system.FromStratum} de sus servicios ya son de Stratum (tienen stratum.json): para trabajar con ellos, abre su carpeta en el Studio.", $"{system.FromStratum} of its services are already Stratum's (they have a stratum.json): to work with them, open their folder in the Studio.")</div>
+        }
+        @foreach (var missing in system.Missing)
+        {
+            <div class="msg warn" role="alert">⚠ @L("Falta código", "Some code is missing"): <span class="mono">@missing.Path</span>. @Upper(L(missing.Es, missing.En)).</div>
+        }
+
+        <PageTabs Label="@L("Lo leído", "What was read")" Tabs="Tabs()" Selected="@tab" SelectedChanged="t => { tab = t; open = null; }" />
+
+        @if (tab == "services" && open is null)
+        {
+            <section class="tab-panel stack" role="tabpanel" id="tab-services" aria-labelledby="tab-btn-services">
+                <div class="table">
+                    <div class="tr head" style="@ServiceColumns"><span>@L("Servicio", "Service")</span><span>API</span><span>@L("Entidades", "Entities")</span><span>@L("Publica / escucha", "Publishes / listens")</span><span>@L("Guarda en", "Keeps in")</span><span>@L("Stratum podría generar", "Stratum could generate")</span></div>
+                    @foreach (var service in system.Services)
+                    {
+                        var e = AdoptReport.Estimate(service, system);
+                        <div class="tr" style="@ServiceColumns">
+                            <span><button type="button" class="link-btn" style="font-weight: 600; font-size: 14px" @onclick="() => open = service.Name">@service.Name</button> @KindBadge(service)</span>
+                            <span>@Count(service.Endpoints.Count)</span>
+                            <span>@Count(service.Entities.Count(x => x.PartOf is null))</span>
+                            <span>@(service.Publishes.Count + service.Listens.Count == 0 ? "—" : $"{service.Publishes.Count} / {service.Listens.Count}")</span>
+                            <span>@(service.Stores.Count > 0 ? string.Join(", ", service.Stores) : "—")</span>
+                            <span>
+                                @if (service.Kind != ReadKind.Service)
+                                {
+                                    <span class="hint">@(service.Kind switch { ReadKind.Identity => L("usa Keycloak en su lugar", "it uses Keycloak instead"), ReadKind.Gateway => L("su gateway, de otra forma", "its gateway, in another way"), _ => L("las webs no", "not the webs") })</span>
+                                }
+                                else
+                                {
+                                    @(service.Endpoints.Count == 0 ? string.Empty : L($"{e.Generated.Count} de {service.Endpoints.Count} endpoints", $"{e.Generated.Count} of {service.Endpoints.Count} endpoints"))
+                                    @if (e.Fields > 0)
+                                    {
+                                        <span class="hint" style="display: block">@L($"{e.FieldsFit} de {e.Fields} datos tienen tipo en Stratum", $"{e.FieldsFit} of {e.Fields} fields have a type in Stratum")</span>
+                                    }
+                                }
+                            </span>
+                        </div>
+                    }
+                </div>
+                <span class="hint">@L("«Podría generar» cuenta los endpoints con la forma de los que hace Stratum (listar, leer, crear, cambiar y borrar una entidad). Lo que hacen por dentro no se mira: si llevan reglas, se pasan a mano. De momento Stratum solo lee: no convierte nada.",
+                                         "\"Could generate\" counts the endpoints shaped like the ones Stratum makes (list, read, create, change and delete an entity). What they do inside isn't looked at: if they carry rules, those go by hand. For now Stratum only reads: it converts nothing.")</span>
+                @if (system.LeftOut.Count > 0)
+                {
+                    <details>
+                        <summary>@L($"{system.LeftOut.Count} proyectos no se han leído como servicio", $"{system.LeftOut.Count} projects weren't read as services")</summary>
+                        <ul class="hint">@foreach (var left in system.LeftOut) { <li><span class="mono">@left.Project</span>: @L(left.Es, left.En)</li> }</ul>
+                    </details>
+                }
+            </section>
+        }
+        else if (tab == "services" && system.Services.FirstOrDefault(s => s.Name == open) is { } s)
+        {
+            var estimate = AdoptReport.Estimate(s, system);
+            <section class="tab-panel stack" role="tabpanel" id="tab-services" aria-labelledby="tab-btn-services">
+                <div class="row" style="gap: 10px">
+                    <button type="button" class="link-btn" @onclick="() => open = null">← @L("Todos los servicios", "Every service")</button>
+                    <h2 style="margin: 0; font-size: 18px">@s.Name</h2> @KindBadge(s)
+                    <span class="hint">@s.Framework · @L($"{Thousands(s.Lines)} líneas", $"{Thousands(s.Lines)} lines")@(s.Stores.Count > 0 ? " · " + string.Join(", ", s.Stores) : string.Empty)@(s.Databases.Count > 0 ? $" ({string.Join(", ", s.Databases)})" : string.Empty)@(s.Messaging.Count > 0 ? " · " + string.Join(", ", s.Messaging) : string.Empty)</span>
+                </div>
+                @if (estimate.Types.Count + estimate.Notes.Count > 0)
+                {
+                    <div class="card stack" style="gap: 6px">
+                        <b>@L("Para pasarlo a Stratum", "To bring it to Stratum")</b>
+                        @foreach (var item in estimate.Types.Concat(estimate.Notes))
+                        {
+                            <span>· <b>@item.What</b>: @L(item.Es, item.En)</span>
+                        }
+                    </div>
+                }
+                @Rows(L("API", "API"), s.Endpoints.Select(e => (new Row($"{e.Method} {AdoptReport.Shown(e.Route)}", string.Join("   ", new[] { e.Request is null ? null : $"← {e.Request}", e.Response is null ? null : $"→ {e.Response}" }.OfType<string>()), e.Certainty, e.At, estimate.Generated.Contains(e)))))
+                @Rows(L("Entidades", "Entities"), s.Entities.Select(e => new Row(e.Name + (e.PartOf is null ? string.Empty : L($" (parte de {e.PartOf})", $" (part of {e.PartOf})")), string.Join(", ", e.Fields.Select(f => $"{f.Name}: {f.Type}{(f.List ? "[]" : string.Empty)}{(f.Nullable ? "?" : string.Empty)}")), e.Certainty, e.At)))
+                @Rows(L("Listas de valores", "Lists of values"), s.Enums.Select(e => new Row(e.Name, string.Join(", ", e.Values), Certainty.Sure, e.At)))
+                @Rows(L("Publica", "Publishes"), s.Publishes.Select(m => new Row(m.Name, Carries(m), m.Certainty, m.At)))
+                @Rows(L("Escucha", "Listens to"), s.Listens.Select(m => new Row(m.Name, Carries(m), m.Certainty, m.At)))
+                @Rows(L("Llama a", "Calls"), s.Calls.Select(c => new Row(c.Target ?? (c.OneOf is null ? L("no se sabe quién", "nobody knows who") : string.Join(L(" o ", " or "), c.OneOf)), $"{c.Protocol} {AdoptReport.Shown(c.What)}", c.Certainty, c.At)))
+            </section>
+        }
+        else if (tab == "map")
+        {
+            <section class="tab-panel stack" role="tabpanel" id="tab-map" aria-labelledby="tab-btn-map"><ReadSystemMap System="system" /></section>
+        }
+        else if (tab == "findings")
+        {
+            <section class="tab-panel stack" role="tabpanel" id="tab-findings" aria-labelledby="tab-btn-findings">
+                @if (findings.Count == 0)
+                {
+                    <div class="card hint">@L("Todo lo que se ha leído cuadra.", "Everything that was read fits.")</div>
+                }
+                else
+                {
+                    <ul class="checks builds">
+                        @foreach (var finding in findings)
+                        {
+                            <li>
+                                <span style="color: @(finding.Weight == Weight.Problem ? "var(--err)" : "var(--warn)"); min-width: 1em">@(finding.Weight == Weight.Problem ? "✕" : "·")</span>
+                                <div style="flex: 1; min-width: 0">
+                                    <span>@L(finding.Es, finding.En)</span>
+                                    @foreach (var at in finding.At)
+                                    {
+                                        <div>@Place(at)</div>
+                                    }
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                    <span class="hint">@L("Se compara solo lo que hay en esta carpeta: si otro repositorio publica o escucha un evento, aquí no se ve.", "Only what's in this folder is compared: if another repository publishes or listens to an event, it isn't seen here.")</span>
+                }
+            </section>
+        }
+        else if (tab == "doubts")
+        {
+            <section class="tab-panel stack" role="tabpanel" id="tab-doubts" aria-labelledby="tab-btn-doubts">
+                @if (raw!.Suggestions.Count > 0)
+                {
+                    <h2 class="section">@L("Lo que dice la IA", "What the AI says")</h2>
+                    <ul class="checks builds">
+                        @foreach (var said in raw.Suggestions)
+                        {
+                            <li>
+                                <span class="mono">@said.Id</span>
+                                <div style="flex: 1; min-width: 0">
+                                    <b>@said.Service</b> · @KindOf(said.Kind) <span class="mono">@said.Name</span>@(said.Detail is null ? string.Empty : $" → {said.Detail}")
+                                    <div class="hint">@said.Why</div>
+                                    <div><code>@said.Code</code> @Place(said.At)</div>
+                                </div>
+                                @if (said.Accepted)
+                                {
+                                    <span class="badge live">@L("aceptado", "accepted")</span>
+                                }
+                                else
+                                {
+                                    <button type="button" class="btn" @onclick="() => Do(() => AdoptStore.Accept(State.Workspace, raw.Name, said.Id))">@L("Aceptar", "Accept")</button>
+                                }
+                                <button type="button" class="btn" @onclick="() => Do(() => AdoptStore.Reject(State.Workspace, raw.Name, said.Id))">@L("Quitar", "Remove")</button>
+                            </li>
+                        }
+                    </ul>
+                    <span class="hint">@L("Stratum ha comprobado que cada línea citada existe; que la IA la entienda bien lo decides tú. Lo aceptado se marca en la lectura como «lo dice la IA».", "Stratum checked that each cited line exists; whether the AI understood it right is up to you. What you accept is marked in the reading as \"the AI says so\".")</span>
+                }
+                @if (doubts.Count == 0)
+                {
+                    <div class="card hint">@L("No queda nada sin entender en lo que se ha leído.", "There's nothing left that wasn't understood.")</div>
+                }
+                else
+                {
+                    <h2 class="section">@L("Lo que Stratum no ha entendido", "What Stratum didn't understand")</h2>
+                    <ul class="checks builds">
+                        @foreach (var item in doubts)
+                        {
+                            <li>
+                                <input type="checkbox" aria-label="@L($"Elegir {item.Doubt.At}", $"Choose {item.Doubt.At}")" checked="@chosen.Contains(item.Doubt)" @onchange="() => Choose(item.Doubt)" />
+                                <div style="flex: 1; min-width: 0">
+                                    <b>@item.Service.Name</b>: @L(item.Doubt.Es, item.Doubt.En)
+                                    <div style="overflow-wrap: anywhere"><code>@item.Doubt.Code</code> @Place(item.Doubt.At)</div>
+                                </div>
+                            </li>
+                        }
+                    </ul>
+                    <div class="card stack" style="gap: 10px">
+                        <b>@L("Preguntar a una IA por estas líneas (opcional)", "Ask an AI about these lines (optional)")</b>
+                        <span class="hint">@L($"Manda a la IA las líneas elegidas ({chosen.Count}) con las 8 de antes y las 8 de después. Lo ves entero antes de mandarlo, y nada sale de tu equipo hasta que pulses Enviar en el asistente. Si el código es de tu empresa, comprueba que puedes hacerlo.",
+                                                 $"It sends the AI the chosen lines ({chosen.Count}) with the 8 before and the 8 after. You see all of it before sending, and nothing leaves your computer until you press Send in the assistant. If the code belongs to your company, check that you may do it.")</span>
+                        <div class="row" style="gap: 8px">
+                            <button type="button" class="btn" disabled="@(chosen.Count == 0)" @onclick="() => preview = preview is null ? Prompt() : null">@(preview is null ? L("Ver lo que se mandaría", "See what would be sent") : L("Ocultar", "Hide"))</button>
+                            @if (preview is not null)
+                            {
+                                <button type="button" class="btn btn-primary" @onclick="Take">@L("Llevarlo al asistente", "Take it to the assistant")</button>
+                            }
+                        </div>
+                        @if (preview is not null)
+                        {
+                            <pre class="code" style="max-height: 420px; overflow: auto; white-space: pre-wrap; font-size: 12.5px; margin: 0" tabindex="0">@preview</pre>
+                        }
+                    </div>
+                }
+            </section>
+        }
+    }
+</main>
+
+@code {
+    private const string ServiceColumns = "grid-template-columns: 1.7fr .5fr .7fr 1fr 1.3fr 1.7fr";
+
+    private sealed record Row(string Name, string Detail, Certainty Certainty, SourcePlace At, bool? Generated = null);
+
+    private IReadOnlyList<ReadSystem> kept = [];
+    private ReadSystem? raw, system;
+    private IReadOnlyList<AdoptFinding> findings = [];
+    private List<(ReadService Service, Doubt Doubt)> doubts = [];
+    private readonly HashSet<Doubt> chosen = [];
+    private string folder = string.Empty;
+    private string tab = "services";
+    private string? open, error, note, preview;
+    private bool reading, adding, removing;
+    private FileSystemWatcher? watcher;
+
+    protected override void OnInitialized()
+    {
+        State.Initialize();
+        State.Changed += OnChanged;
+        folder = Path.GetDirectoryName(State.Workspace.TrimEnd(Path.DirectorySeparatorChar)) ?? State.Workspace;
+        Open(null);
+        Watch();
+    }
+
+    // What an assistant notes (adopt_suggest), or a reading from the console, shows by itself.
+    private void Watch()
+    {
+        var at = Path.Combine(State.Workspace, AdoptStore.Folder);
+        if (watcher is not null || !Directory.Exists(at))
+        {
+            return;
+        }
+
+        watcher = new FileSystemWatcher(at, "*.json") { EnableRaisingEvents = true };
+        watcher.Changed += (_, _) => OnChanged();
+        watcher.Created += (_, _) => OnChanged();
+        watcher.Deleted += (_, _) => OnChanged();
+        watcher.Renamed += (_, _) => OnChanged();   // it's written apart and put in its place
+    }
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        if (reading)
+        {
+            return;
+        }
+
+        var was = doubts.Where(d => !chosen.Contains(d.Doubt)).Select(d => d.Doubt).ToHashSet();
+        var shown = preview;
+        Open(raw?.Name);
+        chosen.ExceptWith(was);
+        preview = shown;
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        watcher?.Dispose();
+    }
+
+    private void Open(string? name)
+    {
+        kept = AdoptStore.List(State.Workspace);
+        raw = kept.FirstOrDefault(s => s.Name == name) ?? kept.OrderByDescending(s => s.ReadAt).FirstOrDefault();
+        system = raw is null ? null : AdoptStore.WithAccepted(raw);
+        findings = system is null ? [] : AdoptReport.Findings(system);
+        doubts = system is null ? [] : [.. system.Services.SelectMany(s => s.Doubts.Select(d => (s, d)))];
+        chosen.Clear();
+        chosen.UnionWith(doubts.Select(d => d.Doubt).Take(10));
+        preview = null;
+        removing = false;
+        if (open is not null && system?.Services.Any(s => s.Name == open) != true)
+        {
+            open = null;
+        }
+    }
+
+    private async Task ReadAsync(string from, string? name)
+    {
+        reading = true;
+        error = note = null;
+        StateHasChanged();
+        try
+        {
+            var read = await Task.Run(() => SystemReader.Read(from));
+            read = name is null ? read : read with { Name = name };
+            var (_, lost) = AdoptStore.Save(State.Workspace, read);
+            adding = false;
+            note = L($"✔ Leído: {read.Services.Count} servicios.", $"✔ Read: {read.Services.Count} services.") + (lost > 0 ? " " + L($"{lost} propuesta(s) de la IA quitadas: sus líneas han cambiado.", $"{lost} proposal(s) of the AI removed: their lines changed.") : string.Empty);
+            Open(read.Name);
+            Watch();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            reading = false;
+        }
+    }
+
+    private void Remove() => Do(() =>
+    {
+        AdoptStore.Remove(State.Workspace, system!.Name);
+        raw = null;
+    });
+
+    private void Do(Action action)
+    {
+        error = note = null;
+        try
+        {
+            action();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+
+        Open(raw?.Name);
+    }
+
+    private void Choose(Doubt doubt)
+    {
+        if (!chosen.Remove(doubt))
+        {
+            chosen.Add(doubt);
+        }
+
+        preview = null;
+    }
+
+    private string Prompt() => AdoptStore.Prompt(system!, [.. doubts.Where(d => chosen.Contains(d.Doubt))], I18n.Current == I18n.English);
+
+    private async Task Take() => await JS.InvokeVoidAsync("stratumAssistant.draft", preview);
+
+    private IReadOnlyList<PageTabs.Tab> Tabs() =>
+    [
+        new("services", L("Servicios", "Services"), $"{system!.Services.Count}"),
+        new("map", L("Mapa", "Map")),
+        new("findings", L("No cuadra", "Doesn't fit"), findings.Count > 0 ? $"{findings.Count}" : null, findings.Any(f => f.Weight == Weight.Problem) ? "err" : "warn"),
+        new("doubts", L("Sin entender", "Not understood"), doubts.Count > 0 ? $"{doubts.Count}" : null, "warn"),
+    ];
+
+    private RenderFragment Place(SourcePlace at) => @<OpenInEditor Path="@Path.Combine(system!.Root, at.File)" Line="@at.Line" Label="@at.ToString()" Compact="true" />;
+
+    private RenderFragment Rows(string title, IEnumerable<Row> rows)
+    {
+        var list = rows.ToList();
+        return list.Count == 0 ? @<text></text> : @<div class="stack" style="gap: 6px">
+            <h2 class="section">@title <small class="hint">(@list.Count)</small></h2>
+            <ul class="checks builds">
+                @foreach (var row in list)
+                {
+                    <li>
+                        <div style="flex: 1; min-width: 0; overflow-wrap: anywhere">
+                            <span class="mono">@row.Name</span>
+                            @if (row.Generated is { } generated)
+                            {
+                                <text> </text><span class="badge @(generated ? "live" : null)">@(generated ? L("Stratum lo generaría", "Stratum would make it") : L("a mano", "by hand"))</span>
+                            }
+                            @if (row.Certainty != Certainty.Sure)
+                            {
+                                <text> </text><span class="badge warn" title="@(row.Certainty == Certainty.Deduced ? L("Se deduce del código, pero no está escrito tal cual", "It follows from the code, but it isn't written like that") : null)">@(row.Certainty == Certainty.Deduced ? L("deducido", "deduced") : L("lo dice la IA", "the AI says so"))</span>
+                            }
+                            @if (row.Detail.Length > 0)
+                            {
+                                <div class="hint">@row.Detail</div>
+                            }
+                            <div>@Place(row.At)</div>
+                        </div>
+                    </li>
+                }
+            </ul>
+        </div>;
+    }
+
+    private static RenderFragment KindBadge(ReadService service) => service.Kind switch
+    {
+        ReadKind.Gateway => @<span class="badge">@L("puerta de entrada", "gateway")</span>,
+        ReadKind.Web => @<span class="badge">web</span>,
+        ReadKind.Identity => @<span class="badge">@L("identidad", "identity")</span>,
+        _ => service.Host is null ? @<text></text> : @<span class="badge" title="@service.Host">@L("módulo", "module")</span>,
+    };
+
+    private static string Carries(ReadMessage message) =>
+        (message.Question ? L("espera respuesta · ", "waits for an answer · ") : string.Empty) + (message.Fields is null ? string.Empty : string.Join(", ", message.Fields.Select(f => $"{f.Name}: {f.Type}{(f.List ? "[]" : string.Empty)}")));
+
+    private static string KindOf(string kind) => kind switch
+    {
+        "endpoint" => L("endpoint", "endpoint"), "publishes" => L("publica", "publishes"), "listens" => L("escucha", "listens to"), "call" => L("llama a", "calls"), _ => L("entidad", "entity"),
+    };
+
+    private static string Upper(string text) => char.ToUpperInvariant(text[0]) + text[1..];
+
+    private static string Count(int n) => n == 0 ? "—" : $"{n}";
+
+    private static string Thousands(int n) => n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture).Replace(',', I18n.Current == I18n.English ? ',' : '.');
+}

@@ -85,6 +85,18 @@ the rest whoever wrote it:
 
 ![Check: one verdict for the whole system](docs/img/check.png)
 
+## A system you already have
+
+```bash
+stratum adopt ../my-shop                    # services, APIs, data, events, calls: with file and line
+stratum adopt ../my-shop --save             # to see it in the Studio, on a map
+```
+
+It reads a .NET system that wasn't made with Stratum, without building it, running it or writing anything in it, and says what
+doesn't fit (an event that arrives without a field, one nobody publishes, two services on one database), what it didn't
+understand, and how much of each service it could generate. It uses no AI; for the lines it doesn't understand you can ask
+one, after seeing exactly what would be sent. For now it only reads: it converts nothing.
+
 ## Leaving
 
 ```bash

@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Stratum.Core;
+using Stratum.Core.Adopt;
 using Stratum.Core.Generation;
 using Stratum.Core.Model;
 
@@ -9,7 +10,11 @@ namespace Stratum.Cli.Mcp;
 /// <summary>The tools of "stratum mcp". Each one maps to a CLI command; tools that change files plan unless "apply" is true.</summary>
 internal sealed class McpTools(string root, string? packageSource)
 {
-    private sealed record Tool(string Name, string Title, string Description, JsonObject Properties, string[] Required, bool ReadOnly, bool Destructive = false);
+    private sealed record Tool(string Name, string Title, string Description, JsonObject Properties, string[] Required, bool ReadOnly, bool Destructive = false)
+    {
+        /// <summary>It only leaves a note that somebody has to accept: the Studio's assistant does it without a plan.</summary>
+        public bool Note { get; init; }
+    }
 
     internal const string PlanNote = "Sin \"apply\": true solo devuelve el plan (no escribe nada). Enséñaselo al usuario y repite con \"apply\": true cuando lo apruebe.";
 
@@ -128,6 +133,25 @@ internal sealed class McpTools(string root, string? packageSource)
             "Dice si el sistema está bien: el código generado es el de sus modelos, se cumplen las reglas de arquitectura, los contratos de eventos casan y cada requisito tiene su test. Con tests, además compila todos los servicios y los pasa (tarda). Úsalo al terminar un trabajo, y no digas que está listo si aquí no lo está.",
             new JsonObject { ["tests"] = new JsonObject { ["type"] = "boolean", ["description"] = "Compila y pasa los tests de todos los servicios." } },
             [], ReadOnly: true),
+        new("adopt_system", "Un sistema existente que se ha leído",
+            "Lo que Stratum leyó de un sistema .NET que no se hizo con él (el usuario lo lee con «stratum adopt <carpeta> --save» o en el Studio): servicios, API, entidades, eventos, llamadas, lo que no cuadra y lo que no ha entendido, con archivo y línea. Sin system, los que hay. Es solo lectura: no cambies nada en ese sistema.",
+            new JsonObject { ["system"] = Text("Nombre del sistema leído. Sin él, la lista."), ["service"] = Text("El detalle de uno de sus servicios.") },
+            [], ReadOnly: true),
+        new("adopt_suggest", "Proponer qué es una línea que Stratum no entendió",
+            "Para las líneas que adopt_system da por no entendidas: di qué son, citando el archivo, la línea y el código tal como está escrito (Stratum comprueba que está). Se queda como propuesta tuya hasta que el usuario la acepte. Si el código no lo dice, no lo adivines: no propongas nada.",
+            new JsonObject
+            {
+                ["system"] = Text("Nombre del sistema leído."),
+                ["service"] = Text("Servicio al que pertenece la línea."),
+                ["kind"] = Enum("Qué es: endpoint, publishes (publica un evento), listens (lo escucha), call (llama a otro servicio) o entity (un dato que guarda).", "endpoint", "publishes", "listens", "call", "entity"),
+                ["name"] = Text("endpoint y call: «GET /orders/{id}». Evento o entidad: su nombre."),
+                ["detail"] = Text("call: el servicio que responde. entity: sus datos, «Name:string, Total:decimal»."),
+                ["file"] = Text("Archivo, relativo al sistema."),
+                ["line"] = new JsonObject { ["type"] = "integer", ["description"] = "Línea." },
+                ["code"] = Text("La línea citada, tal como está escrita."),
+                ["why"] = Text("Por qué lo dices, en una frase."),
+            },
+            ["system", "service", "kind", "name", "file", "line", "code", "why"], ReadOnly: false) { Note = true },
         new("spec_change_undo", "Deshacer un cambio aplicado",
             "Deja el sistema como estaba antes de aplicar el cambio (solo en el equipo donde se aplicó, y si nada posterior depende de él). Sin apply, dice qué quitaría, qué archivos tienen código del usuario y por qué no se puede, si no se puede. Con código del usuario hace falta force: guarda una copia en la carpeta del cambio. Enséñale siempre el resultado sin apply y espera su visto bueno. Las bases de datos no se tocan. " + PlanNote,
             new JsonObject { ["change"] = Text("Id del cambio."), ["force"] = new JsonObject { ["type"] = "boolean", ["description"] = "Quita también los archivos con código del usuario, guardando una copia." }, ["apply"] = Apply() },
@@ -618,6 +642,7 @@ internal sealed class McpTools(string root, string? packageSource)
             ["idempotentHint"] = t.ReadOnly,
             ["openWorldHint"] = false,
         },
+        ["_meta"] = new JsonObject { ["stratum/note"] = t.Note },
     })]);
 
     public ToolOutcome Call(string name, JsonObject args)
@@ -649,6 +674,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "spec_change_plan" => Run(["change", "plan", Str(args, "change"), "--path", root, .. (apply ? new[] { "--apply" } : [])]),
             "architecture_rules" => Answer(["rules", "--path", root]),
             "system_check" => Answer(["check", "--path", root, .. Flag(args, "tests", "--test")]),
+            "adopt_system" => Answer([.. (string.IsNullOrWhiteSpace(args["system"]?.GetValue<string>()) ? ["adopt", "list"] : new[] { "adopt", "show", Str(args, "system"), "--no-code" }), .. Optional(args, "service", "--service"), "--path", root]),
+            "adopt_suggest" => AdoptSuggest(args),
             "spec_change_build" => Answer(["change", "build", Str(args, "change"), "--path", root, .. Flag(args, "tests", "--test"), .. (apply ? new[] { "--fix" } : [])]),
             "spec_change_undo" => Answer(["change", "undo", Str(args, "change"), "--path", root, .. Flag(args, "force", "--force"), .. (apply ? new[] { "--apply" } : [])]),
             "spec_change_analyze" => Answer(["change", "analyze", .. Positional(args, "change"), "--path", root]),
@@ -1408,6 +1435,13 @@ internal sealed class McpTools(string root, string? packageSource)
         var change = SpecChanges.Find(root, id);
         var result = global::Stratum.Cli.Cli.ProposeDesign(change, global::Stratum.Cli.Cli.Proposal(steps), decisions, apply);
         return new(result.Text);
+    }
+
+    private ToolOutcome AdoptSuggest(JsonObject args)
+    {
+        var said = AdoptStore.Suggest(root, Str(args, "system"), Str(args, "service"), Str(args, "kind"), Str(args, "name"), args["detail"]?.GetValue<string>(), Str(args, "file"),
+            args["line"]?.GetValue<int>() ?? 0, Str(args, "code"), Str(args, "why"));
+        return new ToolOutcome($"✔ {said.Id} anotada: {said.Service} · {said.Kind} {said.Name}. La línea citada está ({said.At}). Queda como propuesta: la acepta el usuario en el Studio (Sistema existente › Sin entender) o con stratum adopt accept {Str(args, "system")} {said.Id}.");
     }
 
     private ToolOutcome SpecChangeModel(string id)

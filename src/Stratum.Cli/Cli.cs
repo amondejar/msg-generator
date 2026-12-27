@@ -275,6 +275,7 @@ internal static partial class Cli
             "clean" => Clean(args[1..], output),
             "eject" => Eject(args[1..], output),
             "rules" => RulesCommand.Run(args[1..], output),
+            "adopt" => AdoptCommand.Run(args[1..], output),
             "check" => Check(args[1..], output),
             "gateway" => Gateway(args[1..], output),
             "monolith" => Monolith(args[1..], output),

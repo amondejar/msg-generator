@@ -9,6 +9,7 @@
 import { chromium } from "playwright-core";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -206,7 +207,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
@@ -632,6 +633,47 @@ try {
     await page.getByRole("button", { name: "Dejar de desplegar desde GitHub" }).click();
     await until(() => !existsSync(workflow), "the workflow is still there");
     if (before !== null) write(workspace, before); else rmSync(workspace);
+  });
+
+  await step("a system that wasn't made with Stratum: read, seen on its map, and what would be sent to an AI is shown first", async () => {
+    const legacy = fileURLToPath(new URL("legacy-system", import.meta.url));
+    await open("system/adopt");
+    const folder = page.getByLabel("Carpeta del sistema que quieres leer");
+    await folder.fill(legacy);
+    await folder.press("Tab");
+    await button("Leer").click();
+    const wrong = page.locator("main > .msg.warn[role=alert]");
+    await page.getByText("✔ Leído: 3 servicios.").or(wrong).first().waitFor({ timeout: 60000 });
+    check(await wrong.count() === 0, `it can't be read: ${await wrong.first().innerText().catch(() => "")}`);
+    await button("Sales", page.locator("#tab-services")).click();
+    await page.getByText("POST /api/Orders/{id:int}/ship").waitFor();
+    await page.getByRole("tab", { name: "Mapa" }).click();
+    await until(async () => await page.locator(".adopt-node").count() === 3, "the map doesn't have the three services");
+    await page.locator(".adopt-node", { hasText: "Sales" }).click();
+    await page.locator("#tab-map .checks").getByText("ProductPriceChanged").waitFor();
+    await page.getByRole("tab", { name: "No cuadra" }).click();
+    await page.getByText("Sales espera Currency en ProductPriceChanged").waitFor();
+    await page.getByRole("tab", { name: "Sin entender" }).click();
+    const before = asked.length;
+    await button("Ver lo que se mandaría").click();
+    await page.locator("#tab-doubts pre").waitFor();
+    check((await page.locator("#tab-doubts pre").innerText()).includes('settings["Courier:Url"]'), "the code that would be sent isn't shown");
+    await button("Llevarlo al asistente").click();
+    await until(async () => (await page.locator("#stratum-assistant textarea").inputValue()).includes("adopt_suggest"), "the question doesn't reach the assistant");
+    check(asked.length === before, "something was sent to the AI without pressing Send");
+    // The AI cites a line that isn't there (refused), and then the real one: noted, and waiting for somebody's yes.
+    const says = (code) => ({ tool: "adopt_suggest", input: { system: "legacy-system", service: "Sales", kind: "call", name: "POST /pickups", detail: "Catalog", file: "src/Store.Sales.API/Clients.cs", line: 12, code, why: "Pide la recogida." } });
+    answers = [says("http.PostAsync(invented)"), says("public Task Collect(int order) =>"), { text: "Anotado: decide tú." }];
+    await page.locator("#stratum-assistant textarea").press("Enter");
+    await page.getByText("Anotado: decide tú.").waitFor({ timeout: 60000 });
+    check(JSON.stringify(asked.at(-2).messages.at(-1)).includes("no está esa línea"), "a line that isn't there is accepted");
+    await page.evaluate(() => stratumAssistant.toggle(false));
+    await button("Aceptar", page.locator("#tab-doubts")).click();
+    await page.locator("#tab-doubts").getByText("aceptado", { exact: true }).waitFor();
+    await page.getByText("No queda nada sin entender").waitFor();
+    await button("Quitar", page.locator("main > .row").first()).click();
+    await button("Sí, quitar").click();
+    await until(() => !existsSync(join(system, "adopted", "legacy-system.json")), "the reading is still there");
   });
 
   await step("the code editor: it says when it can't load, recovers with a click and keeps what was typed; errors can be copied", async () => {

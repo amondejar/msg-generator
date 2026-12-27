@@ -33,7 +33,7 @@ internal sealed class McpStudioTools(string root, string? packageSource) : IStra
             (string?)tool["title"] ?? (string)tool["name"]!,
             ((string?)tool["description"] ?? string.Empty).Replace(McpTools.PlanNote, string.Empty, StringComparison.Ordinal).Trim(),
             schema,
-            annotations?["readOnlyHint"]?.GetValue<bool>() ?? false,
+            (annotations?["readOnlyHint"]?.GetValue<bool>() ?? false) || tool["_meta"]?["stratum/note"]?.GetValue<bool>() == true,
             annotations?["destructiveHint"]?.GetValue<bool>() ?? false);
     }
 }

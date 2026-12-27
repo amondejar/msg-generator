@@ -1,0 +1,127 @@
+@using Stratum.Core.Adopt
+@* The services of a system that was read: who sends events to whom (solid) and who calls whom (dashed). Choosing one leaves only its lines. *@
+
+<div class="adopt-map" role="group" aria-label="@L("Mapa del sistema leído", "Map of the system that was read")">
+    <svg viewBox="0 0 @Width @Height" width="@Width" height="@Height" role="img" aria-label="@L($"{System.Services.Count} servicios y {edges.Count} conexiones", $"{System.Services.Count} services and {edges.Count} connections")">
+        <defs>
+            <marker id="ad-event" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="var(--accent)" /></marker>
+            <marker id="ad-call" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 8 4 0 8z" fill="var(--muted)" /></marker>
+        </defs>
+        @foreach (var edge in edges)
+        {
+            var off = selected is not null && edge.From != selected && edge.To != selected;
+            <path d="@Path(edge)" fill="none" stroke="@(edge.Event ? "var(--accent)" : "var(--muted)")" stroke-width="1.6" stroke-dasharray="@(edge.Event ? null : "5 4")"
+                  opacity="@(off ? ".08" : selected is null ? ".55" : "1")" marker-end="url(#@(edge.Event ? "ad-event" : "ad-call"))"><title>@($"{edge.From} → {edge.To}: {string.Join(", ", edge.What)}")</title></path>
+        }
+        @foreach (var (name, spot) in spots)
+        {
+            var service = System.Services.First(s => s.Name == name);
+            var off = selected is not null && name != selected && !edges.Any(e => e.From == selected && e.To == name || e.To == selected && e.From == name);
+            <g transform="translate(@spot.X @spot.Y)" opacity="@(off ? ".35" : "1")" class="adopt-node" role="button" tabindex="0" aria-pressed="@(selected == name ? "true" : "false")"
+               @onclick="() => Pick(name)" @onkeydown='e => { if (e.Key is "Enter" or " ") Pick(name); }'>
+                <rect width="@BoxWidth" height="@BoxHeight" rx="9" fill="@(selected == name ? "var(--accent-bg)" : "var(--panel)")" stroke="@(selected == name ? "var(--accent)" : "var(--line-2)")" />
+                <text x="12" y="20" fill="var(--text)" font-size="13" font-weight="600">@Cut(name, 22)</text>
+                <text x="12" y="36" fill="var(--muted)" font-size="11">@Cut(Says(service), 30)</text>
+                <title>@name</title>
+            </g>
+        }
+    </svg>
+</div>
+<div class="row hint" style="gap: 16px">
+    <span><span style="color: var(--accent)">━▶</span> @L("eventos", "events")</span>
+    <span>╌▶ @L("llamadas (HTTP o gRPC)", "calls (HTTP or gRPC)")</span>
+    <span>@L("Pulsa un servicio para ver solo sus conexiones.", "Press a service to see only its connections.")</span>
+</div>
+@if (selected is not null && edges.Where(e => e.From == selected || e.To == selected).ToList() is { Count: > 0 } mine)
+{
+    <ul class="checks">
+        @foreach (var edge in mine)
+        {
+            <li><span><b>@edge.From</b> → <b>@edge.To</b> <span class="hint">@(edge.Event ? L("eventos", "events") : L("llamadas", "calls"))</span></span><span class="mono" style="font-size: 12.5px; overflow-wrap: anywhere">@string.Join(", ", edge.What)</span></li>
+        }
+    </ul>
+}
+
+@code {
+    private const int BoxWidth = 184, BoxHeight = 48, GapX = 110, GapY = 22;
+
+    private sealed record Edge(string From, string To, bool Event, IReadOnlyList<string> What);
+
+    [Parameter, EditorRequired] public ReadSystem System { get; set; } = null!;
+
+    private ReadSystem? drawn;
+    private string? selected;
+    private List<Edge> edges = [];
+    private Dictionary<string, (int X, int Y)> spots = [];
+
+    private int Width { get; set; }
+
+    private int Height { get; set; }
+
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(drawn, System))
+        {
+            return;
+        }
+
+        drawn = System;
+        selected = null;
+        var services = System.Services;
+        edges =
+        [
+            .. services.SelectMany(p => p.Publishes.SelectMany(m => services.Where(s => s.Name != p.Name && s.Listens.Any(l => l.Name == m.Name)).Select(s => (From: p.Name, To: s.Name, m.Name))))
+                .GroupBy(e => (e.From, e.To)).Select(g => new Edge(g.Key.From, g.Key.To, true, [.. g.Select(e => e.Name).Distinct()])),
+            .. services.SelectMany(s => s.Calls.Where(c => c.Target is not null && c.Target != s.Name).Select(c => (From: s.Name, To: c.Target!, What: AdoptReport.Shown(c.What))))
+                .GroupBy(e => (e.From, e.To)).Select(g => new Edge(g.Key.From, g.Key.To, false, [.. g.Select(e => e.What).Distinct()])),
+        ];
+
+        // Who asks, at the left; the services with most connections, in the middle.
+        var linked = services.ToDictionary(s => s.Name, s => edges.Count(e => e.From == s.Name || e.To == s.Name));
+        var own = services.Where(s => s.Kind == ReadKind.Service).OrderByDescending(s => linked[s.Name]).Select(s => s.Name).ToList();
+        var middle = own.Take((own.Count + 1) / 2).ToList();
+        List<List<string>> columns =
+        [
+            [.. services.Where(s => s.Kind == ReadKind.Web).Select(s => s.Name)], [.. services.Where(s => s.Kind == ReadKind.Gateway).Select(s => s.Name)],
+            middle, [.. own.Skip(middle.Count).Concat(services.Where(s => s.Kind == ReadKind.Identity).Select(s => s.Name))],
+        ];
+        columns.RemoveAll(c => c.Count == 0);
+        var tallest = columns.Count == 0 ? 0 : columns.Max(c => c.Count);
+        spots = [];
+        for (var c = 0; c < columns.Count; c++)
+        {
+            var top = (tallest - columns[c].Count) * (BoxHeight + GapY) / 2;
+            for (var r = 0; r < columns[c].Count; r++)
+            {
+                spots[columns[c][r]] = (8 + c * (BoxWidth + GapX), 8 + top + r * (BoxHeight + GapY));
+            }
+        }
+
+        Width = 16 + columns.Count * BoxWidth + Math.Max(0, columns.Count - 1) * GapX + 60;
+        Height = 16 + tallest * (BoxHeight + GapY);
+    }
+
+    private void Pick(string name) => selected = selected == name ? null : name;
+
+    private string Path(Edge edge)
+    {
+        var (a, b) = (spots[edge.From], spots[edge.To]);
+        // Two services that send to each other: a line a little apart from the other. Calls, apart from events.
+        var shift = (edge.Event ? -6 : 8) + (string.CompareOrdinal(edge.From, edge.To) < 0 ? -4 : 4);
+        var (y1, y2) = (a.Y + BoxHeight / 2 + shift, b.Y + BoxHeight / 2 + shift);
+        var right = b.X > a.X;
+        var (x1, x2) = a.X == b.X ? (a.X + BoxWidth, b.X + BoxWidth + 3) : right ? (a.X + BoxWidth, b.X - 3) : (a.X, b.X + BoxWidth + 3);
+        var (c1, c2) = a.X == b.X ? (x1 + 56, x2 + 56) : right ? (x1 + 60, x2 - 60) : (x1 - 60, x2 + 60);
+        return $"M{x1} {y1}C{c1} {y1} {c2} {y2} {x2} {y2}";
+    }
+
+    private static string Says(ReadService service) => service.Kind switch
+    {
+        ReadKind.Web => L("web", "web"),
+        ReadKind.Gateway => L("puerta de entrada", "gateway"),
+        ReadKind.Identity => L("identidad", "identity"),
+        _ => service.Stores.Count > 0 ? string.Join(", ", service.Stores) : L("sin datos propios", "no data of its own"),
+    };
+
+    private static string Cut(string text, int length) => text.Length <= length ? text : text[..(length - 1)] + "…";
+}

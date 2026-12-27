@@ -2297,6 +2297,41 @@ dentro (un catálogo, un perfil, un formulario). Si tus datos se cruzan entre s�
 El proveedor de EF Core de MongoDB cambia cosas en versiones menores: Stratum fija la suya (10.1.0) y la prueba
 `node scripts/mongodb-test.mjs` lo comprueba todo contra un MongoDB de verdad antes de subirla.
 
+## Leer un sistema que ya existe (`stratum adopt`) (1.4)
+
+Lee un sistema .NET que **no se hizo con Stratum** y dice qué servicios tiene, qué guardan, cómo se hablan y qué no cuadra. En el Studio, **Sistema existente**; en la terminal:
+
+```bash
+stratum adopt C:\repos\mi-tienda                       # el resumen: no escribe nada
+stratum adopt C:\repos\mi-tienda --service Pedidos     # el detalle de uno, con archivo y línea
+stratum adopt C:\repos\mi-tienda --save                # lo guarda en adopted/ de tu sistema de Stratum, para verlo en el Studio
+stratum adopt show MiTienda · refresh MiTienda · remove MiTienda
+```
+
+**Solo lee.** No compila, no restaura paquetes, no ejecuta nada y no escribe nada en ese sistema (si le pides que guarde algo dentro, se niega). Por eso funciona con código que en tu equipo no compila o con paquetes privados. Lo guardado va a `adopted/`, fuera de git, y nunca lleva cadenas de conexión: de la base de datos, solo el nombre.
+
+Qué lee:
+
+- **Servicios**: los proyectos que arrancan, sus puertas de entrada (YARP, Ocelot o un BFF), las webs y quien da la identidad. En un monolito, sus módulos (`Modules/<X>`). Los tests, las herramientas y las apps de escritorio o de móvil se quedan fuera, y dice cuáles.
+- **API**: controladores, minimal APIs (con sus grupos, aunque estén en otro método u otro archivo), Carter, FastEndpoints y gRPC.
+- **Datos**: Entity Framework (también lo que solo dice su configuración, como los datos privados y los tipos incluidos), MongoDB y Marten.
+- **Eventos**: MassTransit, NServiceBus, Rebus, CAP, Wolverine, Dapr, Kafka, Azure Service Bus y los buses propios. Sigue el evento por tus métodos hasta el bus, se llamen como se llamen.
+- **Llamadas**: HttpClient, Refit y gRPC, y qué servicio responde a cada una.
+
+Cada cosa lleva **su archivo y su línea**. Lo que se ve tal cual no lleva marca; lo que se deduce dice «deducido»; y lo que no se entiende se dice en **Sin entender**, no se inventa. Ahí salen también las cosas que no se leen: las consultas SQL escritas a mano, los sistemas que guardan hechos (event sourcing) o las clases que vienen de un paquete.
+
+**Qué no cuadra** compara unos servicios con otros: un evento que espera un dato que no le envían, uno que nadie publica o que nadie escucha, dos copias de un evento con distinto nombre completo (con MassTransit no llega), servicios que comparten base de datos o que se llaman el uno al otro. Solo compara lo que hay en la carpeta: si otro repositorio publica un evento, no lo ve.
+
+**Qué podría generar Stratum** de cada servicio: los endpoints con la forma de los suyos (listar, leer, crear, cambiar y borrar una entidad) y los datos que tienen tipo en Stratum; el resto, a mano, con el motivo. Es una cuenta, no una promesa: no mira lo que hace cada endpoint por dentro. **De momento Stratum solo lee: no convierte nada.**
+
+### Con una IA (opcional)
+
+Leer no usa ninguna IA. Para lo que ha quedado sin entender, en **Sin entender** eliges las líneas, ves **el texto exacto que se mandaría** (esas líneas, con 8 antes y 8 después; lo que parece una contraseña va tapado) y lo llevas al asistente del Studio: no sale nada de tu equipo hasta que pulsas Enviar. También puede hacerlo Claude Code u otro asistente con el [servidor MCP](#asistentes-de-ia-stratum-mcp) (`adopt_system` y `adopt_suggest`).
+
+La IA tiene que citar el archivo, la línea y el código, y Stratum comprueba que existe: si se lo inventa, no lo acepta. Lo que propone no entra en la lectura hasta que pulsas **Aceptar**, y después sigue marcado como «lo dice la IA». Si vuelves a leer el sistema y esa línea ha cambiado, la propuesta se quita.
+
+Si el código es de tu empresa, comprueba antes que puedes mandarlo.
+
 ## Dejar Stratum (`stratum eject`) (1.0)
 
 El sistema, como un proyecto .NET normal, en otra carpeta. El original no se toca: si no te convence, borras la copia.
@@ -2646,4 +2681,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 100. ✅ MongoDB como base de datos por servicio (1.1), con lo que respondió la prueba previa (`docs/pruebas/mongodb`: 12 de 14, y los dos NO eran el mismo error con otro nombre) y una prueba contra un MongoDB de verdad. ⏳ Con MongoDB: desplegarlo (contraseña), «Ver datos» y el monolito. El resto de ideas, en [docs/ideas.md](ideas.md).
 101. ✅ Lo que enseñó llevar un sistema de verdad hasta su servidor (1.2): los paquetes del backoffice se comprueban y se reparan antes de arrancar (`stratum backoffice repair`), cada test que falla dice su propio motivo y de qué servicio es, las reglas de los campos de un value object en su diálogo, el inicio de sesión se activa sin romper los tests con un `ApiFactory.cs` tuyo, y los repositorios en `master` tienen su CI y su despliegue.
 102. ✅ Menos tropiezos y copias de seguridad (1.3): copias de seguridad en el servidor, probadas restaurándolas, antes de cada despliegue y también fuera de él (`stratum deploy backups`); qué tiene que cumplir lo que se elige de otro servicio (`--requires "Status = Active"`), sin código; cambiar en el Diseño los datos de una copia; un mapa de eventos que no alarma si lo que viaja es igual; y el editor de código restaura solo los paquetes que faltan.
+103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce. ⏳ Siguiente: hacer una copia en Stratum, servicio a servicio, comparando lo que responden el original y la copia.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
