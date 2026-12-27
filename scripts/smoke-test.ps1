@@ -130,11 +130,12 @@ try {
     Remove-Item Env:STRATUM_NO_UPDATE_CHECK
     if ($updateOut.Contains('No se pudo consultar nuget.org') -and $helpMain -like '*stratum update*') { Pass 'stratum update: without nuget.org (or turned off) it says so and goes on' } else { Fail "stratum update: $updateOut" }
 
-    # The global NuGet cache keeps packages by id+version: drop old Stratum.* builds so we test the ones just packed.
+    # The global NuGet cache keeps packages by id+version: drop this version, so we test the one just packed. Only this one:
+    # the services on this machine may use the others (without them, NETSDK1064 until the next restore).
     $globalLine = (& dotnet nuget locals global-packages --list | Out-String).Trim()
     $global = $globalLine.Substring($globalLine.IndexOf(':') + 1).Trim()
-    Get-ChildItem $global -Directory -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -like 'stratumkit.*' -or $_.Name -like 'stratum.servicedefaults*' -or $_.Name -eq 'stratum.ddd' -or $_.Name -like 'stratum.messaging*' -or $_.Name -like 'msg.servicedefaults*' -or $_.Name -eq 'msg.ddd' -or $_.Name -like 'msg.messaging*' } |
+    Get-ChildItem $global -Directory -Filter 'stratumkit.*' -ErrorAction SilentlyContinue |
+        ForEach-Object { Join-Path $_.FullName $Version } | Where-Object { Test-Path $_ } |
         Remove-Item -Recurse -Force
 
     Step "Generate every feature combination worth checking (Stratum $Version)"
@@ -808,6 +809,62 @@ public sealed partial class Product
     if ((Get-Content (Join-Path $nw '.github\workflows\deploy.yml') -Raw).Contains('branches: [master]')) {
         Pass 'GitHub: a repository on master is deployed from master'
     } else { Fail 'a repository on master (1.2)' }
+    # 1.3: what a service asks of the row it points to in its copy of another service, the event map that doesn't alarm when
+    # what travels is the same, and the backups of the server. All came out of using it for real.
+    $rq = Join-Path $Work 'v13'
+    if (Test-Path $rq) { Remove-Item $rq -Recurse -Force }
+    $rqDepot = Join-Path $rq 'depot'
+    $null = Get-DotnetOutput $StratumDll new Depot -o $rqDepot --architecture vertical-slice --package-source $Pkgs
+    $null = Get-DotnetOutput $StratumDll enum add ProductState --values 'Draft, OnSale, Retired' --path $rqDepot
+    $null = Get-DotnetOutput $StratumDll valueobject add Money --props 'Currency:string, Amount:decimal' --path $rqDepot
+    $null = Get-DotnetOutput $StratumDll add entity Product --props 'Name:string, State:ProductState, Stock:int, Price:Money' --path $rqDepot
+    $null = Get-DotnetOutput $StratumDll messaging on --broker kafka --path $rqDepot
+    $null = Get-DotnetOutput $StratumDll events on Product --path $rqDepot
+    foreach ($pair in @(@('Orders', 'clean-ddd'), @('Shop', 'vertical-slice'))) {
+        $rqd = Join-Path $rq $pair[0].ToLowerInvariant()
+        $null = Get-DotnetOutput $StratumDll new $pair[0] -o $rqd --architecture $pair[1] --package-source $Pkgs
+        $null = Get-DotnetOutput $StratumDll add entity Note --props 'Text:string' --path $rqd
+        $null = Get-DotnetOutput $StratumDll messaging on --broker kafka --path $rqd
+        $null = Get-DotnetOutput $StratumDll replica add $rqDepot Product --fields 'Name, State' --path $rqd
+        $null = Get-DotnetOutput $StratumDll type add Line --props 'ProductId:Product, Quantity:int' --path $rqd
+        $null = Get-DotnetOutput $StratumDll add entity Sale --props 'Number:string, Lines:Line[], MainId:Product, GiftId:Product?' --path $rqd
+        $null = Get-DotnetOutput $StratumDll replica fields $rqDepot Product --fields 'Name, State, Stock' --path $rqd
+        $null = Get-DotnetOutput $StratumDll rule set Line.ProductId --requires 'Stock >= 1' --path $rqd
+        $null = Get-DotnetOutput $StratumDll rule set Sale.MainId --requires 'State = OnSale|Draft and Stock >= 5' --path $rqd
+        $null = Get-DotnetOutput $StratumDll rule set Sale.GiftId --requires 'State != Retired' --path $rqd
+    }
+    $rqOrders = Join-Path $rq 'orders'
+    $rqTypo = Get-DotnetOutput $StratumDll rule set Sale.MainId --requires 'State = Onsale' --dry-run --path $rqOrders
+    $rqCheck = Get-Content (Join-Path $rqOrders 'src\Orders.Infrastructure\Persistence\Sales\SaleIntegrity.g.cs') -Raw
+    $rqUse = Get-Content (Join-Path $rqOrders 'src\Orders.Application\Sales\SaleCommands.g.cs') -Raw
+    $rqSlice = Get-Content (Join-Path $rq 'shop\src\Shop.Api\Features\Sales\SaleEndpoints.g.cs') -Raw
+    if ($rqTypo.Contains('nunca vale Onsale: puede ser Draft, OnSale, Retired') `
+        -and $rqCheck.Contains('e.Id == mainIdValue && (e.State == "OnSale" || e.State == "Draft") && e.Stock >= 5') `
+        -and $rqUse.Contains('command.MainId == entity.MainId ? null : command.MainId') -and $rqSlice.Contains('request.GiftId == entity.GiftId ? null : request.GiftId')) {
+        Pass 'rules over another service''s copy: on create, and on update only what changes; a value that never comes is said'
+    } else { $rqTypo; $rqCheck; Fail 'rules over a copy (1.3)' }
+    $rqFollow = Get-DotnetOutput $StratumDll rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path $rqDepot
+    $rqModel = Join-Path $rqOrders 'stratum.json'
+    [System.IO.File]::WriteAllText($rqModel, [System.IO.File]::ReadAllText($rqModel).Replace('"example": "EUR"', '"example": "USD"'))
+    $rqMap = Get-DotnetOutput $StratumDll events map --path $rq
+    $null = Get-DotnetOutput $StratumDll subscribe --sync --path $rqOrders
+    $rqMap2 = Get-DotnetOutput $StratumDll events map --path $rq
+    if ($rqFollow.Contains('siguen las reglas nuevas') -and $rqMap.Contains('Orders: copia del contrato anticuada (lo que llega es igual)') -and -not $rqMap.Contains('ha cambiado los datos') -and -not $rqMap2.Contains('anticuada')) {
+        Pass 'event map: a rule of a field isn''t a change of the event, and it reaches who listens'
+    } else { $rqFollow; $rqMap; Fail 'event map with rules (1.3)' }
+    $null = Get-DotnetOutput $StratumDll aspire --name Shop --path $rq
+    $null = Get-DotnetOutput $StratumDll gateway on --path $rq
+    $bkNo = Get-DotnetOutput $StratumDll deploy backups on --path $rq
+    $null = Get-DotnetOutput $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $rq
+    $bkOn = Get-DotnetOutput $StratumDll deploy backups on --keep 30 --copy-to fuera:copias/shop --path $rq
+    $bkHostPath = Join-Path $rq 'Shop.AppHost\StratumServices.g.cs'
+    $bkHost = Get-Content $bkHostPath -Raw
+    $bkScript = [System.IO.File]::ReadAllText((Join-Path $rq 'Shop.AppHost\Deploy\backups\backup.g.sh'))
+    $null = Get-DotnetOutput $StratumDll deploy backups off --path $rq
+    if ($bkNo.Contains('primero stratum deploy add docker --public-url') -and $bkOn.Contains('rclone config') -and $bkHost.Contains('AddContainer("backups"') -and $bkHost.Contains('AddContainer("backups-copy"') `
+        -and -not $bkScript.Contains("`r") -and -not (Get-Content $bkHostPath -Raw).Contains('"backups"') -and -not (Test-Path (Join-Path $rq 'Shop.AppHost\Deploy\backups'))) {
+        Pass 'backups on the server: on and off (their script, with Linux line endings)'
+    } else { $bkNo; $bkOn; Fail 'backups on the server (1.3)' }
     # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
     $shop = Join-Path $Work 'shop'
     $shopOut = Join-Path $Work 'shop-ejected'
@@ -1975,6 +2032,9 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     if ($monOk -and (Get-Content $dhcPath -Raw).Contains('AddContainer("grafana"')) {
         Pass 'deploy on a server: Grafana at /grafana (dashboards of the system, its password, no anonymous access), the services'' telemetry to it'
     } else { Write-Host $monNoUrl; Write-Host $monOn; Write-Host $monList; Fail 'deploy on a server: monitoring' }
+    # The backups stay on in both: the online builds below compile them with the real Aspire.
+    Invoke-Dotnet $StratumDll deploy backups on --copy-to fuera:copias/store --path $dsys
+    Invoke-Dotnet $StratumDll deploy backups on --copy-to fuera:copias/store --path $ksrv
     # A Caddyfile of yours without Grafana's route: left as it is, with a note of what to add.
     $kCaddy = Join-Path $ksrv 'Store.AppHost\Deploy\Caddyfile'
     Set-Content -Path $kCaddy -Encoding Ascii -Value @('{$STRATUM_PUBLIC_HOST} {', "`treverse_proxy {`$GATEWAY_URL}", '}')
@@ -2750,6 +2810,33 @@ components:
     Invoke-Dotnet build (Join-Path $sys 'Shop.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds as a modular monolith (the gateway with every service inside)'
     Invoke-Dotnet $StratumDll monolith off --path $sys
     Invoke-Dotnet build (Join-Path $dsys 'Store.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (deploys with Docker Compose)'
+    # 1.3: what goes to the server, with the real Aspire: the backups next to Keycloak, and the file Docker Compose reads.
+    $null = Get-DotnetOutput $StratumDll backoffice off --path $ksrv   # it would be built with npm
+    Invoke-Dotnet build (Join-Path $ksrv 'Store.AppHost') -c Release -v q -nologo; Pass 'Aspire AppHost builds (on a server, with Keycloak and the backups)'
+    if (Get-Command aspire -ErrorAction SilentlyContinue) {
+        $pub = Join-Path $Work 'publish'
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $before = $env:STRATUM_DEPLOY
+        $env:STRATUM_DEPLOY = 'docker'
+        $pubOut = & aspire publish --non-interactive --apphost (Join-Path $ksrv 'Store.AppHost\Store.AppHost.csproj') -o $pub 2>&1 | ForEach-Object { "$_" }
+        $env:STRATUM_DEPLOY = $before
+        $ErrorActionPreference = $eap
+        $composePath = Join-Path $pub 'docker-compose.yaml'
+        if (Test-Path $composePath) {
+            $compose = Get-Content $composePath -Raw
+            if ($compose.Contains('backups:') -and $compose.Contains('backup loop') -and $compose.Contains('/backups') -and $compose.Contains('/keycloak')) {
+                Pass 'backups: in the file Docker Compose reads on the server'
+            } else { Write-Host $compose; Fail 'backups in docker-compose.yaml (1.3)' }
+        } else {
+            Write-Host '  - backups in docker-compose.yaml skipped: aspire publish did not make it here' -ForegroundColor Yellow
+            $pubOut | Select-Object -Last 8 | ForEach-Object { Write-Host "    $_" }
+        }
+    }
+    # 1.3: the rules over a copy, compiled and tested in both architectures.
+    foreach ($s in 'orders', 'shop') {
+        Invoke-Dotnet test (Join-Path $rq $s) -c Release -v q -nologo; Pass "rules over a copy: $s builds and its tests pass"
+    }
     Invoke-Dotnet build (Join-Path $mrg 'orders') -c Release -v q -nologo
     Invoke-Dotnet build (Join-Path $mrg 'Shop.AppHost') -c Release -v q -nologo; Pass 'merge: the merged service and AppHost build'
     # Migrations on both branches: stratum merge remakes the model snapshot from the merged model (dotnet ef).

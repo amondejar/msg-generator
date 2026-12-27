@@ -101,8 +101,8 @@ if [[ -z "$STRATUM" || -z "$PKGS" ]]; then
   dotnet build "$ROOT/Stratum.slnx" -c Release -v q -nologo >/dev/null
   dotnet pack "$ROOT/Stratum.slnx" -c Release --no-build -o "$PKGS" -v q -nologo >/dev/null
   GLOBAL="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //')"
-  rm -rf "$GLOBAL"/stratumkit.servicedefaults* "$GLOBAL"/stratumkit.ddd "$GLOBAL"/stratumkit.messaging*
   STRATUM="$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll"
+  rm -rf "$GLOBAL"/stratumkit.*/"$(dotnet "$STRATUM" --version)"   # only this version: other services may use the others
 fi
 MSG=(dotnet "$STRATUM")
 

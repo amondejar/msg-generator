@@ -264,6 +264,13 @@ public static partial class EntityCodeGen
             })),
         };
         AddReplicaChecks(tokens, definition, entity);
+        if (RequirementTest(definition, entity) is { } test)
+        {
+            tokens["RequirementTestReference"] = test.Reference;
+            tokens["RequirementTestRow"] = test.Row;
+            tokens["RequirementTestDb"] = $"global::{(clean ? $"{service}.Infrastructure.Persistence" : $"{service}.Api.Data")}.{service}DbContext";
+        }
+
         return tokens;
     }
 
@@ -752,7 +759,13 @@ public static partial class EntityCodeGen
     /// </summary>
     /// <param name="Field">The field of the request the error goes to (CustomerId, Lines).</param>
     /// <param name="Ids">Given the request or command ("request"), the ids to check (Many) or the id.</param>
-    internal sealed record ReplicaCheck(string Field, string Parameter, ReplicaDefinition Replica, bool Many, bool Nullable, Func<string, string> Ids);
+    internal sealed record ReplicaCheck(string Field, string Parameter, ReplicaDefinition Replica, bool Many, bool Nullable, Func<string, string> Ids)
+    {
+        /// <summary>What the row it points to has to be like ("Status = Active"), and what the client reads when it isn't.</summary>
+        public string? Requires { get; init; }
+
+        public string? RequiresMessage { get; init; }
+    }
 
     internal static IReadOnlyList<ReplicaCheck> ReplicaChecks(ServiceDefinition definition, EntityDefinition entity)
     {
@@ -764,7 +777,7 @@ public static partial class EntityCodeGen
         {
             if (p.ReplicaOf is { } own && replicas.TryGetValue(own, out var replica) && !p.IsList)
             {
-                checks.Add(new ReplicaCheck(p.Name, Camel(p.Name), replica, false, p.Nullable, root => $"{root}.{p.Name}"));
+                checks.Add(new ReplicaCheck(p.Name, Camel(p.Name), replica, false, p.Nullable, root => $"{root}.{p.Name}") { Requires = p.Rules?.Requires, RequiresMessage = p.Rules?.RequiresMessage });
             }
 
             if (p.Type == PropertyTypes.ObjectType && (definition.Types ?? []).FirstOrDefault(t => t.Name == p.Of) is { IsValueObject: false } item)
@@ -774,11 +787,11 @@ public static partial class EntityCodeGen
                     // A request's list can come missing (null in the JSON); a command's never does, and "?." on it would make the
                     // compiler think it may be null in the rest of the handler (CS8604 when it's passed to the aggregate).
                     var ids = p.IsList
-                        ? (Func<string, string>)(root => root == "command"
+                        ? (Func<string, string>)(root => root is "command" or "entity"
                             ? $"{root}.{p.Name}.Select(item => (Guid?)item.{f.Name}).OfType<Guid>().Distinct().ToList()"
                             : $"({root}.{p.Name}?.Select(item => (Guid?)item.{f.Name}) ?? []).OfType<Guid>().Distinct().ToList()")
-                        : root => $"new[] {{ (Guid?)({root}.{p.Name}{(root == "command" && !p.Nullable ? "." : "?.")}{f.Name}) }}.OfType<Guid>().ToList()";
-                    checks.Add(new ReplicaCheck(p.Name, Camel(p.Name) + f.Name, replicas[f.ReplicaOf!], true, true, ids));
+                        : root => $"new[] {{ (Guid?)({root}.{p.Name}{(root is "command" or "entity" && !p.Nullable ? "." : "?.")}{f.Name}) }}.OfType<Guid>().ToList()";
+                    checks.Add(new ReplicaCheck(p.Name, Camel(p.Name) + f.Name, replicas[f.ReplicaOf!], true, true, ids) { Requires = f.Rules?.Requires, RequiresMessage = f.Rules?.RequiresMessage });
                 }
             }
         }
@@ -832,6 +845,70 @@ public static partial class EntityCodeGen
         tokens["ReferenceArguments"] = Join(tokens["ReferenceArguments"], checks.Select(c => c.Ids("command")), ", ");
         tokens["ReferenceQueries"] = Join(tokens["ReferenceQueries"],
             checks.Select(c => Code(c, c.Many ? $"{c.Parameter}.Distinct().ToList()" : c.Parameter, message => $"            return {message};")), "\n\n");
+
+        AddRequirements(tokens, [.. checks.Where(c => c.Requires is not null)]);
+    }
+
+    /// <summary>
+    /// What a row has to be like to be pointed to ("rules.requires"): checked on create, and on update only for the references
+    /// that change, so what was valid when it was saved can still be edited.
+    /// </summary>
+    private static void AddRequirements(Dictionary<string, string> tokens, IReadOnlyList<ReplicaCheck> checks)
+    {
+        static string Message(ReplicaCheck c, string ids) => c.RequiresMessage is { Length: > 0 } own ? PropertyTypes.CSharpString(own)
+            : $"$\"El {c.Replica.Entity} con Id {{{ids}}} no se puede usar aquí: hace falta {c.Requires!.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal).Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}.\"";
+
+        static string Code(ReplicaCheck c, string value, Func<string, string> onUnmet)
+        {
+            var set = $"db.{c.Replica.Plural}";
+            var predicate = ReferenceRequirement.Predicate(c.Requires!, c.Replica);
+            if (!c.Many)
+            {
+                var id = c.Parameter + "Value";
+                return $"        if ({value} is {{ }} {id} && !await {set}.AnyAsync(e => e.Id == {id} && {predicate}, cancellationToken))\n        {{\n{onUnmet(Message(c, id))}\n        }}";
+            }
+
+            var ids = c.Parameter + "Ids";
+            var unmet = "unmet" + char.ToUpperInvariant(c.Parameter[0]) + c.Parameter[1..];
+            return $"        var {ids} = {value};\n" +
+                   $"        if ({ids}.Count > 0)\n        {{\n" +
+                   $"            var {unmet} = await {set}.Where(e => {ids}.Contains(e.Id) && !({predicate})).Select(e => e.Id).ToListAsync(cancellationToken);\n" +
+                   $"            if ({unmet}.Count > 0)\n            {{\n" +
+                   onUnmet(Message(c, $"string.Join(\", \", {unmet})")).Insert(0, "    ") +
+                   "\n            }\n        }";
+        }
+
+        // Only what changes: the reference as it was (entity), taken out of what is asked for (command, request).
+        static string Changed(ReplicaCheck c, string root) => c.Many
+            ? $"{c.Ids(root)}.Except({c.Ids("entity")}).ToList()"
+            : $"{c.Ids(root)} == {c.Ids("entity")} ? null : {c.Ids(root)}";
+
+        tokens["RequirementParameters"] = string.Join(", ", checks.Select(c => $"{(c.Many ? "IReadOnlyCollection<Guid>" : "Guid?")} {c.Parameter}"));
+        tokens["RequirementArguments"] = string.Join(", ", checks.Select(c => c.Ids("command")));
+        tokens["RequirementChangedArguments"] = string.Join(", ", checks.Select(c => Changed(c, "command")));
+        tokens["RequirementQueries"] = string.Join("\n\n", checks.Select(c => Code(c, c.Many ? $"{c.Parameter}.Distinct().ToList()" : c.Parameter, message => $"            return {message};")));
+        tokens["RequirementRequestArguments"] = string.Join(", ", checks.Select(c => c.Ids("request")));
+        tokens["RequirementRequestChangedArguments"] = string.Join(", ", checks.Select(c => Changed(c, "request")));
+        tokens["RequirementChecks"] = string.Join("\n\n", checks.Select(c => Code(c, c.Many ? $"{c.Parameter}.Distinct().ToList()" : c.Parameter, message => $"            errors[\"{c.Field}\"] = [{message}];")));
+    }
+
+    /// <summary>
+    /// The generated test of a requirement: another row in the copy, that doesn't meet it, and a request that points to it.
+    /// Null when there's none of the entity's own, or no value that breaks it can be told.
+    /// </summary>
+    internal static (string Reference, string Row)? RequirementTest(ServiceDefinition definition, EntityDefinition entity)
+    {
+        foreach (var c in ReplicaChecks(definition, entity).Where(c => c is { Requires: not null, Many: false }))
+        {
+            var condition = ReferenceRequirement.Parse(c.Requires!)[0];
+            var property = c.Replica.Properties.First(p => p.Name.Equals(condition.Property, StringComparison.OrdinalIgnoreCase));
+            if (ReferenceRequirement.Sample(property, condition, meets: false) is { } value)
+            {
+                return (c.Field, ReplicaCodeGen.TestRow(definition, c.Replica, "refused", (property.Name, value)));
+            }
+        }
+
+        return null;
     }
 
     internal static string Camel(string name)

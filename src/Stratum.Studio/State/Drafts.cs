@@ -34,11 +34,15 @@ public sealed class PropertyDraft
 
         return type switch
         {
-            "string" => (rules with { Min = null, Max = null }).OrNull(),
-            "int" or "long" or "decimal" => (rules with { MinLength = null, MaxLength = null, Format = null, Pattern = null, Example = null, Unique = type == "decimal" ? null : rules.Unique }).OrNull(),
+            "string" => (rules with { Min = null, Max = null, Requires = null, RequiresMessage = null }).OrNull(),
+            "int" or "long" or "decimal" => (rules with { Requires = null, RequiresMessage = null, MinLength = null, MaxLength = null, Format = null, Pattern = null, Example = null, Unique = type == "decimal" ? null : rules.Unique }).OrNull(),
             _ => null,
         };
     }
+
+    /// <summary>What a reference to a copy asks of its row ("requires"): the only rule it can have.</summary>
+    public static PropertyRules? FittingReplica(PropertyRules? rules, bool list) =>
+        rules?.Requires is null || list ? null : new PropertyRules { Requires = rules.Requires, RequiresMessage = rules.RequiresMessage };
 
     /// <summary>Name in stratum.json. Null for a property added in this session. If it differs from <see cref="Name"/>, it's a rename.</summary>
     public string? OriginalName { get; init; }
@@ -75,7 +79,7 @@ public sealed class PropertyDraft
         var nullable = Nullable && !IsList;
         if (ReplicaOf is { } replica)
         {
-            return new PropertyDefinition { Name = name, Type = "guid", Nullable = nullable, ReplicaOf = replica, List = list };
+            return new PropertyDefinition { Name = name, Type = "guid", Nullable = nullable, ReplicaOf = replica, List = list, Rules = FittingReplica(Rules, IsList) };
         }
 
         return References is { } target
@@ -331,7 +335,7 @@ public sealed class ServiceDraft
             Name = ServiceName.Normalize(t.Name),
             // An item's fields may be value objects of the service (the model rules check which ones fit where).
             Properties = string.IsNullOrWhiteSpace(t.Properties) ? [] : [.. PropertyTypes.Parse(t.Properties, enums, TypeNames).Select(p =>
-                t.Rules.TryGetValue(p.Name, out var rules) && PropertyDraft.Fitting(rules, p.Type, p.IsList) is { } fitting ? p with { Rules = fitting } : p)],
+                t.Rules.TryGetValue(p.Name, out var rules) && (p.References is null && p.ReplicaOf is null ? PropertyDraft.Fitting(rules, p.Type, p.IsList) : PropertyDraft.FittingReplica(rules, p.IsList)) is { } fitting ? p with { Rules = fitting } : p)],
             ValueObject = t.ValueObject ? true : null,
         })];
 

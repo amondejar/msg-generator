@@ -540,6 +540,42 @@ try {
     await until(() => { const t = read(join(system, "sales", "stratum.json")); return t.includes('"example": "EUR"') && t.includes("A-Z"); }, "the rules aren't in stratum.json");
   });
 
+  await step("a rule over the copy of another service with the form; and an old copy, updated from the event map", async () => {
+    const [clients, sales] = [join(system, "clients"), join(system, "sales")];
+    cli("new", "Clients", "-o", clients, "--architecture", "clean-ddd", ...(process.env.PACKAGES ? ["--package-source", process.env.PACKAGES] : []));
+    cli("enum", "add", "ClientStatus", "--values", "Active, Blocked", "--path", clients);
+    cli("add", "entity", "Client", "--props", "Name:string, Status:ClientStatus", "--path", clients);
+    cli("messaging", "on", "--broker", "kafka", "--path", clients);
+    cli("events", "on", "Client", "--path", clients);
+    cli("replica", "add", clients, "Client", "--fields", "Name, Status", "--path", sales);
+    const order = JSON.parse(read(join(sales, "stratum.json"))).entities.find((e) => e.name === "Order");
+    const spec = order.properties.map((p) => `${p.name}:${p.enum ?? p.of ?? p.references ?? p.type}${p.list ? "[]" : ""}${p.nullable ? "?" : ""}`);
+    cli("entity", "update", "Order", "--props", [...spec, "ClientId:Client?"].join(", "), "--path", sales);
+    await open("services");
+    await page.locator("#nav-search").fill("Sales");
+    await page.getByRole("button", { name: "Abrir Sales" }).click();
+    await until(async () => (await page.locator(".crumbs").innerText()).includes("Sales"), "Sales doesn't open");
+    await page.evaluate(() => Blazor.navigateTo("/entities"));
+    await page.getByRole("button", { name: "Editar ClientId" }).first().click();
+    const dialog = page.locator(".modal").last();
+    await dialog.getByLabel("Dato que se comprueba").selectOption("Status");
+    await dialog.locator(".btn-primary").click();
+    await until(async () => (await dialog.innerText()).includes("Falta el valor"), "a condition without a value is accepted");
+    await dialog.getByLabel("Valor que tiene que tener").selectOption("Active");
+    await dialog.locator(".btn-primary").click();
+    await until(async () => await page.locator(".modal").count() === 0, "the dialog doesn't close");
+    await page.evaluate(() => Blazor.navigateTo("/apply"));
+    const apply = page.locator("main button, .main button", { hasText: "Aplicar" }).first();
+    await until(() => apply.isEnabled(), "there's nothing to apply");
+    await apply.click();
+    await until(() => read(join(sales, "stratum.json")).includes('"requires": "Status = Active"'), "the rule isn't in stratum.json");
+    cli("--no-consumers", "rule", "set", "Client.Name", "--example", "Ana", "--path", clients);
+    await open("events");
+    await page.getByRole("button", { name: "Actualizar copia" }).first().click();
+    await until(async () => await page.getByRole("button", { name: "Actualizar copia" }).count() === 0, "the copies are still old");
+    check(read(join(sales, "stratum.json")).includes('"example": "Ana"'), "the copy wasn't updated");
+  });
+
   await step("the verdict on the system, and an architecture rule added and removed with the form", async () => {
     await open("system/check");
     const verdict = page.locator(".verdict");
@@ -579,6 +615,20 @@ try {
     await page.locator("main details summary").waitFor();
     check((await page.locator("main details").textContent()).includes("gh secret set DEPLOY_SSH_KEY"), "the commands aren't shown");
     check(await page.getByRole("button", { name: "Desplegar ahora" }).isDisabled(), "it can deploy without a server");
+    // The backups of the server (1.3).
+    const watch = join(system, ".github", "workflows", "backups.yml");
+    const outside = page.getByLabel("También fuera del servidor (opcional)");
+    await outside.fill("una clave");
+    await outside.press("Tab");
+    await page.getByRole("button", { name: "Activar las copias" }).click();
+    await page.getByText("no es un destino").waitFor();
+    await outside.fill("fuera:copias");
+    await outside.press("Tab");
+    await page.getByRole("button", { name: "Activar las copias" }).click();
+    await until(() => existsSync(watch), "the backups aren't on");
+    await page.getByRole("button", { name: "Quitarlas" }).click();
+    await until(() => !existsSync(watch), "the backups are still on");
+    await until(async () => !(await page.getByRole("button", { name: "Dejar de desplegar desde GitHub" }).isDisabled()), "the page doesn't answer");
     await page.getByRole("button", { name: "Dejar de desplegar desde GitHub" }).click();
     await until(() => !existsSync(workflow), "the workflow is still there");
     if (before !== null) write(workspace, before); else rmSync(workspace);

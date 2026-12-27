@@ -7,6 +7,9 @@ using System.Net;
 using System.Net.Http.Json;
 using {{Service}}.Api.Features;
 using {{Service}}.Api.Features.{{Entities}};
+// @stratum:if requirementTest
+using Microsoft.Extensions.DependencyInjection;
+// @stratum:end
 
 namespace {{Service}}.Api.Tests.Features;
 
@@ -221,6 +224,30 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
     }
     // @stratum:end
 
+    // @stratum:if requirementTest
+    [Fact]
+    public async Task ReferenceThatDoesNotMeetTheRuleIsRejected()
+    {
+        using var client = {{TestClient}};
+        var refused = Guid.NewGuid();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<{{RequirementTestDb}}>();
+            {{RequirementTestRow}}
+            await db.SaveChangesAsync();
+        }
+
+        var request = (await SampleRequestAsync(client)) with { {{RequirementTestReference}} = refused };
+        var response = await client.PostAsJsonAsync(Collection, request);
+
+        // @stratum:if cleanDdd
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        // @stratum:else
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        // @stratum:end
+    }
+
+    // @stratum:end
     /// <summary>POST and the URI of the new {{Entity}}.</summary>
     private static async Task<Uri> CreateAsync(HttpClient client, {{Entity}}Request request)
     {

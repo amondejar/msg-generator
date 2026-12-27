@@ -454,6 +454,7 @@ public static partial class SpecGenerator
         {
             var owner = (d.Replicas ?? []).FirstOrDefault(r => r.Entity == replicaOf)?.Service ?? "otro servicio";
             return $"id de un {replicaOf} de {owner}: tiene que estar en la réplica (si no, 400 / 422); sin clave ajena" +
+                   (p.Rules?.Requires is { } requires ? $" · al elegirlo, con `{requires}`" : string.Empty) +
                    (p.Nullable ? string.Empty : " · obligatorio");
         }
 
@@ -657,6 +658,15 @@ public static partial class SpecGenerator
             s.AppendLine($"  Escenario: {p.Name} repetido");
             s.AppendLine($"    Dado un {entity.Name} con un {p.Name}");
             s.AppendLine($"    Cuando envío POST {route} con ese mismo {p.Name}");
+            s.AppendLine($"    Entonces la respuesta es {(d.Architecture == Architectures.CleanDdd ? 422 : 400)} y no se guarda");
+        }
+
+        foreach (var p in entity.Properties.Where(p => p.ReplicaOf is not null && p.Rules?.Requires is not null))
+        {
+            s.AppendLine();
+            s.AppendLine($"  Escenario: {p.ReplicaOf} que no cumple {p.Rules!.Requires}");
+            s.AppendLine($"    Dado un {p.ReplicaOf} que no cumple {p.Rules.Requires}");
+            s.AppendLine($"    Cuando envío POST {route} con su id en {p.Name}");
             s.AppendLine($"    Entonces la respuesta es {(d.Architecture == Architectures.CleanDdd ? 422 : 400)} y no se guarda");
         }
 

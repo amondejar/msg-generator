@@ -143,6 +143,13 @@ public static partial class {{Entity}}Endpoints
         }
 
         // @stratum:end
+        // @stratum:if hasRequirements
+        if (await UnmetRequirementsAsync({{RequirementRequestArguments}}, db, cancellationToken) is { } unmet)
+        {
+            return unmet;
+        }
+
+        // @stratum:end
         // @stratum:if hasUnique
         if (await DuplicateReferencesAsync(null, request, db, cancellationToken) is { } duplicate)
         {
@@ -184,6 +191,14 @@ public static partial class {{Entity}}Endpoints
         if (await MissingReferencesAsync(request, db, cancellationToken) is { } missing)
         {
             return missing;
+        }
+
+        // @stratum:end
+        // @stratum:if hasRequirements
+        // Only what changes: what was valid when it was saved can still be edited.
+        if (await UnmetRequirementsAsync({{RequirementRequestChangedArguments}}, db, cancellationToken) is { } unmet)
+        {
+            return unmet;
         }
 
         // @stratum:end
@@ -288,6 +303,18 @@ public static partial class {{Entity}}Endpoints
     {
         var errors = new Dictionary<string, string[]>();
 {{ReferenceChecks}}
+
+        return errors.Count == 0 ? null : TypedResults.ValidationProblem(errors);
+    }
+    // @stratum:end
+    // @stratum:if hasRequirements
+
+    /// <summary>400 when what the request points to isn't as it has to be (stratum.json "requires", over the local copy of the other service).</summary>
+    private static async Task<ValidationProblem?> UnmetRequirementsAsync(
+        {{RequirementParameters}}, {{Service}}DbContext db, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>();
+{{RequirementChecks}}
 
         return errors.Count == 0 ? null : TypedResults.ValidationProblem(errors);
     }

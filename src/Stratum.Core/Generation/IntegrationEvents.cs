@@ -93,6 +93,7 @@ public static class IntegrationEvents
             properties.AddRange(operation.Parameters.Where(p => !properties.Any(x => x.Name == p.Name)));
         }
 
-        return [.. properties.Select(p => PropertyTypes.OnTheWire(p, service.Types))];
+        // What this service asks of a reference ("requires") is its own business: it isn't part of the contract.
+        return [.. properties.Select(p => PropertyTypes.OnTheWire(p.Rules?.Requires is null ? p : p with { Rules = (p.Rules with { Requires = null, RequiresMessage = null }).OrNull() }, service.Types))];
     }
 }

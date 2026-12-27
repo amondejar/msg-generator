@@ -241,11 +241,42 @@ public static class Replicas
                 {
                     yield return $"{owner}.{p.Name}: 1–1 (unique) y el comportamiento al borrar (onDelete) no valen con una réplica ({p.ReplicaOf}): sin clave ajena, borrar en el otro servicio no puede impedirse ni propagarse.";
                 }
+                else if (p.Rules?.Requires is { } requires && definition.Replicas!.First(r => r.Entity == p.ReplicaOf) is var copy
+                         && ReferenceRequirement.Problems($"{owner}.{p.Name}", requires, copy).FirstOrDefault() is { } unmet)
+                {
+                    yield return unmet;
+                }
                 else if (definition.Persistence is null)
                 {
                     yield return $"{owner}.{p.Name}: comprobar la réplica de {p.ReplicaOf} necesita base de datos.";
                 }
             }
+        }
+    }
+
+    /// <summary>What a copy keeps that it didn't before (everything, for a new one).</summary>
+    internal static IReadOnlyList<string> Gains(ServiceDefinition current, ReplicaDefinition replica)
+    {
+        var was = (current.Replicas ?? []).FirstOrDefault(r => r.Service == replica.Service && r.Entity == replica.Entity);
+        return [.. replica.Properties.Where(p => was?.Properties.Any(x => x.Name == p.Name) != true).Select(p => p.Name)];
+    }
+
+    /// <summary>
+    /// The new data of a copy is read from its owner's API when the service starts. If that API asks to sign in, the rows that
+    /// already existed stay without it until they change; and with a condition on it, none of them could be chosen.
+    /// </summary>
+    internal static IEnumerable<string> LoadWarnings(ServiceDefinition current, ServiceDefinition updated, IEnumerable<ServiceDefinition> system)
+    {
+        foreach (var replica in updated.Replicas ?? [])
+        {
+            if (Gains(current, replica) is not { Count: > 0 } gained || system.FirstOrDefault(s => s.Service.Name == replica.Service)?.Features.Auth != true)
+            {
+                continue;
+            }
+
+            var asked = ReferenceRequirement.On(updated, replica.Entity).SelectMany(x => ReferenceRequirement.Parse(x.Requires)).Any(c => gained.Contains(c.Property, StringComparer.OrdinalIgnoreCase));
+            yield return $"{replica.Service} pide iniciar sesión, y {updated.Service.Name} no puede leer de su API los {replica.Entity} que ya existen: llegarán a la copia ({string.Join(", ", gained)}) cuando cambien. " +
+                         $"Para traerlos al arrancar, configura Replicas:{replica.Service}:Authorization{(asked ? "; hasta entonces, tu condición los rechaza" : string.Empty)}.";
         }
     }
 

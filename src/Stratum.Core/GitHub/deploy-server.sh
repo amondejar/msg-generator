@@ -87,6 +87,17 @@ $(tail -n 40 "$log")"
   works
 }
 
+# The backups of the system ("stratum deploy backups on"), if they're there already.
+backups() {
+  local found
+  found="$(docker ps --filter label=com.docker.compose.service=backups --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' | awk -F'|' -v app="$app" 'index($2, app) == 1 { print $1; exit }')"
+  [[ -n "$found" ]] || return 2
+  docker exec "$found" backup "$@" </dev/null
+}
+
+# Before touching anything: a new version brings its migrations, and going back doesn't undo them.
+backups now || { [[ $? == 2 ]] || say "AVISO: no se ha podido hacer una copia de seguridad antes de desplegar. Se despliega igual; mírala después: sigue la última buena."; }
+
 say "Desplegando $version en $app (antes: ${current:-nada})"
 if deploy "$version"; then
   echo "$version" > "$base/current"
@@ -94,6 +105,7 @@ if deploy "$version"; then
   ls -1t "$versions"/*.tar.gz | tail -n +6 | while IFS= read -r old; do [[ "$old" == "$package" ]] || rm -f -- "$old"; done
   ls -1t "$logs"/*.log | tail -n +21 | while IFS= read -r old; do rm -f -- "$old"; done
   docker image prune -f >/dev/null 2>&1 || true
+  backups status || true
   say "OK: $version está en marcha${url:+ en $url}"
   exit 0
 fi
@@ -104,7 +116,7 @@ if [[ -z "$current" || "$current" == "$version" || ! -s "$versions/$current.tar.
 fi
 say "Volviendo a $current"
 if deploy "$current"; then
-  fail "$version no se ha desplegado: el sistema ha vuelto a $current y funciona. Si $version trajo migraciones, la base de datos las conserva."
+  fail "$version no se ha desplegado: el sistema ha vuelto a $current y funciona. Si $version trajo migraciones, la base de datos las conserva (si tienes copias de seguridad, hay una de justo antes)."
 fi
 echo "$why" >&2
 fail "$version no funciona, y al volver a $current tampoco: entra en el servidor y mira $logs."

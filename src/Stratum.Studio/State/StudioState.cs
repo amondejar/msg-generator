@@ -232,6 +232,42 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return lines;
     }
 
+    /// <summary>Copies again the contracts these services listen to (same as "stratum subscribe --sync"), on disk.</summary>
+    public IReadOnlyList<string> UpdateCopies(IEnumerable<string> services)
+    {
+        var lines = new List<string>();
+        lastOwnWrite = DateTimeOffset.UtcNow;
+        foreach (var name in services)
+        {
+            if (Services.FirstOrDefault(s => s.Definition.Service.Name == name) is not { } service)
+            {
+                continue;
+            }
+
+            try
+            {
+                var path = FullPath(service.Directory);
+                var updated = ServicePlanner.SyncSubscriptions(service.Definition, Services.Select(s => s.Definition));
+                var plan = ServicePlanner.Plan(path, service.Definition, updated, new GenerationOptions { Team = Stratum.Core.Templating.TeamTemplates.Find(path) });
+                plan.Apply();
+                lines.Add(L($"✔ {name}: su copia está al día ({plan.Changes.Count} archivo(s)). Pasa sus tests.", $"✔ {name}: its copy is up to date ({plan.Changes.Count} file(s)). Run its tests."));
+            }
+            catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+            {
+                lines.Add($"✘ {name}: {e.Message}");
+            }
+        }
+
+        Reload();
+        if (!Dirty && Current is { IsNew: false } current && Services.FirstOrDefault(s => s.Directory == current.Directory) is { } reopened)
+        {
+            Open(reopened);
+        }
+
+        Changed?.Invoke();
+        return lines;
+    }
+
     /// <summary>A new entity as stratum.json keeps it: 1–N and "restrict" are the defaults, so they aren't written.</summary>
     private static EntityDefinition Normalized(EntityDefinition entity) => entity with
     {
@@ -739,6 +775,23 @@ public sealed class StudioState(StudioOptions options) : IDisposable
     /// <summary>The public address of the system's server (the AppHost's StratumPublicUrl), or null.</summary>
     public string? PublicUrl =>
         ExistingAppHost is { } appHost ? AspireGenerator.PublicUrl(Workspace, appHost[..^".AppHost".Length]) : null;
+
+    /// <summary>The backups of the system on its server ("stratum deploy backups on"), or null.</summary>
+    public ServerBackups? Backups => ExistingAppHost is { } appHost ? ServerBackups.Of(Workspace, appHost[..^".AppHost".Length]) : null;
+
+    /// <summary>Turns the backups on (or changes them), or off with <see cref="ServerBackups.Off"/>; and GitHub's look at them, if it deploys from there.</summary>
+    public AspireResult SetBackups(ServerBackups backups)
+    {
+        lastOwnWrite = DateTimeOffset.UtcNow;
+        var name = ExistingAppHost is { } appHost ? appHost[..^".AppHost".Length] : AspireGenerator.DefaultSystemName(Workspace);
+        var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)], DeployTargets, backups: backups);
+        if (Stratum.Core.GitHub.ContinuousDeploy.Auto(Workspace) is { } auto)
+        {
+            Stratum.Core.GitHub.ContinuousDeploy.Enable(Workspace, auto);
+        }
+
+        return result;
+    }
 
     /// <summary>Whether Grafana goes with the system on its server (the AppHost's StratumMonitoring).</summary>
     public bool Monitoring =>

@@ -133,6 +133,59 @@
             </div>
         </details>
     }
+    @if (State.PublicUrl is not null)
+    {
+        <section class="card stack" style="gap: 10px" aria-labelledby="h-backups">
+            <h2 class="section" id="h-backups">@L("Copias de seguridad", "Backups")</h2>
+            @if (State.Backups is null)
+            {
+                <div class="msg warn">@L("Los datos de tu servidor no tienen copia: si se pierde el servidor, o una versión estropea la base de datos, no hay vuelta atrás.", "The data on your server has no copy: if the server is lost, or a version damages the database, there's no way back.")</div>
+                <span class="hint">@L("Al activarlas, el servidor copia sus bases de datos PostgreSQL y los usuarios de Keycloak cada noche y antes de cada despliegue, y restaura cada copia en una base de datos de prueba para saber que sirve.", "When they're on, the server copies its PostgreSQL databases and Keycloak's users every night and before each deployment, and restores each copy in a scratch database to know it works.")</span>
+            }
+            else
+            {
+                <span>✔ @L("Cada noche (03:00 UTC) y antes de cada despliegue; cada copia se restaura en una base de datos de prueba para saber que sirve.", "Every night (03:00 UTC) and before each deployment; each copy is restored in a scratch database to know it works.")
+                    @if (auto is not null)
+                    {
+                        <text> </text>@L("GitHub las mira cada mañana: si una falla, te escribe.", "GitHub looks at them every morning: if one fails, it writes to you.")
+                    }
+                </span>
+            }
+            <div style="display: grid; grid-template-columns: 160px minmax(220px, 420px); gap: 12px; align-items: end">
+                <label class="field">@L("Días que se guardan", "Days they're kept")
+                    <input type="number" min="1" max="3650" @bind="keepDays" />
+                </label>
+                <label class="field">@L("También fuera del servidor (opcional)", "Out of the server too (optional)")
+                    <input type="text" class="mono" placeholder="fuera:copias/@(State.Workspace is { } w ? System.IO.Path.GetFileName(w.TrimEnd('/', '\\')).ToLowerInvariant() : "sistema")" autocomplete="off" @bind="copyTo" />
+                </label>
+            </div>
+            <span class="hint">@L("Un nombre que eliges tú y una carpeta: Google Drive, OneDrive, S3, Backblaze… Se conecta después, en el servidor, con un comando; aquí no se escribe ninguna clave. Sin esto, las copias se pierden si se pierde el servidor.", "A name you choose and a folder: Google Drive, OneDrive, S3, Backblaze… It's connected afterwards, on the server, with a command; no key is written here. Without it, the copies are lost if the server is.")</span>
+            <div class="row" style="gap: 8px; flex-wrap: wrap">
+                <button type="button" class="btn btn-primary" disabled="@busy" @onclick="() => SaveBackupsAsync(true)">@(State.Backups is null ? L("Activar las copias", "Turn the backups on") : L("Guardar", "Save"))</button>
+                @if (State.Backups is not null)
+                {
+                    <button type="button" class="btn" disabled="@busy" @onclick="() => SaveBackupsAsync(false)">@L("Quitarlas", "Turn them off")</button>
+                }
+            </div>
+            @if (State.Backups is { } backups)
+            {
+                <details>
+                    <summary><b>@L("Ver cómo están, recuperar datos y llevártelas", "See how they are, recover data and take them away")</b></summary>
+                    <div class="stack" style="gap: 14px; margin-top: 12px">
+                        @foreach (var (title, note, commands) in backups.Guide(System.IO.Path.GetFileNameWithoutExtension(State.ExistingAppHost ?? string.Empty)))
+                        {
+                            <div class="stack" style="gap: 6px">
+                                <b>@title</b>
+                                <span class="hint">@note</span>
+                                <pre class="mono" style="margin: 0; white-space: pre-wrap; overflow-wrap: anywhere">@commands</pre>
+                                <div><button type="button" class="btn" @onclick="() => CopyAsync(title, commands)">@(copied == title ? L("Copiado", "Copied") : L("Copiar", "Copy"))</button></div>
+                            </div>
+                        }
+                    </div>
+                </details>
+            }
+        </section>
+    }
 </main>
 
 @code {
@@ -147,6 +200,8 @@
     private string? error;
     private string? notice;
     private string? copied;
+    private int keepDays = ServerBackups.DefaultKeepDays;
+    private string copyTo = string.Empty;
     private string? confirming;   // empty: what's in main; otherwise, a commit
 
     private bool Ready => steps.Where(s => s.Key is "target" or "github").All(s => s.Done == true);
@@ -154,6 +209,7 @@
     protected override async Task OnInitializedAsync()
     {
         Look();
+        (keepDays, copyTo) = (State.Backups?.KeepDays ?? ServerBackups.DefaultKeepDays, State.Backups?.CopyTo ?? string.Empty);
         if (RendererInfo.IsInteractive && auto is not null)
         {
             await AskAsync();   // gh takes seconds: never while prerendering
@@ -200,6 +256,20 @@
             await AskAsync();
         }
     }
+
+    private async Task SaveBackupsAsync(bool on)
+    {
+        var wanted = on ? new ServerBackups(keepDays, string.IsNullOrWhiteSpace(copyTo) ? null : copyTo.Trim()) : ServerBackups.Off;
+        if (await RunAsync(() => backupNotes = State.SetBackups(wanted).Notes))
+        {
+            notice = (on
+                ? L("✔ Copias activadas en tu equipo. Llegan al servidor con el próximo despliegue: sube los cambios en GitHub.", "✔ Backups on, on your machine. They reach the server with the next deployment: push the changes in GitHub.")
+                : L("✔ Sin copias desde el próximo despliegue. Las que hay en el servidor se quedan.", "✔ No backups from the next deployment on. The ones on the server stay."))
+                + string.Concat(backupNotes.Select(n => " " + n));
+        }
+    }
+
+    private IReadOnlyList<string> backupNotes = [];
 
     private async Task DisableAsync()
     {

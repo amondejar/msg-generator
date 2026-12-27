@@ -99,6 +99,10 @@
     {
         var replica = EntityEditors.TypeName(Editor.Type);
         <span class="hint">@L($"Se guarda el id del {replica} de otro servicio. Al crear o modificar, Stratum comprueba que está en la réplica (si no, 400/422); sin clave ajena, porque la réplica llega por eventos. En el backoffice se elige de la lista de {replica}.", $"The id of another service's {replica} is stored. When created or changed, Stratum checks it is in the replica (400/422 if not); no foreign key, since the replica arrives by events. In the backoffice it's picked from the list of {replica}.")</span>
+        @if (Editor.HasRequires && ReplicaTargets.FirstOrDefault(r => r.Entity == replica) is { } copy)
+        {
+            <RequiresFields Rules="Editor" Replica="copy" OnChanged="StateHasChanged" />
+        }
     }
     else if (Editor.IsItem)
     {

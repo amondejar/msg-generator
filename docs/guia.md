@@ -73,6 +73,8 @@ Y en los `.cs`, **IntelliSense** (Roslyn, el compilador de C#, dentro del Studio
 - **Parámetros**: al abrir `(` en una llamada, las sobrecargas con el parámetro en el que estás.
 - **Errores mientras escribes**: los del compilador, subrayados al momento, sin guardar ni compilar. Los de los
   analizadores (CA…) siguen viniendo de **Compilar**.
+- Si faltan paquetes en tu equipo (alguien vació la caché de NuGet), el editor los restaura solo (1.3); si no puede
+  descargarlos, dice cuál y por qué.
 
 Lee el proyecto como lo compila `dotnet build` (sus referencias, sus `using` implícitos, sus generadores de código
 como `[LoggerMessage]` o `[GeneratedRegex]`): la primera vez tarda unos segundos en prepararlo (`dotnet msbuild`,
@@ -536,14 +538,65 @@ Qué hace en cada despliegue:
   y su identidad son variables: `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_KNOWN_HOSTS` y, si no es el 22, `DEPLOY_PORT`.
 - **Quien pueda cambiar `main` puede desplegar**, y el usuario `stratum` puede usar Docker, que equivale a administrar el
   servidor. Protege `main` y no uses ese servidor para otras cosas.
-- **Las bases de datos no vuelven atrás.** Volver a una versión cambia el código; las migraciones aplicadas se quedan. Haz
-  copias de seguridad de los volúmenes.
+- **Las bases de datos no vuelven atrás.** Volver a una versión cambia el código; las migraciones aplicadas se quedan. Por
+  eso, con las [copias de seguridad](#copias-de-seguridad-en-el-servidor-stratum-deploy-backups-on) activadas, se hace una
+  justo antes de cada despliegue.
 - **Dónde está en el servidor:** `~/stratum/<Sistema>`: `app` (el código y `.deploy` con las contraseñas), `versions` (las 5
   últimas) y `logs` (el registro completo de los 20 últimos despliegues).
 - **Si ya desplegabas a mano** en ese servidor desde otra carpeta, para antes ese sistema: los dos usarían los puertos 80 y 443.
   El nuevo puede empezar con contraseñas y volúmenes propios (dependen de la carpeta): haz antes una copia de los datos.
 - Los archivos son `.github/workflows/deploy.yml` y `.github/deploy/server.sh`. Stratum los mantiene al día al subir cambios;
   quita la marca de la primera línea del workflow y será tuyo.
+
+#### Copias de seguridad en el servidor (`stratum deploy backups on`)
+
+```bash
+stratum deploy backups on                                 # 14 días, en el servidor
+stratum deploy backups on --keep 30 --copy-to fuera:copias/tienda   # y también fuera de él
+stratum deploy backups                                    # cómo están y los comandos
+stratum deploy backups off
+```
+
+Con el siguiente despliegue, el servidor lleva un contenedor más (`backups`), con el mismo PostgreSQL del sistema (1.3):
+
+- **Cuándo:** cada noche a las 03:00 UTC, **antes de cada despliegue** desde GitHub y al arrancar si no hay ninguna reciente.
+- **Qué copia:** todas las bases de datos PostgreSQL y los usuarios de Keycloak. No copia SQL Server, los mensajes de Kafka, los
+  paneles de Grafana ni `.deploy/secrets.json`: guarda ese archivo tú, en un gestor de contraseñas.
+- **Una copia que no se puede restaurar no cuenta:** cada una se restaura en una base de datos de prueba, que se borra después. Si
+  falla, no sustituye a la anterior.
+- **Dónde:** `<Sistema>.AppHost/.deploy/backups` en el servidor (nunca en git), una carpeta por copia y `latest`. Se borran a los
+  días que digas, pero nunca las tres últimas.
+- **Fuera del servidor:** con `--copy-to <nombre>:<carpeta>`, otro contenedor sube cada copia con
+  [rclone](https://rclone.org) (Google Drive, OneDrive, S3, Backblaze, SFTP…). El destino y sus claves se configuran una vez en el
+  servidor (`rclone config`) y se quedan allí, en `.deploy/rclone`: Stratum no los ve. **Sin esto, si se pierde el servidor se
+  pierden también las copias.** Los datos son de tus usuarios: si el destino no es solo tuyo, cífralos con un destino `crypt`.
+- **Si algo falla, te enteras:** con el despliegue desde GitHub, un workflow (`backups.yml`) las mira cada mañana. Si falta la de esa
+  noche, falló o no salió del servidor, el workflow falla y GitHub te escribe.
+
+En el servidor:
+
+```bash
+backup() { docker exec $(docker ps -qf label=com.docker.compose.service=backups) backup "$@"; }
+backup status                                  # la última, y qué falla si algo falla
+backup now                                     # una ahora
+backup list                                    # todas
+backup check 2026-12-27_030000                 # volver a probar una
+backup restore bookings-db                     # la última; o backup restore bookings-db 2026-12-27_030000
+```
+
+Restaurar **no borra lo que hay**: la base de datos actual queda con otro nombre (`bookings-db_before_restore_…`) y los servicios
+se vuelven a conectar solos. Cada base de datos vuelve a su momento por separado: si restauras una, puede que otro servicio sepa
+cosas que ella ya no. Cuando compruebes que todo está bien, borra la antigua (`dropdb`), porque ocupa sitio.
+
+Para recuperar los usuarios de Keycloak (`keycloak.tar.gz` de la copia), con el sistema en marcha, desde la carpeta de la copia:
+
+```bash
+k=$(docker ps -qf label=com.docker.compose.service=keycloak); docker stop $k
+docker run --rm --volumes-from $k -v "$PWD:/copia:ro" alpine tar -xzf /copia/keycloak.tar.gz -C /opt/keycloak/data
+docker start $k
+```
+
+En el Studio: **Despliegue → Copias de seguridad**. Asistentes de IA: `set_deploy` con `backups`.
 
 #### Monitorización en el servidor (`stratum deploy monitoring on`)
 
@@ -1713,6 +1766,25 @@ stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Tot
   con un mensaje que lo dice («No existe ningún Product con Id … en la réplica de Catalog»). Dentro de una lista
   (`Lines[].ProductId`), una sola consulta para todos los ids. Es consistencia eventual: lo creado hace un instante en el
   otro servicio puede tardar un momento en llegar.
+- **Qué tiene que cumplir para poder elegirla** (1.3), leyendo la copia local, sin llamar al otro servicio:
+
+  ```bash
+  stratum rule set Booking.PlayerId --requires "Status = Active" --requires-message "El jugador no está activo: no puede reservar."
+  stratum rule set OrderLine.ProductId --requires "State = OnSale|Draft and Stock >= 1"     # en cada línea de la lista
+  stratum rule set Booking.PlayerId --requires none                                         # quitarla
+  ```
+
+  - Condiciones: `=`, `!=` (uno o varios valores con `|`), `>=` y `<=` para números, y varias a la vez con `and`. Valen los
+    datos que guarda la copia: textos, sí/no y números. Un enum del otro servicio es su texto; si escribes un valor que no
+    tiene, Stratum lo avisa y dice cuáles hay.
+  - Se comprueba al crear, y al modificar **solo si la referencia cambia**: una reserva de un jugador que después se bloquea se
+    puede seguir editando. Si no se cumple, 422 (clean-ddd) o 400 en su campo (vertical slice).
+  - Los tests generados usan una fila que la cumple y prueban que otra que no la cumple se rechaza. Si en el otro servicio se
+    cambia el nombre de ese dato, la condición lo sigue.
+  - Si el otro servicio pide iniciar sesión, las filas que ya existían no reciben un dato **nuevo** de la copia hasta que cambian
+    (o hasta configurar `Replicas:<Servicio>:Authorization`): el plan lo avisa, porque la condición las rechazaría.
+  - En el Studio: la propiedad, **Solo se puede elegir un … si…**; en un cambio, **Diseño → + Regla de un dato**. Asistentes de
+    IA: `set_rules` con `requires`.
 - **En el backoffice** se elige con un buscador de la lista del servicio dueño (los productos de Catalog, a través del
   gateway), y en las tablas se ve su nombre. No sirve de filtro de la lista (el servicio no tiene esa relación).
 - Los tests generados ponen una fila en cada réplica (`TestReplicas.Product`) y la usan en sus peticiones. Desde la
@@ -1727,7 +1799,9 @@ stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Tot
 
 Un resumen compacto del sistema, de solo lectura: una ficha pequeña por servicio (broker, cuántos eventos publica y escucha,
 avisos) y una tabla con cada evento, quién lo publica, quién lo escucha y si llega (en rojo si hay un problema: contrato
-desactualizado, nadie lo publica, brokers distintos). Desde ahí, **Abrir diseñador** para cambiar las conexiones y
+desactualizado, nadie lo publica, brokers distintos). Si a quien escucha solo le falta copiar una regla o un ejemplo, o datos
+nuevos que aún no usa, no es un problema: lo dice en gris, con **Actualizar copia** en la misma fila (1.3). Y cambiar una regla de
+un dato que viaja en un evento actualiza también a quien lo escucha, como ya hacía cambiar el dato. Desde ahí, **Abrir diseñador** para cambiar las conexiones y
 **Especificación AsyncAPI**.
 
 #### Diseñador de eventos (Studio)
@@ -2025,7 +2099,7 @@ a otros servicios»), con su orden y un ✕ para quitar cada paso. Los botones a
 | **+ Lista de valores** · **+ Valor compuesto** | Un enumerado (para estados, categorías) o un objeto de valor (importe y moneda…). |
 | **+ Acción** | Una operación: los datos que pide, de qué estado a cuál pasa (también a un estado nuevo) y si avisa a otros servicios. |
 | **+ Regla de un dato** | Mínimo y máximo, o longitud y formato. |
-| **+ Avisar de cambios** · **+ Escuchar un evento** · **+ Copia de otro servicio** | Publicar altas, cambios y bajas; escuchar un evento de otro servicio (con tu handler); una réplica. |
+| **+ Avisar de cambios** · **+ Escuchar un evento** · **+ Copia de otro servicio** | Publicar altas, cambios y bajas; escuchar un evento de otro servicio (con tu handler); una réplica, o cambiar qué datos guarda una que ya tienes (1.3). |
 
 Cada formulario escribe en `diseno.md` los comandos que tocan, en el orden en que se aplican y bajo el servicio que
 tocan (y activa la mensajería si hace falta). La vista **diseno.md** enseña lo mismo como comandos, para git, la CLI y
@@ -2571,4 +2645,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 99. ✅ Primera versión para quien no lo conoce (1.0): `stratum eject` (irse sin ataduras), README en inglés, un [ejemplo](../examples/shop/README.md) que se hace con un script y que la prueba de humo repite en cada cambio, el porqué de la regla en `stratum check`, y los handlers escritos con el formulario, en inglés como el resto de lo generado.
 100. ✅ MongoDB como base de datos por servicio (1.1), con lo que respondió la prueba previa (`docs/pruebas/mongodb`: 12 de 14, y los dos NO eran el mismo error con otro nombre) y una prueba contra un MongoDB de verdad. ⏳ Con MongoDB: desplegarlo (contraseña), «Ver datos» y el monolito. El resto de ideas, en [docs/ideas.md](ideas.md).
 101. ✅ Lo que enseñó llevar un sistema de verdad hasta su servidor (1.2): los paquetes del backoffice se comprueban y se reparan antes de arrancar (`stratum backoffice repair`), cada test que falla dice su propio motivo y de qué servicio es, las reglas de los campos de un value object en su diálogo, el inicio de sesión se activa sin romper los tests con un `ApiFactory.cs` tuyo, y los repositorios en `master` tienen su CI y su despliegue.
+102. ✅ Menos tropiezos y copias de seguridad (1.3): copias de seguridad en el servidor, probadas restaurándolas, antes de cada despliegue y también fuera de él (`stratum deploy backups`); qué tiene que cumplir lo que se elige de otro servicio (`--requires "Status = Active"`), sin código; cambiar en el Diseño los datos de una copia; un mapa de eventos que no alarma si lo que viaja es igual; y el editor de código restaura solo los paquetes que faltan.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -145,8 +145,10 @@ try {
         Invoke-Dotnet pack $sln -c Release --no-build -o $Packages -v q -nologo
         $globalLine = (& dotnet nuget locals global-packages --list | Out-String).Trim()
         $global = $globalLine.Substring($globalLine.IndexOf(':') + 1).Trim()
-        Get-ChildItem $global -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like 'stratumkit.*' } | Remove-Item -Recurse -Force
         $Stratum = Join-Path $Root 'src\Stratum.Cli\bin\Release\net10.0\stratum.dll'
+        $version = (& dotnet $Stratum --version | Out-String).Trim()
+        # Only this version: other services on this machine may use the others.
+        Get-ChildItem $global -Directory -Filter 'stratumkit.*' -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName $version } | Where-Object { Test-Path $_ } | Remove-Item -Recurse -Force
     }
 
     # The system: Catalog (vertical slice) publishes Product; Orders (clean-ddd) keeps a replica of it; a gateway in front.

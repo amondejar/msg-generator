@@ -350,7 +350,7 @@ public static partial class PropertyTypes
         return ValueRules.Number(second);
     }
 
-    private static string CSharpString(string text) =>
+    internal static string CSharpString(string text) =>
         "\"" + text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal) + "\"";
 
     /// <summary>API contract of an item type: OrderItem → OrderItemContract.</summary>

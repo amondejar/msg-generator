@@ -18,6 +18,15 @@ internal sealed class {{Entity}}Integrity({{Service}}DbContext db) : I{{Entity}}
         return null;
     }
     // @stratum:end
+    // @stratum:if hasRequirements
+
+    public async Task<string?> UnmetRequirementAsync({{RequirementParameters}}, CancellationToken cancellationToken)
+    {
+{{RequirementQueries}}
+
+        return null;
+    }
+    // @stratum:end
     // @stratum:if hasUnique
 
     public async Task<string?> DuplicateReferenceAsync(Guid? id, {{UniqueParameters}}, CancellationToken cancellationToken)

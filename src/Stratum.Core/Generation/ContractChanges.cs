@@ -320,6 +320,26 @@ public static class ContractChanges
         return !Same(Contracts(before), Contracts(after));
     }
 
+    /// <summary>
+    /// Whether two copies of a contract carry the same data (1.3): then what differs is only what doesn't travel (a rule,
+    /// an example, the order), and who listens receives the same as always.
+    /// </summary>
+    public static bool SameOnTheWire(IReadOnlyList<PropertyDefinition> a, IReadOnlyList<PropertyDefinition> b)
+    {
+        ArgumentNullException.ThrowIfNull(a);
+        ArgumentNullException.ThrowIfNull(b);
+        return a.Count == b.Count && a.All(x => b.FirstOrDefault(y => y.Name == x.Name) is { } other && Shape(x) == Shape(other));
+    }
+
+    /// <summary>Whether the copies of who listens change with this change, though what travels may not (a rule of a field: their test data follow it).</summary>
+    public static bool CopiesChange(ServiceDefinition before, ServiceDefinition after)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        var (a, b) = (Contracts(before), Contracts(after));
+        return a.Count != b.Count || !a.All(x => b.TryGetValue(x.Key, out var other) && ServicePlanner.SameProperties(x.Value, other));
+    }
+
     /// <summary>One warning per consumer, with what to do after applying (<paramref name="followed"/>: updated with it).</summary>
     public static IEnumerable<string> Warnings(IReadOnlyList<ContractImpact> impacts, IReadOnlyCollection<string>? followed = null)
     {

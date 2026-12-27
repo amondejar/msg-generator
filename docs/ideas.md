@@ -1,7 +1,7 @@
 # Ideas para siguientes versiones
 
 Lo que podría hacer Stratum más atractivo para desarrolladores y arquitectos. No es un compromiso: cuando una idea se decide,
-pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 26/12/2026.
+pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 27/12/2026.
 
 **La idea de fondo:** la IA (o la persona) propone; Stratum genera lo repetitivo siempre igual y **comprueba** el resultado.
 Cada idea nueva debería reforzar eso. Si solo añade opciones, espera.
@@ -15,11 +15,14 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 - **I10 MongoDB como base de datos por servicio**: en la 1.1.
 - **I19 a I23**, lo que salió al llevar padel86 a su servidor: en la 1.2 (paquetes del backoffice, el motivo de cada test, reglas
   de los value objects en el Studio, el inicio de sesión con un `ApiFactory.cs` tuyo, y repositorios en `master`).
+- **I17, I18, I24 e I25**, y las **copias de seguridad** del servidor: en la 1.3 (condiciones sobre la copia de otro servicio, cambiar
+  esa copia en el Diseño, el editor que restaura los paquetes que faltan y avisos del mapa de eventos que no asustan).
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
+| I26 | **Copias que leen de un servicio con inicio de sesión**: hoy, al crear una copia o añadirle un dato, lo que ya existía no llega si el otro servicio pide iniciar sesión (hay que poner `Replicas:<Servicio>:Authorization` a mano). Que los servicios se identifiquen entre ellos con el Keycloak del sistema. Salió al hacer la 1.3 con padel86. | Los dos | M |
 | I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 
 ## Después
@@ -35,15 +38,12 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 
 | # | Idea | Tamaño |
 |---|---|---|
-| I17 | **Reglas que miran otros datos** antes de crear o cambiar (p. ej. «solo reserva un jugador activo», leyendo su copia local): hoy hay que envolver el caso de uso a mano y registrarlo en `Program.cs`. Salió en padel86. | S |
-| I18 | **Cambiar en el Diseño los datos de una copia que ya existe**: el formulario solo sabe crear copias nuevas; hoy se escribe el comando `stratum replica fields` en `diseno.md`. Salió en padel86. | S |
 | I15 | **La CLI en inglés**: sus mensajes y los documentos que escribe (especificación, cambios) solo están en español. El Studio ya está en los dos. | M |
 | I9 | **JSON flexible dentro de PostgreSQL** para datos sin forma fija: conserva transacciones, migraciones y despliegue. | S |
 | I11 | **RabbitMQ** como broker, además de Kafka y Azure Service Bus. | M |
 | I12 | **Kubernetes** como destino de `stratum deploy`, apoyado en lo que ya trae Aspire (Helm). | M |
 | I13 | **Multi-tenant**: varios clientes en el mismo sistema, con sus datos separados. | L |
 | I14 | **Calidad de los tests** (mutaciones con Stryker.NET): si los tests de un requisito fallan de verdad cuando el código está mal. | M |
-| I15 | **Copias de seguridad** de las bases de datos en el despliegue a un servidor propio, con su prueba de restaurar. | M |
 
 ## Descartadas por ahora
 

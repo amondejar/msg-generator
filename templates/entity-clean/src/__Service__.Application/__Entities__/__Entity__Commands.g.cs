@@ -36,6 +36,13 @@ public sealed partial class Create{{Entity}}Handler(
             throw new DomainException(missing);
         }
         // @stratum:end
+        // @stratum:if hasRequirements
+
+        if (await integrity.UnmetRequirementAsync({{RequirementArguments}}, cancellationToken) is { } unmet)
+        {
+            throw new DomainException(unmet);
+        }
+        // @stratum:end
         // @stratum:if hasUnique
 
         if (await integrity.DuplicateReferenceAsync(null, {{UniqueArguments}}, cancellationToken) is { } duplicate)
@@ -74,6 +81,14 @@ public sealed partial class Update{{Entity}}Handler(
         if (await integrity.MissingReferenceAsync({{ReferenceArguments}}, cancellationToken) is { } missing)
         {
             throw new DomainException(missing);
+        }
+
+        // @stratum:end
+        // @stratum:if hasRequirements
+        // Only what changes: what was valid when it was saved can still be edited.
+        if (await integrity.UnmetRequirementAsync({{RequirementChangedArguments}}, cancellationToken) is { } unmet)
+        {
+            throw new DomainException(unmet);
         }
 
         // @stratum:end

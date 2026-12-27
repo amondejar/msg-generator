@@ -30,7 +30,16 @@ public sealed record DesignService(
     IReadOnlyDictionary<string, IReadOnlyList<string>> Enums,
     IReadOnlyList<string> ValueObjects,
     IReadOnlyList<(string Entity, string Event)> Published,
-    IReadOnlyList<string> Replicas);
+    IReadOnlyList<string> Replicas)
+{
+    /// <summary>The same copies, with what each one keeps (1.3).</summary>
+    public IReadOnlyList<DesignCopy> Copies { get; init; } = [];
+}
+
+/// <summary>A local copy of an entity of another service.</summary>
+/// <param name="Publisher">Its owner, as <see cref="DesignService.Name"/>.</param>
+/// <param name="Fields">The data it copies, besides the id.</param>
+public sealed record DesignCopy(string Entity, string Publisher, IReadOnlyList<string> Fields);
 
 /// <summary>
 /// The design of a change without writing commands (0.89): its steps in words, the services and entities they leave for
@@ -100,9 +109,12 @@ public static partial class ChangeDesign
                 Enums = (d.Enums ?? []).ToDictionary(e => e.Name, e => e.Values.ToList(), StringComparer.Ordinal),
                 ValueObjects = [.. d.ValueObjects.Select(v => v.Name)],
                 Replicas = [.. (d.Replicas ?? []).Select(r => r.Entity)],
+                Copies = (d.Replicas ?? []).ToDictionary(r => r.Entity, r => (r.Service, r.Properties.Select(p => p.Name).ToList()), StringComparer.Ordinal),
             });
         }
 
+        var folders = SpecChanges.Services(change.Root).GroupBy(s => s.Definition.Service.Name, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => SpecChanges.ServiceName(g.First()), StringComparer.OrdinalIgnoreCase);
         foreach (var group in change.Model)
         {
             foreach (var command in group.Commands)
@@ -124,7 +136,11 @@ public static partial class ChangeDesign
             s.Enums.ToDictionary(e => e.Key, e => (IReadOnlyList<string>)e.Value, StringComparer.Ordinal),
             s.ValueObjects,
             [.. s.Entities.SelectMany(e => (e.Publishes ? Subscription.Events : []).Concat(e.PublishedOperations.Select(p => p.StartsWith(e.Name, StringComparison.Ordinal) ? p[e.Name.Length..] : p)).Select(ev => (e.Name, ev)))],
-            s.Replicas))];
+            s.Replicas)
+        {
+            // An owner that is in the system is written by its name; the forms use its folder.
+            Copies = [.. s.Copies.Select(c => new DesignCopy(c.Key, folders.GetValueOrDefault(c.Value.Publisher, c.Value.Publisher), c.Value.Fields))],
+        })];
     }
 
     /// <summary>
@@ -313,9 +329,11 @@ public static partial class ChangeDesign
         - Acción: stratum entity operation add <Entidad> <Acción> [--params "Motivo:string"] [--publish]  (--publish: avisa a otros servicios con <Entidad>.<Acción en pasado>)
         - Estados: stratum entity lifecycle <Entidad> --state <CampoEnum> --transition "Acción: Origen, Origen -> Destino" ... (UN solo paso por entidad, después de todas sus acciones, con todas las transiciones, las de antes también)
         - Regla de un dato: stratum rule set <Entidad>.<Campo> [--min N] [--max N] [--min-length N] [--max-length N] [--format email|url|phone]
+          · solo se puede elegir uno que cumpla algo (el campo apunta a una copia de otro servicio): stratum rule set Booking.PlayerId --requires "Status = Active" --requires-message "El jugador no está activo."
         - Avisar de altas, cambios y bajas: stratum events on <Entidad>
         - Escuchar un evento de otro servicio: stratum subscribe <carpeta del publicador> <Entidad>.<Created|Updated|Deleted|Evento de una acción>
         - Copia local de datos de otro servicio: stratum replica add <carpeta del publicador> <Entidad> --fields "Campo, Campo"
+        - Cambiar qué datos guarda una copia que ya existe: stratum replica fields <carpeta del publicador> <Entidad> --fields "Campo, Campo" (la lista ENTERA, los de antes y los nuevos)
         - Mensajería (una vez por servicio que publica o escucha): stratum messaging on --broker kafka
         Ejemplo (bookings ya existe; payments es nuevo):
           sistema:  stratum new Payments -o payments --architecture clean-ddd
@@ -503,6 +521,7 @@ public static partial class ChangeDesign
             ("events", "on") => ("publish", $"Avisa de altas, cambios y bajas de {string.Join(", ", w.Skip(2).TakeWhile(x => !x.StartsWith("--", StringComparison.Ordinal)))}"),
             ("subscribe", var publisher) => ("listen", $"Escucha {Arg(2)} de {publisher}"),
             ("replica", "add") => ("replica", $"Copia de {Arg(3)} de {Arg(2)}{(Option("--fields") is { } f ? $": {f}" : string.Empty)}"),
+            ("replica", "fields") => ("replica", $"La copia de {Arg(3)} de {Arg(2)} pasa a guardar: {Option("--fields") ?? "todo"}"),
             ("rule", "set") => ("rule", $"Regla de {Arg(2)}: {RuleText(w)}"),
             _ => ("other", command),
         };
@@ -538,6 +557,8 @@ public static partial class ChangeDesign
                 "--max-length" => $"como mucho {w[i + 1]} letras",
                 "--format" => $"formato {w[i + 1]}",
                 "--pattern" => $"patrón {w[i + 1]}",
+                "--requires" => $"solo con {w[i + 1]}",
+                "--requires-message" => $"si no, «{w[i + 1]}»",
                 _ => $"{w[i]} {w[i + 1]}",
             });
         }
@@ -625,11 +646,17 @@ public static partial class ChangeDesign
                 }
 
                 break;
-            case ("replica", "add") when w.Count > 3:
+            case ("replica", "add" or "fields") when w.Count > 3:
                 if (!service.Replicas.Contains(w[3]))
                 {
                     service.Replicas.Add(w[3]);
                 }
+
+                // Without --fields, everything it publishes.
+                var owner = w[2].Replace('\\', '/').TrimEnd('/').Split('/')[^1];
+                service.Copies[w[3]] = (owner, Option("--fields") is { } chosen
+                    ? [.. chosen.Split([',', ';'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)]
+                    : services.FirstOrDefault(s => string.Equals(s.Name, owner, StringComparison.OrdinalIgnoreCase))?.Entities.FirstOrDefault(e => e.Name == w[3])?.Properties.Select(p => p.Name).ToList() ?? []);
 
                 break;
             case ("events", "on"):
@@ -680,6 +707,8 @@ public static partial class ChangeDesign
 
         /// <summary>The entities of other services it has a local copy of.</summary>
         public List<string> Replicas { get; init; } = [];
+
+        public Dictionary<string, (string Publisher, List<string> Fields)> Copies { get; init; } = new(StringComparer.Ordinal);
     }
 
     private sealed class WorkingEntity(string name)

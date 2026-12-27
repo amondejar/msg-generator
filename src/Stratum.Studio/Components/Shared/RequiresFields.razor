@@ -1,0 +1,95 @@
+@* What the row a reference points to (a copy of another service's entity) has to be like to be chosen: "Status es Active". *@
+@inject StudioState State
+@{
+    var fields = Replica.Properties.Where(ReferenceRequirement.CanCheck).ToList();
+    var chosen = fields.FirstOrDefault(p => p.Name == Rules.RequiresProperty);
+    var values = chosen is null ? [] : chosen.Type == "bool" ? ["true", "false"] : ReferenceRequirement.ValuesOf(State.Services.Select(s => s.Definition), Replica, chosen.Name);
+    var number = chosen?.Type is "int" or "long" or "decimal";
+}
+<div class="field" style="margin: 0">@L($"Solo se puede elegir un {Replica.Entity} si…", $"A {Replica.Entity} can only be chosen if…")</div>
+@if (Rules.RequiresText is not null)
+{
+    <label class="field">
+        @L("Condiciones", "Conditions")
+        <input type="text" class="mono" @bind="Rules.RequiresText" @bind:after="OnChanged.InvokeAsync" autocomplete="off" />
+    </label>
+}
+else if (fields.Count == 0)
+{
+    <span class="hint">@L($"Tu copia de {Replica.Entity} no guarda ningún dato que se pueda comprobar. Añádelo en Mensajería → Réplicas.", $"Your copy of {Replica.Entity} keeps nothing that can be checked. Add it in Messaging → Replicas.")</span>
+}
+else
+{
+    <div style="display: grid; grid-template-columns: 1.2fr 0.9fr 1.2fr; gap: 12px">
+        <label class="field">
+            @L("Dato", "Data")
+            <select aria-label="@L("Dato que se comprueba", "Data that is checked")" value="@Rules.RequiresProperty" @onchange="Choose">
+                <option value="">@L("sin condición", "no condition")</option>
+                @foreach (var p in fields)
+                {
+                    <option value="@p.Name">@p.Name</option>
+                }
+            </select>
+        </label>
+        @if (chosen is not null)
+        {
+            <label class="field">
+                @L("Condición", "Condition")
+                <select @bind="Rules.RequiresOperator" @bind:after="OnChanged.InvokeAsync">
+                    <option value="=">@L("es", "is")</option>
+                    <option value="!=">@L("no es", "is not")</option>
+                    @if (number)
+                    {
+                        <option value=">=">@L("es al menos", "is at least")</option>
+                        <option value="<=">@L("es como mucho", "is at most")</option>
+                    }
+                </select>
+            </label>
+            @if (values.Count > 0 && (Rules.RequiresValue.Length == 0 || values.Contains(Rules.RequiresValue)))
+            {
+                <label class="field">
+                    @L("Valor", "Value")
+                    <select aria-label="@L("Valor que tiene que tener", "Value it has to have")" @bind="Rules.RequiresValue" @bind:after="OnChanged.InvokeAsync">
+                        <option value="">@L("elige…", "choose…")</option>
+                        @foreach (var v in values)
+                        {
+                            <option value="@v">@(chosen.Type == "bool" ? v == "true" ? L("sí", "yes") : "no" : v)</option>
+                        }
+                    </select>
+                </label>
+            }
+            else
+            {
+                <label class="field">
+                    @L("Valor", "Value")
+                    <input type="text" @bind="Rules.RequiresValue" @bind:after="OnChanged.InvokeAsync" autocomplete="off" placeholder="@(number ? "3" : "Active")" />
+                </label>
+            }
+        }
+    </div>
+}
+@if (Rules.RequiresText is not null || chosen is not null)
+{
+    <label class="field">
+        @L("Mensaje si no se cumple (opcional)", "Message when it isn't met (optional)")
+        <input type="text" @bind="Rules.RequiresMessage" @bind:after="OnChanged.InvokeAsync" autocomplete="off" placeholder="@L($"El {Replica.Entity} no se puede elegir.", $"The {Replica.Entity} can't be chosen.")" />
+    </label>
+    <span class="hint">@L($"Se comprueba en tu copia, sin llamar a {Replica.Service}: al crear, y al modificar solo si se cambia por otro. Lo que ya estaba guardado se puede seguir editando.", $"Checked in your copy, without calling {Replica.Service}: on create, and on update only if it's changed for another one. What was already saved can still be edited.")</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public EntityEditors.RuleInputs Rules { get; set; } = default!;
+
+    [Parameter, EditorRequired] public ReplicaDefinition Replica { get; set; } = default!;
+
+    /// <summary>The dialog checks again what's missing.</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private Task Choose(ChangeEventArgs e)
+    {
+        Rules.RequiresProperty = e.Value?.ToString() ?? string.Empty;
+        Rules.RequiresOperator = "=";
+        Rules.RequiresValue = string.Empty;
+        return OnChanged.InvokeAsync();
+    }
+}

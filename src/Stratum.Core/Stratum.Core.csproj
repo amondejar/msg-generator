@@ -11,6 +11,7 @@
   -->
   <ItemGroup>
     <EmbeddedResource Include="GitHub\deploy-server.sh" LogicalName="github/deploy-server.sh" />
+    <EmbeddedResource Include="Deploy\*.sh" LogicalName="deploy/%(Filename)%(Extension)" />
     <EmbeddedResource Include="..\..\templates\**\*"
                       LogicalName="templates/$([System.String]::Copy('%(RecursiveDir)').Replace('\', '/'))%(Filename)%(Extension)" />
   </ItemGroup>

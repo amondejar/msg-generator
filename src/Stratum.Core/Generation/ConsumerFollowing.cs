@@ -68,8 +68,17 @@ public static class ConsumerFollowing
                 continue;
             }
 
-            var plan = ServicePlanner.Plan(consumerDirectory, current, updated,
-                new GenerationOptions { Team = Templating.TeamTemplates.Find(consumerDirectory) }, system: services);
+            ChangePlan plan;
+            try
+            {
+                plan = ServicePlanner.Plan(consumerDirectory, current, updated,
+                    new GenerationOptions { Team = Templating.TeamTemplates.Find(consumerDirectory) }, system: services);
+            }
+            catch (StratumException ex)
+            {
+                throw new StratumException($"{before.Service.Name} no puede cambiar así: {current.Service.Name} lo escucha y dejaría de ser válido. {ex.Message}");
+            }
+
             var needsMigration = updated.HasMigrations && !SameReplicas(current, updated);
             updates.Add(new ConsumerUpdate(current.Service.Name, consumerDirectory, plan, summary, needsMigration));
         }
@@ -125,6 +134,26 @@ public static class ConsumerFollowing
             }).ToList();
             renamed = consumer with { Replicas = newReplicas, PendingRenames = pending.Count == 0 ? null : pending };
 
+            // What the references ask of the copy ("Status = Active") names the field as it's called now.
+            PropertyDefinition Renamed(PropertyDefinition p) =>
+                p.ReplicaOf is { } of && p.Rules?.Requires is { } requires && replicas.Any(r => r.Service == publisher && r.Entity == of)
+                    ? p with
+                    {
+                        Rules = p.Rules with
+                        {
+                            Requires = string.Join(" and ", ReferenceRequirement.Parse(requires).Select(c => renames.TryGetValue((of, c.Property), out var to) ? c with { Property = to } : c)),
+                        },
+                    }
+                    : p;
+            if (replicas.Any(r => ReferenceRequirement.On(consumer, r.Entity).Any()))
+            {
+                renamed = renamed with
+                {
+                    Entities = [.. renamed.Entities.Select(e => e with { Properties = [.. e.Properties.Select(Renamed)] })],
+                    Types = renamed.Types is null ? null : [.. renamed.Types.Select(t => t with { Properties = [.. t.Properties.Select(Renamed)] })],
+                };
+            }
+
             // The contracts of the renamed events too, so the sync below sees them as the same field.
             renamed = renamed with
             {
@@ -149,6 +178,10 @@ public static class ConsumerFollowing
             if (subscription.Service == publisher && was is not null && !SameFields(was.Properties, subscription.Properties))
             {
                 summary?.Add($"contrato de {subscription.EventClass} copiado de nuevo{(subscription.HasHandler ? " (revisa tu handler si usa un campo que cambia)" : string.Empty)}");
+            }
+            else if (subscription.Service == publisher && was is not null && !ServicePlanner.SameProperties(was.Properties, subscription.Properties))
+            {
+                summary?.Add($"datos de prueba de {subscription.EventClass}: siguen las reglas nuevas (lo que llega es igual)");
             }
         }
 

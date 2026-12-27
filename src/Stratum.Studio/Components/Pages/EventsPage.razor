@@ -80,6 +80,15 @@
                     </div>
                 }
             </div>
+            @if (updated is { Count: > 0 })
+            {
+                <div class="msg @(updated.Any(l => l.StartsWith('✘')) ? "warn" : "ok") stack" role="status" style="gap: 4px">
+                    @foreach (var line in updated)
+                    {
+                        <span style="white-space: pre-wrap">@line</span>
+                    }
+                </div>
+            }
             @if (routes.Count == 0)
             {
                 <div class="card hint">@L("Ningún servicio publica ni escucha eventos todavía. Ábrelo en el diseñador y arrastra un evento de un servicio a otro.", "No service publishes or listens to events yet. Open the designer and drag an event from one service to another.")</div>
@@ -108,9 +117,23 @@
                                     <span class="badge">@consumer</span>
                                 }
                             </span>
-                            @if (route.Problem is { } problem)
+                            @if (route.Problem is not null || route.Outdated.Count > 0)
                             {
-                                <span style="color: var(--err)">⚠ @problem</span>
+                                <span class="stack" style="gap: 6px; align-items: flex-start">
+                                    @if (route.Problem is { } problem)
+                                    {
+                                        <span style="color: var(--err)">⚠ @problem</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="hint">@L($"✔ llega igual; {string.Join(" y ", route.Outdated)} {(route.Outdated.Count == 1 ? "prueba" : "prueban")} con datos antiguos", $"✔ arrives the same; {string.Join(" and ", route.Outdated)}: old test data")</span>
+                                    }
+                                    @if (route.Outdated.Count > 0 && State.ChangeMode is null)
+                                    {
+                                        <button type="button" class="btn" title="@L("Copia de nuevo el contrato que publica el servicio, como «stratum subscribe --sync». Tus handlers no se tocan.", "Copies again the contract the service publishes, like \"stratum subscribe --sync\". Your handlers aren't touched.")"
+                                                @onclick="() => updated = State.UpdateCopies(route.Outdated)">@L("Actualizar copia", "Update copy")</button>
+                                    }
+                                </span>
                             }
                             else
                             {
@@ -156,7 +179,7 @@
     private string service = string.Empty;
     private bool onlyAttention;
 
-    // Problems first, then the ones nobody listens to; within those, by publisher and event.
+    // Problems first, then the ones with an old copy, then the ones nobody listens to; within those, by publisher and event.
     private List<EventRoute> Filter(IReadOnlyList<EventRoute> routes) =>
     [
         .. routes
@@ -164,10 +187,11 @@
                         || r.EventClass.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)
                         || r.Topic.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase))
             .Where(r => service.Length == 0 || r.Publisher == service || r.Consumers.Contains(service))
-            .Where(r => !onlyAttention || r.Problem is not null || r.Consumers.Count == 0)
-            .OrderBy(r => r.Problem is null).ThenBy(r => r.Consumers.Count == 0).ThenBy(r => r.Publisher).ThenBy(r => r.EventClass, StringComparer.Ordinal),
+            .Where(r => !onlyAttention || r.Problem is not null || r.Outdated.Count > 0 || r.Consumers.Count == 0)
+            .OrderBy(r => r.Problem is null).ThenBy(r => r.Outdated.Count == 0).ThenBy(r => r.Consumers.Count == 0).ThenBy(r => r.Publisher).ThenBy(r => r.EventClass, StringComparer.Ordinal),
     ];
 
+    private IReadOnlyList<string>? updated;
     private bool showSpec;
     private string? exported;
 

@@ -332,6 +332,11 @@ public static class ServicePlanner
     {
         ArgumentNullException.ThrowIfNull(current);
         rules = rules?.OrNull();
+        if (rules?.Requires is { } requires)
+        {
+            rules = rules with { Requires = ReferenceRequirement.Normalize(requires) };
+        }
+
         PropertyDefinition Apply(PropertyDefinition p) => p with { Rules = rules };
 
         ServiceDefinition updated;
@@ -785,7 +790,9 @@ public static class ServicePlanner
                 var latest = SubscriptionTo(publisher, subscription.Entity, subscription.Event);
                 if (!SameProperties(latest.Properties, subscription.Properties))
                 {
-                    result.Add((subscription, latest, $"{subscription.Service} ha cambiado los datos de {subscription.EventClass}"));
+                    result.Add((subscription, latest, ContractChanges.SameOnTheWire(latest.Properties, subscription.Properties)
+                        ? $"copia anticuada de {subscription.EventClass}: lo que llega es igual, solo cambian las reglas o los ejemplos para los tests"
+                        : $"{subscription.Service} ha cambiado los datos de {subscription.EventClass}"));
                 }
             }
             catch (StratumException ex)
@@ -819,7 +826,7 @@ public static class ServicePlanner
         return Replicas.Refresh(consumer with { Subscriptions = remaining.Count == 0 ? null : remaining });
     }
 
-    private static bool SameProperties(IReadOnlyList<PropertyDefinition>? a, IReadOnlyList<PropertyDefinition>? b) =>
+    internal static bool SameProperties(IReadOnlyList<PropertyDefinition>? a, IReadOnlyList<PropertyDefinition>? b) =>
         a is null || b is null ? a is null && b is null
             : a.Count == b.Count && a.Zip(b).All(p => p.First with { Fields = null } == p.Second with { Fields = null } && SameProperties(p.First.Fields, p.Second.Fields));
 
@@ -1167,6 +1174,13 @@ public static class ServicePlanner
 
         warnings.AddRange(CheckReferences(directory, current, updated));
         warnings.AddRange(Relations.Warnings(current, updated));
+        if ((updated.Replicas ?? []).Any(r => ReferenceRequirement.On(updated, r.Entity).Any() || Replicas.Gains(current, r).Count > 0))
+        {
+            var around = system ?? SystemAround(directory);
+            warnings.AddRange(ReferenceRequirement.Warnings(updated, around));
+            warnings.AddRange(Replicas.LoadWarnings(current, updated, around));
+        }
+
         IReadOnlyList<ConsumerUpdate> consumers = [];
         IReadOnlyList<ContractImpact> impacts = [];
         if (ContractChanges.Changed(current, updated))
@@ -1181,6 +1195,11 @@ public static class ServicePlanner
 
             // First, before any other warning: it's what can break another team's service.
             warnings.InsertRange(0, ContractChanges.Warnings(impacts, [.. consumers.Select(c => c.Service)]));
+        }
+        else if (ContractChanges.CopiesChange(current, updated))
+        {
+            // The same data with other rules (1.3): nothing breaks, but the copies (and the test data that come from them) follow.
+            consumers = ConsumerFollowing.Plan(directory, current, updated);
         }
         if (!updated.IsWorker)
         {

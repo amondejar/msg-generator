@@ -109,17 +109,27 @@ public static class ReplicaCodeGen
     public static string TestRows(ServiceDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(definition);
-        var replicas = definition.Persistence is null ? [] : definition.Replicas ?? [];
+        return string.Join("\n", (definition.Persistence is null ? [] : definition.Replicas ?? []).Select(r => "        " + TestRow(definition, r, $"TestReplicas.{r.Entity}")));
+    }
+
+    /// <summary>The statement that adds a row to a replica, with sample values.</summary>
+    /// <param name="given">A value that has to be another one.</param>
+    internal static string TestRow(ServiceDefinition definition, ReplicaDefinition r, string id, (string Property, string Value)? given = null)
+    {
+        var replicas = definition.Replicas ?? [];
 
         // Sample values in its fields (0.81), as the publisher's API would have them: a text, true, 1.5... An id that
         // points to another replica of this service is its TestReplicas row. Change them in ApiFactory.SeedTestData.
         string Value(PropertyDefinition p) =>
             p.ReplicaOf is { } target && !p.IsList && replicas.Any(x => x.Entity == target) ? $"TestReplicas.{target}" : PropertyTypes.Sample(p);
 
-        return string.Join("\n", replicas.Select(r =>
-            $"        db.{r.Plural}.Add(new global::{ClassNamespace(definition, r)}.{r.Name} {{ Id = TestReplicas.{r.Entity}, " +
-            string.Concat(r.Properties.Select(p => $"{p.Name} = {Value(p)}, ")) +
-            "LastEventAt = DateTimeOffset.UnixEpoch });"));
+        // What the references to it ask for ("Status = Active"), it has: the requests of the tests are accepted.
+        string Accepted(PropertyDefinition p) =>
+            ReferenceRequirement.Sample(p, ReferenceRequirement.On(definition, r.Entity).SelectMany(x => ReferenceRequirement.Parse(x.Requires))) ?? Value(p);
+
+        return $"db.{r.Plural}.Add(new global::{ClassNamespace(definition, r)}.{r.Name} {{ Id = {id}, " +
+               string.Concat(r.Properties.Select(p => $"{p.Name} = {(given is { } g && g.Property == p.Name ? g.Value : Accepted(p))}, ")) +
+               "LastEventAt = DateTimeOffset.UnixEpoch });";
     }
 
     /// <summary>clean-ddd: the reader of every replica for the use cases (ICustomerReplicas → CustomerReplicaStore).</summary>

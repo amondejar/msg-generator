@@ -16,6 +16,11 @@ public interface I{{Entity}}Integrity
     /// <summary>The entities {{Entity}} points to exist.</summary>
     Task<string?> MissingReferenceAsync({{ReferenceParameters}}, CancellationToken cancellationToken);
     // @stratum:end
+    // @stratum:if hasRequirements
+
+    /// <summary>What {{Entity}} points to is as it has to be (stratum.json "requires", over the local copy of the other service).</summary>
+    Task<string?> UnmetRequirementAsync({{RequirementParameters}}, CancellationToken cancellationToken);
+    // @stratum:end
     // @stratum:if hasUnique
 
     /// <summary>A 1–1 relation or a unique value is already taken by another {{Entity}} (id: null for a new one).</summary>

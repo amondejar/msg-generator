@@ -108,10 +108,11 @@ try {
     packages = join(work, "packages");
     must("dotnet", ["build", join(root, "Stratum.slnx"), "-c", "Release", "-v", "q", "-nologo"], root);
     must("dotnet", ["pack", join(root, "Stratum.slnx"), "-c", "Release", "--no-build", "-o", packages, "-v", "q", "-nologo"], root);
-    // The global cache keeps packages by id and version: out, so these are the ones used.
-    const cache = must("dotnet", ["nuget", "locals", "global-packages", "--list"]).split("global-packages:")[1].trim();
-    for (const name of existsSync(cache) ? readdirSync(cache) : []) if (name.toLowerCase().startsWith("stratumkit.")) rmSync(join(cache, name), { recursive: true, force: true });
     stratum = join(root, "src", "Stratum.Cli", "bin", "Release", "net10.0", "stratum.dll");
+    // The global cache keeps packages by id and version: this version out, so these are the ones used (other services may use the others).
+    const version = must("dotnet", [stratum, "--version"]).trim();
+    const cache = must("dotnet", ["nuget", "locals", "global-packages", "--list"]).split("global-packages:")[1].trim();
+    for (const name of existsSync(cache) ? readdirSync(cache) : []) if (name.toLowerCase().startsWith("stratumkit.")) rmSync(join(cache, name, version), { recursive: true, force: true });
   }
 
   mkdirSync(system);

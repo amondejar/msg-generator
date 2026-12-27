@@ -198,7 +198,7 @@ public static class ServerDeploy
 
     /// <summary>Its lines in AddStratumServices, after the gateway's: Keycloak (with identity), Caddy and the gateway behind it.</summary>
     internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string? identity, string? gatewayMode, string gatewayVariable,
-        Func<AspireService, string> variable, Func<AspireService, bool>? isModule, bool monitoring = false)
+        Func<AspireService, string> variable, Func<AspireService, bool>? isModule, bool monitoring = false, ServerBackups? backups = null)
     {
         var sb = new StringBuilder();
         sb.Append("        // On the server (\"stratum deploy add docker --public-url\"): see StratumServer.\n")
@@ -229,6 +229,11 @@ public static class ServerDeploy
               .Append("                .WithEnvironment(\"LOKI_EXTRA_ARGS\", \"-store.retention=15d -compactor.retention-enabled=true -compactor.delete-request-store=filesystem\")\n")
               .Append("                .WithEnvironment(\"OTEL_EXPORTER_OTLP_ENDPOINT\", \"http://compose-dashboard:18890\");   // and on to the dashboard (OTLP/HTTP)\n")
               .Append("            server.Collector = \"http://grafana:4317\";\n");
+        }
+
+        if (backups is not null)
+        {
+            sb.Append(ServerBackups.AppHostLines(backups, identity == IdentityGenerator.Keycloak));
         }
 
         sb.Append("            // The only public door: Caddy, with the HTTPS of the public address (Deploy/Caddyfile, yours).\n")
@@ -294,6 +299,18 @@ public static class ServerDeploy
 
             /// <summary>host[:port]: Caddy's site, the name of its certificate.</summary>
             public string Host { get; }
+
+            /// <summary>A folder of the server's own in .deploy (its backups...): never in git, only yours.</summary>
+            public string Folder(string name)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(state, name));
+                if (!OperatingSystem.IsWindows())
+                {
+                    folder.UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                }
+
+                return Path.Combine("{{StateFolder}}", name);
+            }
 
             /// <summary>A password of the server, made the first time (.deploy/secrets.json).</summary>
             public string Secret(string name)

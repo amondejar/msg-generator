@@ -292,6 +292,8 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["min"] = new JsonObject { ["type"] = "number", ["description"] = "Números: valor mínimo." },
                 ["max"] = new JsonObject { ["type"] = "number", ["description"] = "Números: valor máximo." },
                 ["unique"] = new JsonObject { ["type"] = "boolean", ["description"] = "Textos y enteros: no puede haber dos filas con el mismo valor (índice único; un email se guarda en minúsculas)." },
+                ["requires"] = Text("Propiedad que apunta a una copia (réplica) de otro servicio: qué tiene que cumplir esa fila para poder elegirla, sobre los datos de la copia: \"Status = Active\", \"Status = Active|Trial\", \"Level >= 3 and Status != Blocked\". Se comprueba al crear, y al cambiar solo si cambia la referencia. \"none\" la quita."),
+                ["requiresMessage"] = Text("Lo que lee el cliente si no la cumple, p. ej. \"El jugador no está activo: no puede reservar.\"."),
                 ["clear"] = Bool("Quita todas las reglas de la propiedad."),
                 ["apply"] = Apply(),
             }, ["service", "owner", "property"], ReadOnly: false),
@@ -489,6 +491,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["remove"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("docker", "azure") }, ["description"] = "Destinos que se quitan." },
                 ["public_url"] = Text("Dirección pública del servidor con Docker (https://<nombre>, sin ruta), o none para quitarla."),
                 ["monitoring"] = new JsonObject { ["type"] = "boolean", ["description"] = "Grafana en el servidor (necesita public_url)." },
+                ["backups"] = new JsonObject { ["type"] = "boolean", ["description"] = "Copias de seguridad de PostgreSQL y de los usuarios de Keycloak en el servidor: cada noche y antes de cada despliegue, comprobadas restaurándolas (necesita public_url)." },
                 ["github"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("auto", "manual", "off"), ["description"] = "Desplegar en ese servidor desde GitHub (necesita docker y el sistema en un solo repositorio): auto (con cada cambio de main que pase los tests), manual (solo cuando el usuario lo pide) u off. Escribe el workflow; la llave SSH la guarda el usuario en GitHub: no se la pidas." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
@@ -676,7 +679,8 @@ internal sealed class McpTools(string root, string? packageSource)
                 ? Cli(apply, ["rule", "clear", $"{Str(args, "owner")}.{Str(args, "property")}", "--path", Folder(args, "service")])
                 : Cli(apply, ["rule", "set", $"{Str(args, "owner")}.{Str(args, "property")}", "--path", Folder(args, "service"),
                     .. args["unique"] is JsonValue u && u.TryGetValue<bool>(out var one) ? new[] { one ? "--unique" : "--no-unique" } : [], .. Number(args, "minLength", "--min-length"), .. Number(args, "maxLength", "--max-length"), .. Optional(args, "format", "--format"),
-                    .. Optional(args, "pattern", "--pattern"), .. Optional(args, "example", "--example"), .. Number(args, "min", "--min"), .. Number(args, "max", "--max")]),
+                    .. Optional(args, "pattern", "--pattern"), .. Optional(args, "example", "--example"), .. Number(args, "min", "--min"), .. Number(args, "max", "--max"),
+                    .. Optional(args, "requires", "--requires"), .. Optional(args, "requiresMessage", "--requires-message")]),
             "set_enum" => SetEnum(args, apply),
             "remove_enum" => Cli(apply, ["enum", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "set_type" => SetType(args, apply),
@@ -935,6 +939,7 @@ internal sealed class McpTools(string root, string? packageSource)
             ["publisher"] = r.Publisher,
             ["consumers"] = new JsonArray([.. r.Consumers.Select(c => (JsonNode)c)]),
             ["problem"] = r.Problem,
+            ["outdated"] = new JsonArray([.. r.Outdated.Select(c => (JsonNode)c)]),
         })]);
         return new(output.ToString().TrimEnd(), new JsonObject { ["events"] = structured });
     }
@@ -1129,6 +1134,7 @@ internal sealed class McpTools(string root, string? packageSource)
         var remove = Targets(args, "remove");
         var publicUrl = args["public_url"]?.GetValue<string>();
         var monitoring = args["monitoring"]?.GetValue<bool>();
+        var backups = args["backups"]?.GetValue<bool>();
         if (args["github"]?.GetValue<string>() is { } github)
         {
             return apply
@@ -1136,7 +1142,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 : new ToolOutcome(Run(["deploy", "github", "--path", root]).Text + $"\n\n(Plan: quedaría en {github}. Repite con \"apply\": true.)");
         }
 
-        if (apply && (publicUrl is not null || monitoring is not null) && add.Length == 0 && remove.Length == 0)
+        if (apply && (publicUrl is not null || monitoring is not null || backups is not null) && add.Length == 0 && remove.Length == 0)
         {
             var steps = new StringBuilder();
             if (publicUrl is not null)
@@ -1146,7 +1152,12 @@ internal sealed class McpTools(string root, string? packageSource)
 
             if (monitoring is { } on)
             {
-                steps.Append(Run(["deploy", "monitoring", on ? "on" : "off", "--path", root]).Text);
+                steps.Append(Run(["deploy", "monitoring", on ? "on" : "off", "--path", root]).Text).AppendLine();
+            }
+
+            if (backups is { } copies)
+            {
+                steps.Append(Run(["deploy", "backups", copies ? "on" : "off", "--path", root]).Text);
             }
 
             return new ToolOutcome(steps.ToString().TrimEnd());
@@ -1168,6 +1179,11 @@ internal sealed class McpTools(string root, string? packageSource)
             if (monitoring is { } withGrafana)
             {
                 text.Append(Run(["deploy", "monitoring", withGrafana ? "on" : "off", "--path", root]).Text).AppendLine();
+            }
+
+            if (backups is { } withCopies)
+            {
+                text.Append(Run(["deploy", "backups", withCopies ? "on" : "off", "--path", root]).Text).AppendLine();
             }
         }
 

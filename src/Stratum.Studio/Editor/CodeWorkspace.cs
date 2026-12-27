@@ -153,7 +153,14 @@ public sealed class CodeWorkspace(StudioOptions options, ILogger<CodeWorkspace> 
 }
 
 /// <summary>A project that couldn't be loaded, and why.</summary>
-public sealed class CodeProjectException(string message) : Exception(message);
+public sealed class CodeProjectException(string message) : Exception(message)
+{
+    /// <summary>The error's code (NETSDK1064, NU1101), if it has one.</summary>
+    public string? Code { get; init; }
+
+    /// <summary>The error alone, without the project.</summary>
+    public string? Detail { get; init; }
+}
 
 /// <summary>What msbuild says of a project: enough to compile it as the build does.</summary>
 public sealed record CodeProjectInfo(
@@ -182,8 +189,70 @@ public sealed record CodeProjectInfo(
         return $"{File.GetLastWriteTimeUtc(projectFile).Ticks}|{(File.Exists(assets) ? File.GetLastWriteTimeUtc(assets).Ticks : 0)}";
     }
 
-    /// <summary>Runs "dotnet msbuild -getItem/-getProperty" (a design-time resolve of the references: no build).</summary>
+    /// <summary>
+    /// The packages of the project's last restore that are no longer on this machine (somebody emptied NuGet's cache).
+    /// "dotnet build" downloads them again by itself; this query doesn't restore, and without them it fails (NETSDK1064)
+    /// or, worse, says nothing and the editor marks as errors all the types they bring.
+    /// </summary>
+    public static IReadOnlyList<string> MissingPackages(string projectFile)
+    {
+        var assets = Path.Combine(Path.GetDirectoryName(projectFile)!, "obj", "project.assets.json");
+        try
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(assets));
+            if (!document.RootElement.TryGetProperty("libraries", out var libraries) || !document.RootElement.TryGetProperty("packageFolders", out var packageFolders))
+            {
+                return [];
+            }
+
+            var folders = packageFolders.EnumerateObject().Select(f => f.Name).ToList();
+            return [.. libraries.EnumerateObject()
+                .Where(l => l.Value.TryGetProperty("type", out var type) && type.GetString() == "package"
+                            && l.Value.TryGetProperty("path", out var path) && path.GetString() is { Length: > 0 } relative
+                            && !folders.Any(f => System.IO.Directory.Exists(Path.Combine(f, relative))))
+                .Select(l => l.Name.Replace('/', ' '))];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Runs "dotnet msbuild -getItem/-getProperty" (a design-time resolve of the references: no build). It restores first
+    /// only when it was never restored or its packages aren't on this machine any more.
+    /// </summary>
     public static async Task<CodeProjectInfo> QueryAsync(string projectFile, CancellationToken cancellationToken)
+    {
+        var missing = MissingPackages(projectFile);
+        var restore = missing.Count > 0 || !File.Exists(Path.Combine(Path.GetDirectoryName(projectFile)!, "obj", "project.assets.json"));
+        try
+        {
+            try
+            {
+                return await QueryAsync(projectFile, restore, cancellationToken).ConfigureAwait(false);
+            }
+            catch (CodeProjectException ex) when (!restore && (ex.Code is "NETSDK1064" or "NETSDK1004" || IsNuGet(ex)))
+            {
+                // NU…: what a restore that failed left written (no network then); it may work now.
+                return await QueryAsync(projectFile, restore: true, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (CodeProjectException ex) when (IsNuGet(ex))
+        {
+            var what = missing.Count switch
+            {
+                0 => "no se pudieron descargar sus paquetes",
+                1 => $"falta {missing[0]} en este equipo y no se pudo descargar",
+                _ => $"faltan {missing[0]} y {missing.Count - 1} más en este equipo y no se pudieron descargar",
+            };
+            throw new CodeProjectException($"{Path.GetFileName(projectFile)}: {what} ({ex.Detail})") { Code = ex.Code };
+        }
+
+        static bool IsNuGet(CodeProjectException ex) => ex.Code?.StartsWith("NU", StringComparison.Ordinal) == true;
+    }
+
+    private static async Task<CodeProjectInfo> QueryAsync(string projectFile, bool restore, CancellationToken cancellationToken)
     {
         var stamp = StampOf(projectFile);
         var start = new ProcessStartInfo(DotnetHost())
@@ -200,9 +269,9 @@ public sealed record CodeProjectInfo(
             start.ArgumentList.Add(argument);
         }
 
-        if (!File.Exists(Path.Combine(Path.GetDirectoryName(projectFile)!, "obj", "project.assets.json")))
+        if (restore)
         {
-            start.ArgumentList.Add("-restore");   // never restored: its packages are needed to know its types
+            start.ArgumentList.Add("-restore");   // its packages are needed to know its types
         }
 
         foreach (var item in new[] { "ReferencePath", "Using", "Analyzer" })
@@ -255,11 +324,12 @@ public sealed record CodeProjectInfo(
             var reason = (output + "\n" + errors).Split('\n').Select(l => l.Trim()).FirstOrDefault(l => l.Contains(": error ", StringComparison.OrdinalIgnoreCase)) is { } line
                 ? line[(line.IndexOf(": error ", StringComparison.OrdinalIgnoreCase) + 2)..]
                 : $"dotnet msbuild terminó con el código {exitCode}";
-            throw new CodeProjectException($"{Path.GetFileName(projectFile)}: {reason}");
+            var code = reason.StartsWith("error ", StringComparison.OrdinalIgnoreCase) ? reason[6..].Split(':')[0].Trim() : null;
+            throw new CodeProjectException($"{Path.GetFileName(projectFile)}: {reason}") { Code = code, Detail = reason };
         }
 
         using var document = JsonDocument.Parse(output[json..]);
-        return FromMsbuild(projectFile, document.RootElement, stamp);
+        return FromMsbuild(projectFile, document.RootElement, restore ? StampOf(projectFile) : stamp);   // the restore writes what the stamp looks at
     }
 
     /// <summary>The project from msbuild's JSON (separate, for the tests).</summary>

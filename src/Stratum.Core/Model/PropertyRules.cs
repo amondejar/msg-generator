@@ -36,8 +36,17 @@ public sealed record PropertyRules
     /// </summary>
     public bool? Unique { get; init; }
 
+    /// <summary>
+    /// References to a copy of another service's entity: what that row has to be like ("Status = Active"), see
+    /// <see cref="ReferenceRequirement"/> (1.3).
+    /// </summary>
+    public string? Requires { get; init; }
+
+    /// <summary>What the client reads when it isn't met ("El jugador no está activo: no puede reservar."). Null: one of Stratum's.</summary>
+    public string? RequiresMessage { get; init; }
+
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsEmpty => Unique is null && MinLength is null && MaxLength is null && Format is null && Pattern is null && Example is null && Min is null && Max is null;
+    public bool IsEmpty => Requires is null && RequiresMessage is null && Unique is null && MinLength is null && MaxLength is null && Format is null && Pattern is null && Example is null && Min is null && Max is null;
 
     /// <summary>Null when nothing is set (so stratum.json doesn't get an empty "rules").</summary>
     public PropertyRules? OrNull() => IsEmpty ? null : this;
@@ -100,6 +109,18 @@ public static class ValueRules
         if (r.Unique == true && !CanBeUnique(p))
         {
             yield return $"{where}: «único» es para textos (string) y números enteros (int, long), no para {Describe(p)}.";
+        }
+
+        if (r.Requires is null && r.RequiresMessage is not null)
+        {
+            yield return $"{where}: hay un mensaje para cuando no se cumple la condición, pero falta la condición (--requires).";
+        }
+
+        if (r.Requires is not null && (p.ReplicaOf is null || p.IsList))
+        {
+            yield return p.References is not null
+                ? $"{where}: exigir algo de {p.References} solo se puede cuando es una copia de otro servicio; {p.References} es de este mismo servicio, así que esa regla va en tu caso de uso."
+                : $"{where}: «exige» es para un dato que apunta a una copia de otro servicio (réplica), no para {Describe(p)}.";
         }
 
         if (r.MinLength is < 0 || r.MaxLength is < 1 || r.MaxLength > MaxTextLength)
@@ -223,6 +244,11 @@ public static class ValueRules
         if (r?.Unique == true)
         {
             parts.Add("único");
+        }
+
+        if (r?.Requires is { } requires)
+        {
+            parts.Add($"{p.ReplicaOf ?? "la fila"} con {requires}");
         }
 
         return string.Join(", ", parts);

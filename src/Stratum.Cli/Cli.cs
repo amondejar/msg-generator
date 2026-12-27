@@ -117,11 +117,13 @@ internal static partial class Cli
           stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none]
                      [--pattern <regex>] [--example <valor>] [--min N] [--max N] | clear <Entidad|Tipo>.<Propiedad> [--path] [--dry-run]
                                          Validación de una propiedad: longitud, formato, patrón, rango (API 400, dominio y columna)
+          stratum rule set <Entidad>.<Propiedad> --requires "Status = Active" [--requires-message <texto>]
+                                         Solo se puede elegir una fila de la copia de otro servicio que lo cumpla (al crear, o al cambiarla)
           stratum check [--build | --test] [--markdown] [--path <sistema>]  El veredicto: generado, reglas, contratos, requisitos y tests
           stratum rules [init | add … | allow … | remove <regla>]  Reglas de arquitectura del sistema y lo que las rompe
           stratum eject --output <carpeta nueva> [--build] [--path <sistema>]  El sistema sin Stratum: un proyecto .NET normal, en otra carpeta
           stratum clean  [--path <sistema>]         Borra bin y obj de los proyectos (paquetes restaurados con otra versión de .NET)
-          stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off  [--path <sistema>]
+          stratum deploy [list] | add docker|azure [--public-url https://...] | remove docker|azure | url <https://...|none> | monitoring on|off | backups on|off  [--path <sistema>]
           stratum deploy github [on [--manual] | off | now [<versión>]]     desplegar en tu servidor Linux desde GitHub
                                                  Dónde se despliega el sistema (Docker Compose, Azure Container Apps)
           stratum gateway [status] | on [proxy|bff] | off  [--path <sistema>]
@@ -1148,9 +1150,9 @@ internal static partial class Cli
 
     private static int Deploy(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none> | monitoring on|off | github [on [--manual] | off | now [<versión>]]  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum deploy [list] | add docker|azure [--public-url https://<nombre>] | remove docker|azure | url <https://<nombre>|none> | monitoring on|off | backups on|off [--keep <días>] [--copy-to <nombre>:<carpeta>|none] | github [on [--manual] | off | now [<versión>]]  [--path <carpeta del sistema>]";
         var root = ".";
-        string? publicUrl = null;
+        string? publicUrl = null, keep = null, copyTo = null;
         var manual = false;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
@@ -1159,6 +1161,8 @@ internal static partial class Cli
             {
                 case "--path": root = Value(args, ref i, args[i]); break;
                 case "--manual": manual = true; break;
+                case "--keep": keep = Value(args, ref i, args[i]); break;
+                case "--copy-to": copyTo = Value(args, ref i, args[i]); break;
                 case "--public-url": publicUrl = Value(args, ref i, args[i]); break;
                 default:
                     if (args[i].StartsWith('-'))
@@ -1191,6 +1195,15 @@ internal static partial class Cli
             if (AspireGenerator.Monitoring(root, name))
             {
                 output.WriteLine($"    Monitorización: Grafana en {AspireGenerator.PublicUrl(root, name)}/grafana (stratum deploy monitoring off para quitarla).");
+            }
+
+            if (ServerBackups.Of(root, name) is { } kept)
+            {
+                output.WriteLine($"    Copias de seguridad: cada noche y antes de cada despliegue, {kept.KeepDays} días{(kept.CopyTo is null ? ", solo en el servidor" : $", y en {kept.CopyTo}")} (stratum deploy backups).");
+            }
+            else if (AspireGenerator.PublicUrl(root, name) is not null)
+            {
+                output.WriteLine("    Copias de seguridad: ninguna (stratum deploy backups on).");
             }
 
             return 0;
@@ -1250,6 +1263,59 @@ internal static partial class Cli
             }
 
             return 0;
+        }
+
+        // The backups of the server ("stratum deploy backups on"): every night, before each deployment, and out of it if you want.
+        if (action == "backups")
+        {
+            var now = ServerBackups.Of(root, name);
+            if (positional.Count == 1)
+            {
+                output.WriteLine(now is null ? "Sin copias de seguridad. Actívalas: stratum deploy backups on" : Said(now));
+                PrintGuide(output, now, name);
+                return 0;
+            }
+
+            var on = positional.Count == 2 && positional[1] is "on" or "off" ? positional[1] == "on" : throw new StratumException(usage);
+            var days = keep is null ? now?.KeepDays ?? ServerBackups.DefaultKeepDays
+                : int.TryParse(keep, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : throw new StratumException($"--keep: '{keep}' no es un número de días.");
+            var wanted = on ? new ServerBackups(days, copyTo is null ? now?.CopyTo : copyTo == "none" ? null : copyTo) : ServerBackups.Off;
+            var changed = AspireGenerator.Generate(root, name, AspireGenerator.Discover(root), current, backups: wanted);
+            output.WriteLine(changed.Backups is { } set ? $"✔ {changed.AppHostName}: {Said(set)}" : $"✔ {changed.AppHostName}: sin copias de seguridad (las que hay en el servidor se quedan en .deploy/backups)");
+            PrintChanges(output, changed);
+            foreach (var path in ContinuousDeploy.Auto(root) is { } auto ? ContinuousDeploy.Enable(root, auto) : [])
+            {
+                output.WriteLine($"  ~ {path}");
+            }
+
+            foreach (var note in changed.Notes)
+            {
+                output.WriteLine($"  ! {note}");
+            }
+
+            if (changed.Backups is not null)
+            {
+                output.WriteLine();
+                output.WriteLine("Llegan al servidor con el siguiente despliegue; la primera copia se hace unos minutos después.");
+                PrintGuide(output, changed.Backups, name);
+            }
+
+            return 0;
+
+            static string Said(ServerBackups b) => $"copias de seguridad cada noche (03:00 UTC) y antes de cada despliegue, guardadas {b.KeepDays} días{(b.CopyTo is null ? "; solo en el servidor: si se pierde, se pierden con él (--copy-to para sacarlas fuera)" : $" y también en {b.CopyTo}")}.";
+
+            static void PrintGuide(TextWriter output, ServerBackups? backups, string system)
+            {
+                foreach (var (title, note, commands) in backups?.Guide(system) ?? [])
+                {
+                    output.WriteLine();
+                    output.WriteLine($"{title}. {note}");
+                    foreach (var line in commands.Split('\n'))
+                    {
+                        output.WriteLine($"  {line}");
+                    }
+                }
+            }
         }
 
         if (publicUrl is not null && (action != "add" || !positional.Skip(1).Contains(AspireGenerator.DeployDocker)))
@@ -3967,6 +4033,11 @@ internal static partial class Cli
             {
                 output.WriteLine($"    ⚠ {problem}");
             }
+
+            if (route.Outdated.Count > 0)
+            {
+                output.WriteLine($"    · {string.Join(", ", route.Outdated)}: copia del contrato anticuada{(route.Problem is null ? " (lo que llega es igual)" : string.Empty)}; se pone al día con stratum subscribe --sync en su carpeta");
+            }
         }
 
         return 0;
@@ -5555,7 +5626,7 @@ internal static partial class Cli
                 var other = words.FirstOrDefault() switch
                 {
                     "subscribe" when words.Count > 1 && !words[1].StartsWith("--", StringComparison.Ordinal) => 1,
-                    "replica" when words.Count > 2 && words[1] == "add" => 2,
+                    "replica" when words.Count > 2 && words[1] is "add" or "fields" => 2,
                     _ => -1,
                 };
                 if (other > 0 && !Path.IsPathRooted(words[other]))
@@ -6334,7 +6405,7 @@ internal static partial class Cli
     private static int RuleCommand(string[] args, TextWriter output)
     {
         const string usage = "Uso: stratum rule list | set <Entidad|Tipo>.<Propiedad> [--min-length N] [--max-length N] [--format email|url|phone|none] " +
-                             "[--pattern <regex>] [--example <valor>] [--min N] [--max N] [--unique | --no-unique] | clear <Entidad|Tipo>.<Propiedad>  [--path <servicio>] [--dry-run]";
+                             "[--pattern <regex>] [--example <valor>] [--min N] [--max N] [--unique | --no-unique] [--requires \"Dato = Valor\" [--requires-message <texto>]] | clear <Entidad|Tipo>.<Propiedad>  [--path <servicio>] [--dry-run]";
         if (args.Length == 0 || args[0] is not ("list" or "set" or "clear"))
         {
             throw new StratumException(usage);
@@ -6354,7 +6425,7 @@ internal static partial class Cli
                 case "--unique" or "--no-unique":
                     given["--unique"] = args[i] == "--unique" ? "yes" : "no";
                     break;
-                case "--min-length" or "--max-length" or "--format" or "--pattern" or "--example" or "--min" or "--max":
+                case "--min-length" or "--max-length" or "--format" or "--pattern" or "--example" or "--min" or "--max" or "--requires" or "--requires-message":
                     given[args[i]] = Value(args, ref i, args[i]);
                     break;
                 default:
@@ -6423,6 +6494,8 @@ internal static partial class Cli
                 Format = given.ContainsKey("--format") ? Text("--format", null)?.ToLowerInvariant() : existing.Format,
                 Pattern = Text("--pattern", existing.Pattern),
                 Example = Text("--example", existing.Example),
+                Requires = Text("--requires", existing.Requires),
+                RequiresMessage = given.ContainsKey("--requires") && Text("--requires", null) is null ? null : Text("--requires-message", existing.RequiresMessage),
                 Min = given.ContainsKey("--min") ? given["--min"] is "none" ? null : Dec("--min") : existing.Min,
                 Max = given.ContainsKey("--max") ? given["--max"] is "none" ? null : Dec("--max") : existing.Max,
                 Unique = given.TryGetValue("--unique", out var one) ? one == "yes" ? true : null : existing.Unique,

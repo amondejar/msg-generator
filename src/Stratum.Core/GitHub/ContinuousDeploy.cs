@@ -21,6 +21,9 @@ public static class ContinuousDeploy
     public const string WorkflowPath = ".github/workflows/deploy.yml";
     public const string ScriptPath = ".github/deploy/server.sh";
 
+    /// <summary>With the backups on ("stratum deploy backups on"): looks at them every morning, so GitHub writes to you if they fail.</summary>
+    public const string BackupsPath = ".github/workflows/backups.yml";
+
     private const string VersionTitle = "Versión ";
 
     public const string KeySecret = "DEPLOY_SSH_KEY";
@@ -95,7 +98,14 @@ public static class ContinuousDeploy
     internal static IReadOnlyList<string> Refresh(string full, GitHubSettings settings)
     {
         var written = new List<string>();
-        foreach (var (path, content) in Files(full, settings))
+        var files = Files(full, settings);
+        if (files.Count > 0 && !files.Any(f => f.Path == BackupsPath) && Path.Combine(full, BackupsPath) is var watch && File.Exists(watch) && IsStratums(File.ReadAllText(watch)))
+        {
+            File.Delete(watch);   // no backups any more
+            written.Add(BackupsPath);
+        }
+
+        foreach (var (path, content) in files)
         {
             var file = Path.Combine(full, path);
             var current = File.Exists(file) ? File.ReadAllText(file) : null;
@@ -126,7 +136,7 @@ public static class ContinuousDeploy
         }
 
         var removed = new List<string>();
-        foreach (var path in new[] { WorkflowPath, ScriptPath })
+        foreach (var path in new[] { WorkflowPath, ScriptPath, BackupsPath })
         {
             var file = Path.Combine(full, path);
             if (File.Exists(file) && IsStratums(File.ReadAllText(file)))
@@ -150,7 +160,12 @@ public static class ContinuousDeploy
 
         var system = appHost[..^".AppHost".Length];
         var tests = AspireGenerator.Discover(root, 3).Where(s => s.Definition.Features.Tests).Select(s => s.RelativeDirectory.TrimEnd('/')).ToList();
-        return [(WorkflowPath, Workflow(system, appHost, AspireGenerator.PublicUrl(root, system), tests, deploy.Auto, GitHubManager.DefaultBranch(root))), (ScriptPath, Script())];
+        return
+        [
+            (WorkflowPath, Workflow(system, appHost, AspireGenerator.PublicUrl(root, system), tests, deploy.Auto, GitHubManager.DefaultBranch(root))),
+            (ScriptPath, Script()),
+            .. ServerBackups.Of(root, system) is null ? Array.Empty<(string, string)>() : [(BackupsPath, BackupsWorkflow())],
+        ];
     }
 
     /// <summary>The names of the secrets and variables the repository has (never their values), or null if GitHub can't be asked.</summary>
@@ -263,6 +278,35 @@ public static class ContinuousDeploy
         return reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal);   // bash doesn't take \r
     }
 
+    // The key and the server's identity, for "ssh server". Its variables: HOST, SSH_USER and PORT.
+    private const string Connection =
+        "      - name: Preparar la conexión\n        env:\n          KEY: ${{ secrets.DEPLOY_SSH_KEY }}\n          KNOWN: ${{ vars.DEPLOY_KNOWN_HOSTS }}\n        run: |\n"
+        + "          for name in HOST SSH_USER KEY KNOWN; do\n"
+        + "            [[ -n \"${!name}\" ]] || { echo \"::error::Falta configurar el servidor en GitHub ($name): sigue los pasos de «stratum deploy github».\"; exit 1; }\n"
+        + "          done\n"
+        + "          umask 077; mkdir -p ~/.ssh\n"
+        + "          printf '%s\\n' \"$KEY\" | tr -d '\\r' > ~/.ssh/deploy\n"
+        + "          printf '%s\\n' \"$KNOWN\" | tr -d '\\r' > ~/.ssh/known_hosts\n"
+        + "          printf 'Host server\\n  HostName %s\\n  User %s\\n  Port %s\\n  IdentityFile ~/.ssh/deploy\\n  IdentitiesOnly yes\\n  StrictHostKeyChecking yes\\n  ServerAliveInterval 30\\n' \"$HOST\" \"$SSH_USER\" \"$PORT\" > ~/.ssh/config\n\n";
+
+    // Every morning, after the night's backup: if it's missing or failed, the run fails and GitHub writes to you.
+    private static string BackupsWorkflow() =>
+        $"{GitHubManager.GeneratedMarker}\n"
+        + "name: backups\n\n"
+        + "# The night's backup (03:00 UTC), looked at every morning: if it isn't there or it failed, this fails and GitHub writes to you.\n"
+        + "on:\n  schedule:\n    - cron: '23 6 * * *'\n  workflow_dispatch:\n\n"
+        + "permissions:\n  contents: read\n\n"
+        + "jobs:\n  backups:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    env:\n"
+        + "      HOST: ${{ vars.DEPLOY_HOST }}\n      SSH_USER: ${{ vars.DEPLOY_USER }}\n      PORT: ${{ vars.DEPLOY_PORT || '22' }}\n    steps:\n"
+        + Connection
+        + "      - name: Mirar las copias de seguridad\n        run: |\n          set -o pipefail\n"
+        + "          ssh server 'bash -s' <<'SERVER' | tee -a \"$GITHUB_STEP_SUMMARY\"\n"
+        + "          found=\"$(docker ps -aq --filter label=com.docker.compose.service=backups | head -n 1)\"\n"
+        + "          if [[ -z \"$found\" ]]; then echo 'Las copias de seguridad todavía no están en el servidor: llegan con el próximo despliegue.'; exit 0; fi\n"
+        + "          docker exec \"$found\" backup status\n"
+        + "          SERVER\n\n"
+        + "      - name: Borrar la llave\n        if: always()\n        run: rm -rf ~/.ssh\n";
+
     private static string Workflow(string system, string appHost, string? url, IReadOnlyList<string> tests, bool auto, string main)
     {
         var text = new StringBuilder()
@@ -294,14 +338,7 @@ public static class ContinuousDeploy
             .Append("      # The version, and apart the script of now: an old version may not have it.\n")
             .Append("      - uses: actions/checkout@v4\n        with:\n          ref: ${{ inputs.version || github.sha }}\n          path: version\n")
             .Append("      - uses: actions/checkout@v4\n        with:\n          path: tools\n          sparse-checkout: .github/deploy\n\n")
-            .Append("      - name: Preparar la conexión\n        env:\n          KEY: ${{ secrets.DEPLOY_SSH_KEY }}\n          KNOWN: ${{ vars.DEPLOY_KNOWN_HOSTS }}\n        run: |\n")
-            .Append("          for name in HOST SSH_USER KEY KNOWN; do\n")
-            .Append("            [[ -n \"${!name}\" ]] || { echo \"::error::Falta configurar el servidor en GitHub ($name): sigue los pasos de «stratum deploy github».\"; exit 1; }\n")
-            .Append("          done\n")
-            .Append("          umask 077; mkdir -p ~/.ssh\n")
-            .Append("          printf '%s\\n' \"$KEY\" | tr -d '\\r' > ~/.ssh/deploy\n")
-            .Append("          printf '%s\\n' \"$KNOWN\" | tr -d '\\r' > ~/.ssh/known_hosts\n")
-            .Append("          printf 'Host server\\n  HostName %s\\n  User %s\\n  Port %s\\n  IdentityFile ~/.ssh/deploy\\n  IdentitiesOnly yes\\n  StrictHostKeyChecking yes\\n  ServerAliveInterval 30\\n' \"$HOST\" \"$SSH_USER\" \"$PORT\" > ~/.ssh/config\n\n")
+            .Append(Connection)
             .Append("      - name: Enviar el código\n        working-directory: version\n        run: |\n")
             .Append("          version=\"$(git rev-parse --short=12 HEAD)\"\n          echo \"VERSION=$version\" >> \"$GITHUB_ENV\"\n")
             .Append("          git archive --format=tar.gz HEAD | ssh server \"mkdir -p ~/stratum/$SYSTEM/versions && cat > ~/stratum/$SYSTEM/versions/$version.tar.gz\"\n\n")

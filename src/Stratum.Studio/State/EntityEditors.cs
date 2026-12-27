@@ -56,6 +56,21 @@ public static partial class EntityEditors
         /// <summary>No other row can have the same value (only an entity's own property).</summary>
         public bool Unique { get; set; }
 
+        // What the row it points to (a copy of another service's entity) has to be like. One condition in fields; several, as text.
+        public string RequiresProperty { get; set; } = string.Empty;
+
+        public string RequiresOperator { get; set; } = "=";
+
+        public string RequiresValue { get; set; } = string.Empty;
+
+        /// <summary>Set when there are several conditions ("Status = Active and Level >= 3"): they're edited as they're written.</summary>
+        public string? RequiresText { get; set; }
+
+        public string RequiresMessage { get; set; } = string.Empty;
+
+        /// <summary>It points to a copy of another service's entity (one, not a list).</summary>
+        public virtual bool HasRequires => false;
+
         protected abstract string RuleType { get; }
 
         protected abstract bool IsListOfValues { get; }
@@ -123,7 +138,30 @@ public static partial class EntityEditors
                 Max = max,
                 Unique = Unique ? true : null,
             };
-            return (PropertyDraft.Fitting(rules, RuleType, IsListOfValues), null);
+            if (!HasRequires)
+            {
+                return (PropertyDraft.Fitting(rules, RuleType, IsListOfValues), null);
+            }
+
+            if (RequiresText is null && Clean(RequiresProperty) is null)
+            {
+                return (null, null);
+            }
+
+            if (RequiresText is null && Clean(RequiresValue) is null)
+            {
+                return (null, L($"Falta el valor que tiene que tener {RequiresProperty}.", $"The value {RequiresProperty} has to have is missing."));
+            }
+
+            var requires = RequiresText is { } text ? Clean(text) : $"{RequiresProperty.Trim()} {RequiresOperator} {RequiresValue.Trim()}";
+            try
+            {
+                return (requires is null ? null : new PropertyRules { Requires = ReferenceRequirement.Normalize(requires), RequiresMessage = Clean(RequiresMessage) }, null);
+            }
+            catch (StratumException ex)
+            {
+                return (null, ex.Message);
+            }
         }
 
         protected void Fill(PropertyRules? rules)
@@ -137,6 +175,20 @@ public static partial class EntityEditors
             Min = rules?.Min is { } min ? ValueRules.Number(min) : string.Empty;
             Max = rules?.Max is { } max ? ValueRules.Number(max) : string.Empty;
             Unique = rules?.Unique == true;
+            RequiresMessage = rules?.RequiresMessage ?? string.Empty;
+            if (rules?.Requires is { } requires)
+            {
+                try
+                {
+                    var conditions = ReferenceRequirement.Parse(requires);
+                    (RequiresProperty, RequiresOperator, RequiresValue) = (conditions[0].Property, conditions[0].Operator, string.Join('|', conditions[0].Values));
+                    RequiresText = conditions.Count > 1 ? requires : null;
+                }
+                catch (StratumException)
+                {
+                    RequiresText = requires;   // written by hand: as it is
+                }
+            }
         }
     }
 
@@ -156,6 +208,11 @@ public static partial class EntityEditors
         /// <summary>Its rules are open in the dialog.</summary>
         public bool ShowRules { get; set; }
 
+        /// <summary>The type it had when it asked something of its row: the rule stays while the type does.</summary>
+        private string? asked;
+
+        public override bool HasRequires => asked is not null && asked == Type && Kind != List;
+
         protected override string RuleType => Type;
 
         protected override bool IsListOfValues => Kind == List;
@@ -163,6 +220,7 @@ public static partial class EntityEditors
         /// <summary>The same row with the rules it had in stratum.json.</summary>
         public FieldRow With(PropertyRules? rules)
         {
+            asked = rules?.Requires is null ? null : Type;
             Fill(rules);
             return this;
         }
@@ -243,6 +301,8 @@ public static partial class EntityEditors
         /// <summary>What Kind really is (a reference as a list is an N–M relation).</summary>
         public string EffectiveKind => Kind;
 
+        public override bool HasRequires => Type.StartsWith(PropertyDraft.ReplicaPrefix, StringComparison.Ordinal) && EffectiveKind != List;
+
         protected override string RuleType => Type;
 
         protected override bool IsListOfValues => EffectiveKind == List;
@@ -306,7 +366,7 @@ public static partial class EntityEditors
                 return rulesError;
             }
 
-            if (rules is not null && ValueRules.Problems(new PropertyDefinition { Name = Name.Trim(), Type = Type, Nullable = EffectiveKind == Optional, Rules = rules }, entity.Name).FirstOrDefault() is { } problem)
+            if (rules is not null && ValueRules.Problems(new PropertyDefinition { Name = Name.Trim(), Type = HasRequires ? "guid" : Type, ReplicaOf = HasRequires ? TypeName(Type) : null, Nullable = EffectiveKind == Optional, Rules = rules }, entity.Name).FirstOrDefault() is { } problem)
             {
                 return problem[(problem.IndexOf(':', StringComparison.Ordinal) + 1)..].Trim();
             }
@@ -340,6 +400,7 @@ public static partial class EntityEditors
     /// <summary>What Stratum generates for a property (shown next to it).</summary>
     public static string Generates(PropertyDraft p) => p.ReplicaOf is { } replica
         ? L($"Id de {replica} (réplica de otro servicio) · se comprueba al guardar que está en la réplica · sin clave ajena", $"Id of {replica} (another service's replica) · checked to be in the replica when saved · no foreign key")
+            + (p.Rules?.Requires is { } requires ? L($" · solo con {requires}", $" · only with {requires}") : string.Empty)
             + (p.Nullable ? L(" · opcional", " · optional") : string.Empty)
         : p.Item is { } item
         ? p.IsList

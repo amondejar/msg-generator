@@ -53,9 +53,10 @@ UPDATE_OUT="$(STRATUM_NO_UPDATE_CHECK=1 "${MSG[@]}" update 2>&1 || true)"
 [[ "$UPDATE_OUT" == *"No se pudo consultar nuget.org"* && "$HELP_MAIN" == *"stratum update"* ]] \
   && pass "stratum update: without nuget.org (or turned off) it says so and goes on" || fail "stratum update: $UPDATE_OUT"
 
-# The global NuGet cache keeps packages by id+version: drop old Stratum.* builds so we test the ones just packed.
+# The global NuGet cache keeps packages by id+version: drop this version, so we test the one just packed. Only this one:
+# the services on this machine may use the others (without them, NETSDK1064 until the next restore).
 GLOBAL="$(dotnet nuget locals global-packages --list | sed 's/^global-packages: //')"
-rm -rf "$GLOBAL"/stratumkit.servicedefaults* "$GLOBAL"/stratumkit.ddd "$GLOBAL"/stratumkit.messaging* "$GLOBAL"/stratum.servicedefaults* "$GLOBAL"/stratum.ddd "$GLOBAL"/stratum.messaging* "$GLOBAL"/msg.servicedefaults* "$GLOBAL"/msg.ddd "$GLOBAL"/msg.messaging*
+rm -rf "$GLOBAL"/stratumkit.*/"$VERSION"
 
 echo "▶ Generate every feature combination worth checking (Stratum $VERSION)"
 "${MSG[@]}" new Orders  -o "$WORK/full" --package-source "$PKGS"        >/dev/null && pass "full (default features)"
@@ -498,6 +499,11 @@ CD_OK="$(cd_deploy 2>&1)" && CD_OK_CODE=0 || CD_OK_CODE=1; CD_NOW1="$(cat "$CD/s
 touch "$CD/sys/broken"; CD_V2="$(cd_commit dos)"
 CD_BAD="$(cd_deploy 2>&1)" && CD_BAD_CODE=0 || CD_BAD_CODE=1
 CD_NOW2="$(cat "$CD/server/stratum/$CD_SYS/current" 2>/dev/null)"
+# With the backups in the server (1.3): one before touching anything, and how they are at the end.
+printf '#!/bin/bash\nif [[ "$*" == *service=backups* ]]; then echo "b1|$HOME/stratum/%s/app/x"; elif [ "$1" = ps ]; then echo "x-1|running|Up 3 seconds|$HOME/stratum/%s/app/x"; elif [ "$1" = exec ]; then echo "[$*]"; [ ! -f "$HOME/nobackup" ] || exit 1; fi\n' "$CD_SYS" "$CD_SYS" > "$CD/bin/docker"
+rm "$CD/sys/broken"; CD_V3="$(cd_commit tres)"; CD_BK="$(cd_deploy 2>&1 || true)"; touch "$CD/server/nobackup"; CD_NOBK="$(cd_deploy 2>&1 || true)"
+[[ "$CD_BK" == *"[exec b1 backup now]"*"Desplegando $CD_V3"*"[exec b1 backup status]"*"OK: $CD_V3"* && "$CD_BK" != *AVISO* && "$CD_NOBK" == *"AVISO: no se ha podido hacer una copia"*"OK: $CD_V3"* && "$CD_OK" != *AVISO* ]] \
+  && pass "deploy github: a backup before each deployment" || { echo "$CD_BK"; echo "$CD_NOBK"; fail "deploy github: backups (1.3)"; }
 CD_OFF="$("${MSG[@]}" deploy github off --path "$CD/sys" 2>&1)"
 [[ "$CD_NOT" == *"no se despliega con Docker todavía"* && "$CD_ON" == *"con cada cambio de main"*"gh secret set DEPLOY_SSH_KEY"* && "$CD_NOKEY" == *"Falta configurar el servidor en GitHub (KEY)"* \
    && $CD_OK_CODE == 0 && "$CD_NOW1" == "$CD_V1" && $CD_BAD_CODE == 1 && "$CD_NOW2" == "$CD_V1" && ! -e "$CD/server/stratum/$CD_SYS/app/broken" && ! -e "$CD/runner/home/.ssh" \
@@ -674,6 +680,95 @@ NW_ON="$("${MSG[@]}" deploy github on --path "$NW")"; NW_LOCAL="$("${MSG[@]}" de
 [[ "$NW_ON" == *"con cada cambio de master"* && "$NW_LOCAL" == *"no en la rama master de GitHub"* && "$NW_UP" != *"no en la rama"* ]] && grep -q 'branches: \[master\]' "$NW/.github/workflows/deploy.yml" \
   && pass "GitHub: a repository on master is deployed from master, and it says if the workflow isn't there yet" \
   || { echo "$NW_ON"; echo "$NW_LOCAL"; echo "$NW_UP"; fail "a repository on master (1.2)"; }
+# 1.3: what a service asks of the row it points to in its copy of another service ("only an active player can book"), the
+# event map that doesn't alarm when what travels is the same, and the backups of the server. All came out of using it for real.
+RQ="$WORK/v13"; rm -rf "${RQ:?}"; mkdir -p "$RQ"
+"${MSG[@]}" new Depot -o "$RQ/depot" --architecture vertical-slice --package-source "$PKGS" >/dev/null
+"${MSG[@]}" enum add ProductState --values "Draft, OnSale, Retired" --path "$RQ/depot" >/dev/null
+"${MSG[@]}" valueobject add Money --props "Currency:string, Amount:decimal" --path "$RQ/depot" >/dev/null
+"${MSG[@]}" add entity Product --props "Name:string, State:ProductState, Stock:int, Price:Money" --path "$RQ/depot" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$RQ/depot" >/dev/null; "${MSG[@]}" events on Product --path "$RQ/depot" >/dev/null
+for s in Orders:clean-ddd Shop:vertical-slice; do
+  d="$RQ/$(echo "${s%%:*}" | tr 'A-Z' 'a-z')"
+  "${MSG[@]}" new "${s%%:*}" -o "$d" --architecture "${s##*:}" --package-source "$PKGS" >/dev/null
+  "${MSG[@]}" add entity Note --props "Text:string" --path "$d" >/dev/null
+  "${MSG[@]}" messaging on --broker kafka --path "$d" >/dev/null
+  "${MSG[@]}" replica add "$RQ/depot" Product --fields "Name, State" --path "$d" >/dev/null
+  "${MSG[@]}" type add Line --props "ProductId:Product, Quantity:int" --path "$d" >/dev/null
+  "${MSG[@]}" add entity Sale --props "Number:string, Lines:Line[], MainId:Product, GiftId:Product?" --path "$d" >/dev/null
+  "${MSG[@]}" replica fields "$RQ/depot" Product --fields "Name, State, Stock" --path "$d" >/dev/null
+  "${MSG[@]}" rule set Line.ProductId --requires "Stock >= 1" --path "$d" >/dev/null
+  "${MSG[@]}" rule set Sale.MainId --requires "State = OnSale|Draft and Stock >= 5" --requires-message 'Ese producto no se "vende".' --path "$d" >/dev/null
+  "${MSG[@]}" rule set Sale.GiftId --requires "State != Retired" --path "$d" >/dev/null
+done
+RQ_TYPO="$("${MSG[@]}" rule set Sale.MainId --requires "State = Onsale" --dry-run --path "$RQ/orders")"
+RQ_NOT="$("${MSG[@]}" rule set Sale.MainId --requires "Price >= 3" --path "$RQ/orders" 2>&1 || true)"
+RQ_I="$RQ/orders/src/Orders.Infrastructure/Persistence/Sales/SaleIntegrity.g.cs"
+[[ "$RQ_TYPO" == *"nunca vale Onsale: puede ser Draft, OnSale, Retired"* && "$RQ_NOT" == *"la copia de Product no tiene Price"* ]] \
+  && grep -qF 'e.Id == mainIdValue && (e.State == "OnSale" || e.State == "Draft") && e.Stock >= 5' "$RQ_I" && grep -qF 'return "Ese producto no se \"vende\".";' "$RQ_I" \
+  && grep -qF 'command.MainId == entity.MainId ? null : command.MainId' "$RQ/orders/src/Orders.Application/Sales/SaleCommands.g.cs" \
+  && grep -qF 'request.GiftId == entity.GiftId ? null : request.GiftId' "$RQ/shop/src/Shop.Api/Features/Sales/SaleEndpoints.g.cs" \
+  && grep -qF 'State = "OnSale", Stock = 5,' "$RQ/orders/tests/Orders.Api.Tests/ApiFactory.g.cs" && grep -q 'ReferenceThatDoesNotMeetTheRuleIsRejected' "$RQ/shop/tests/Shop.Api.Tests/Features/SaleEndpointsTests.g.cs" \
+  && ! grep -q '"requires"' "$RQ/depot/stratum.json" \
+  && pass "rules over another service's copy: on create, and on update only what changes; a value that never comes is said" \
+  || { echo "$RQ_TYPO"; echo "$RQ_NOT"; fail "rules over a copy (1.3)"; }
+RQ_RENAME="$("${MSG[@]}" entity update Product --props "Name:string, Phase:ProductState, Stock:int, Price:Money" --rename State=Phase --path "$RQ/depot" 2>&1)"
+"${MSG[@]}" rule list --path "$RQ/orders" | grep -qF 'Product con Phase = OnSale|Draft and Stock >= 5' \
+  && pass "rules over a copy: they follow a renamed field" || { echo "$RQ_RENAME"; fail "rules over a copy: rename (1.3)"; }
+# A rule in the publisher: it reaches who listens; a copy left behind is a note, not a problem.
+RQ_FOLLOW="$("${MSG[@]}" rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path "$RQ/depot")"
+python3 - "$RQ/orders/stratum.json" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+open(sys.argv[1], "w", encoding="utf-8").write(text.replace('"example": "EUR"', '"example": "USD"'))
+PY
+RQ_MAP="$("${MSG[@]}" events map --path "$RQ")"; "${MSG[@]}" subscribe --sync --path "$RQ/orders" >/dev/null; RQ_MAP2="$("${MSG[@]}" events map --path "$RQ")"
+[[ "$RQ_FOLLOW" == *"También en Orders"*"siguen las reglas nuevas"* && "$RQ_MAP" == *"Orders: copia del contrato anticuada (lo que llega es igual)"* && "$RQ_MAP" != *"⚠"* && "$RQ_MAP2" != *"anticuada"* ]] \
+  && pass "event map: a rule of a field isn't a change of the event, and it reaches who listens" \
+  || { echo "$RQ_FOLLOW"; echo "$RQ_MAP"; fail "event map with rules (1.3)"; }
+# In the design of a change: the copy there is changes what it keeps, and the rule, without writing commands by hand.
+"${MSG[@]}" change new "Precio" --services orders --path "$RQ" >/dev/null
+python3 - "$(ls -d "$RQ/docs/cambios/"CAM-01-*)/diseno.md" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+step = '\n### orders\n\n```bash\nstratum replica fields depot Product --fields "Name, Stock, Phase"\nstratum rule set Sale.GiftId --requires "Stock >= 2"\n```\n\n## Decisiones'
+open(sys.argv[1], "w", encoding="utf-8").write(text.replace("\n## Decisiones", step, 1))
+PY
+RQ_PLAN="$("${MSG[@]}" change plan CAM-01 --path "$RQ")"; "${MSG[@]}" change plan CAM-01 --apply --path "$RQ" >/dev/null; RQ_AGAIN="$("${MSG[@]}" change plan CAM-01 --path "$RQ")"
+[[ "$RQ_PLAN" == *"2 cambio(s) por aplicar"* && "$RQ_AGAIN" == *"ya tiene todo lo que pide"* ]] \
+  && pass "design: change what a copy keeps, and a rule over it" || { echo "$RQ_PLAN"; echo "$RQ_AGAIN"; fail "design: copies (1.3)"; }
+# The backups: only with a server and PostgreSQL; their containers, the server's script and the morning's look.
+"${MSG[@]}" aspire --name Shop --path "$RQ" >/dev/null; "${MSG[@]}" gateway on --path "$RQ" >/dev/null
+BK_NO="$("${MSG[@]}" deploy backups on --path "$RQ" 2>&1 || true)"
+"${MSG[@]}" deploy add docker --public-url https://1-2-3-4.sslip.io --path "$RQ" >/dev/null
+printf '{ "gitHub": { "repository": "acme/shop", "layout": "system" } }\n' > "$RQ/stratum.workspace.json"; "${MSG[@]}" deploy github on --path "$RQ" >/dev/null
+BK_KEY="$("${MSG[@]}" deploy backups on --copy-to 'fuera:a$(x)' --path "$RQ" 2>&1 || true)"
+BK_ON="$("${MSG[@]}" deploy backups on --keep 30 --copy-to fuera:copias/shop --path "$RQ" 2>&1)"
+BK_H="$RQ/Shop.AppHost/StratumServices.g.cs"
+[[ "$BK_NO" == *"primero stratum deploy add docker --public-url"* && "$BK_KEY" == *"no es un destino"* && "$BK_ON" == *"30 días y también en fuera:copias/shop"*"rclone config"*"restore"* ]] \
+  && grep -q '<StratumBackups>30</StratumBackups>' "$RQ/Shop.AppHost/Shop.AppHost.csproj" && grep -q 'AddContainer("backups"' "$BK_H" && grep -q 'AddContainer("backups-copy"' "$BK_H" \
+  && grep -q 'backup status' "$RQ/.github/workflows/backups.yml" && grep -q '^backups now' "$RQ/.github/deploy/server.sh" \
+  && "${MSG[@]}" aspire --path "$RQ" >/dev/null && grep -q 'AddContainer("backups"' "$BK_H" \
+  && "${MSG[@]}" deploy backups off --path "$RQ" >/dev/null && ! grep -q 'StratumBackups\|"backups"' "$RQ/Shop.AppHost/Shop.AppHost.csproj" "$BK_H" && [[ ! -e "$RQ/.github/workflows/backups.yml" && ! -e "$RQ/Shop.AppHost/Deploy/backups" ]] \
+  && "${MSG[@]}" deploy backups on --copy-to fuera:copias/shop --path "$RQ" >/dev/null \
+  && pass "backups on the server: on, kept by stratum aspire, off" || { echo "$BK_NO"; echo "$BK_KEY"; echo "$BK_ON"; fail "backups on the server (1.3)"; }
+# And the backups themselves, with a PostgreSQL of this machine if there's one: made, tried, a disaster undone.
+PGBIN="$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | tail -n 1)"
+if [[ -n "$PGBIN" && $(id -u) == 0 ]] && id postgres >/dev/null 2>&1; then
+  PGT="$(mktemp -d)"; mkdir -p "$PGT/data" "$PGT/backups" "$PGT/keycloak/h2"; echo usuarios > "$PGT/keycloak/h2/keycloakdb.mv.db"; chown -R postgres "$PGT"; chmod 755 "$PGT"
+  su postgres -c "$PGBIN/initdb -D $PGT/data -A trust >/dev/null && $PGBIN/pg_ctl -D $PGT/data -o '-p 5599 -k $PGT -h \"\"' -l $PGT/log -w start >/dev/null"
+  bk() { env PATH="$PGBIN:$PATH" PGHOST="$PGT" PGPORT=5599 PGUSER=postgres BACKUP_FOLDER="$PGT/backups" BACKUP_KEYCLOAK="$PGT/keycloak" bash "$RQ/Shop.AppHost/Deploy/backups/backup.g.sh" "$@"; }
+  bksql() { PGHOST="$PGT" PGPORT=5599 "$PGBIN/psql" -X -q -A -t -U postgres "$@"; }
+  bksql -c 'create database "orders-db"'; bksql -d orders-db -c 'create table "Sales"(id int, n text)' -c "insert into \"Sales\" select g, 'x' from generate_series(1, 500) g"
+  BK_NOW="$(bk now)"; bksql -d orders-db -c 'delete from "Sales"'; BK_BACK="$(bk restore orders-db)"; BK_ROWS="$(bksql -d orders-db -c 'select count(*) from "Sales"')"
+  BK_OLD="$(bksql -c "select count(*) from pg_database where datname like 'orders-db\_before\_restore\_%'")"; BK_STATUS="$(bk status)" && BK_CODE=0 || BK_CODE=1
+  BK_LAST="$(readlink "$PGT/backups/latest")"; head -c 700 "$PGT/backups/$BK_LAST/orders-db.dump" > "$PGT/half" && cp "$PGT/half" "$PGT/backups/$BK_LAST/orders-db.dump"
+  BK_BAD="$(bk check)" && BK_BADCODE=0 || BK_BADCODE=1; bk restore orders-db >/dev/null && BK_BADBACK=0 || BK_BADBACK=1
+  [[ "$BK_NOW" == *"1 base(s) de datos y los usuarios de Keycloak"*"sirve."* && "$BK_ROWS" == 500 && "$BK_OLD" == 1 && $BK_CODE == 0 && $BK_BADCODE == 1 && "$BK_BAD" == *"no se puede restaurar"* && $BK_BADBACK == 1 \
+     && "$(bksql -d orders-db -c 'select count(*) from "Sales"')" == 500 ]] \
+    && pass "backups: made, tried by restoring them, a disaster undone, and a damaged one refused" || { echo "$BK_NOW"; echo "$BK_BACK ($BK_ROWS, $BK_OLD)"; echo "$BK_STATUS"; echo "$BK_BAD"; fail "backups with PostgreSQL (1.3)"; }
+  su postgres -c "$PGBIN/pg_ctl -D $PGT/data -m fast stop >/dev/null"; rm -rf "${PGT:?}"
+fi
 # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
 SHOP="$WORK/shop"; SHOPO="$WORK/shop-ejected"; rm -rf "${SHOP:?}" "${SHOPO:?}"
 SHOP_OUT="$(STRATUM="${MSG[*]}" bash "$ROOT/examples/shop/create.sh" "$SHOP" 2>&1)" && SHOP_CODE=0 || SHOP_CODE=$?
@@ -1952,6 +2047,7 @@ MON_LIST="$("${MSG[@]}" deploy --path "$DSYS" 2>&1)"
   && "${MSG[@]}" deploy monitoring on --path "$DSYS" >/dev/null && grep -q 'AddContainer("grafana"' "$DHC" \
   && pass "deploy on a server: Grafana at /grafana (dashboards of the system, its password, no anonymous access), the services' telemetry to it" \
   || { echo "$MON_NOURL"; echo "$MON_ON"; echo "$MON_LIST"; fail "deploy on a server: monitoring"; }
+"${MSG[@]}" deploy backups on --copy-to fuera:copias/store --path "$DSYS" >/dev/null   # stays on: the online AppHost build compiles it
 # A Caddyfile of yours without Grafana's route: left as it is, with a note of what to add.
 printf '{$STRATUM_PUBLIC_HOST} {\n\treverse_proxy {$GATEWAY_URL}\n}\n' > "$KSRV/Store.AppHost/Deploy/Caddyfile"
 MON_NOTE="$("${MSG[@]}" deploy monitoring on --path "$KSRV" 2>&1)"
@@ -2632,6 +2728,8 @@ if [[ $ONLINE == 1 ]]; then
   else
     echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
   fi
+  # 1.3: the rules over a copy, compiled and tested in both architectures.
+  for s in orders shop; do quiet dotnet test "$RQ/$s" -c Release -v q -nologo && pass "rules over a copy: $s builds and its tests pass" || fail "rules over a copy: $s (1.3)"; done
   # 1.2: with the sign-in on, a test of yours without a user fails with its own reason; with one, everything passes.
   NW_RED="$("${MSG[@]}" check --test --path "$NW" || true)"
   sed -i.bak 's/factory.CreateClient()/factory.CreateAuthenticatedClient()/' "$NW_T/Changes/MineTests.cs" && rm "$NW_T/Changes/MineTests.cs.bak"

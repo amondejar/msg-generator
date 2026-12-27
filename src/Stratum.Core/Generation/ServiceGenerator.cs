@@ -219,6 +219,8 @@ public static class ServiceGenerator
             "publishDeleted" => entity.PublishesEvent(Subscription.Deleted) && definition.Messaging is not null,
             "integrationEvents" => IntegrationEvents.Of(definition, entity).Count > 0,
             "hasReferences" => hasReferences,
+            "hasRequirements" => EntityCodeGen.ReplicaChecks(definition, entity).Any(c => c.Requires is not null),
+            "requirementTest" => EntityCodeGen.RequirementTest(definition, entity) is not null,
             "hasRequiredReferences" => entity.References.Any(p => !p.Nullable),
             "referenced" => referenced,
             "hasUnique" => entity.References.Any(p => p.IsOneToOne) || entity.Properties.Any(ValueRules.IsUnique),
