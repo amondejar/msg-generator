@@ -19,6 +19,9 @@ using Microsoft.EntityFrameworkCore.ValueGeneration;
 // @stratum:if messaging
 using Stratum.Messaging;
 // @stratum:end
+// @stratum:if auth
+using Microsoft.AspNetCore.Authentication;
+// @stratum:end
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -34,6 +37,21 @@ public sealed partial class ApiFactory
     // @stratum:end
     partial void ConfigureTestServices(IServiceCollection services)
     {
+        // @stratum:if auth
+        // Real JWT validation needs an identity provider; tests use a header-based scheme instead (before Stratum 1.2,
+        // ApiFactory.cs did it itself: then it's already there).
+        if (!services.Any(s => s.ServiceType == typeof(TestAuthHandler)))
+        {
+            services.AddAuthentication()
+                .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
+            services.PostConfigure<AuthenticationOptions>(options =>
+            {
+                options.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
+                options.DefaultChallengeScheme = TestAuthHandler.SchemeName;
+            });
+        }
+
+        // @stratum:end
         // @stratum:if persistence
         if (_connection.State != ConnectionState.Open)
         {
@@ -80,7 +98,7 @@ public sealed partial class ApiFactory
     }
 
     /// <summary>
-    /// Optional, in ApiFactory.cs: rows the tests need before they start, or changes to the replica rows of TestReplicas
+    /// Optional, in a file of yours (ApiFactory.Seed.cs): rows the tests need before they start, or changes to the replica rows of TestReplicas
     /// (e.g. a price or an "Active" your rules check). Saved right after.
     /// </summary>
     partial void SeedTestData({{Service}}DbContext db);
@@ -95,6 +113,20 @@ public sealed partial class ApiFactory
     }
     // @stratum:end
 }
+// @stratum:if auth
+
+internal static class AuthenticatedClients
+{
+    /// <summary>A client that is authenticated as a test user (see <see cref="TestAuthHandler"/>).</summary>
+    public static HttpClient CreateAuthenticatedClient(this ApiFactory factory, string user = "test-user")
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, user);
+        return client;
+    }
+}
+// @stratum:end
 // @stratum:if persistence
 
 /// <summary>

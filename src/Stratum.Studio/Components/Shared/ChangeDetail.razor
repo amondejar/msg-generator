@@ -141,7 +141,7 @@
                             }
                             @foreach (var failure in build?.Failures ?? [])
                             {
-                                <div class="build-problem"><span class="mono">✕ @failure</span></div>
+                                <div class="build-problem"><span class="mono">✕ @failure</span>@if (build!.Reasons.TryGetValue(failure, out var reason) && reason.Length > 0) { <span class="hint" style="overflow-wrap: anywhere">@reason</span> }</div>
                             }
                             @if (build is { Outcome: BuildOutcome.MixedSdk })
                             {

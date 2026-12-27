@@ -768,6 +768,46 @@ public sealed partial class Product
     if ($mgConfig.Contains('ToCollection("orders")') -and $mgConfig.Contains('OwnsOne(e => e.Total') -and $mgHost.Contains('--replSet rs0') -and $mgNew.Contains('updateMany')) {
         Pass 'MongoDB: documents, a replica set, no migrations; what a change leaves in the documents'
     } else { $mgConfig; $mgNew; Fail 'MongoDB (1.1)' }
+    # 1.2: turning the sign-in on with an ApiFactory.cs of yours, and a repository on master.
+    $nw = Join-Path $Work 'v12'
+    if (Test-Path $nw) { Remove-Item $nw -Recurse -Force }
+    $nwOrders = Join-Path $nw 'orders'
+    $null = Get-DotnetOutput $StratumDll new Orders -o $nwOrders --architecture clean-ddd --package-source $Pkgs
+    $null = Get-DotnetOutput $StratumDll add entity Order --props 'Number:string, Total:decimal' --db postgres --path $nwOrders
+    $nwTests = Join-Path $nwOrders 'tests\Orders.Api.Tests'
+    $nwFactory = Join-Path $nwTests 'ApiFactory.cs'
+    [System.IO.File]::AppendAllText($nwFactory, "// mine`n")
+    $nwBefore = [System.IO.File]::ReadAllText($nwFactory)
+    $null = New-Item -ItemType Directory -Force (Join-Path $nwTests 'Changes')
+    $nwMine = @('using System.Net;', '', 'namespace Orders.Api.Tests.Changes;', '', 'public sealed class MineTests(ApiFactory factory) : IClassFixture<ApiFactory>', '{', '    [Fact]', '    public async Task Mine()', '    {',
+        '        using var client = factory.CreateClient();', '        using var response = await client.GetAsync(new Uri("/api/v1/orders", UriKind.Relative));', '        Assert.Equal(HttpStatusCode.OK, response.StatusCode);', '    }', '}', '') -join "`n"
+    [System.IO.File]::WriteAllText((Join-Path $nwTests 'Changes\MineTests.cs'), $nwMine)
+    $nwAuth = Get-DotnetOutput $StratumDll feature on auth --path $nwOrders
+    if ($nwAuth.Contains('Changes/MineTests.cs') -and [System.IO.File]::ReadAllText($nwFactory) -eq $nwBefore -and (Get-Content (Join-Path $nwTests 'ApiFactory.g.cs') -Raw).Contains('CreateAuthenticatedClient(this ApiFactory factory')) {
+        Pass 'sign-in: ApiFactory.cs isn''t needed for it, and your tests that call the API without a user are listed'
+    } else { $nwAuth; Fail 'sign-in with an ApiFactory.cs of yours (1.2)' }
+    $null = Get-DotnetOutput $StratumDll aspire --name Shop --path $nw
+    $null = Get-DotnetOutput $StratumDll gateway on --path $nw
+    $null = Get-DotnetOutput $StratumDll backoffice on --path $nw
+    if (Get-Command node -ErrorAction SilentlyContinue) {
+        $nwModules = Join-Path $nw 'Shop.Backoffice\node_modules'
+        $null = New-Item -ItemType Directory -Force (Join-Path $nwModules 'vite')
+        [System.IO.File]::WriteAllText((Join-Path $nwModules 'vite\package.json'), '{}')
+        $nwHalf = Get-DotnetOutput $StratumDll check --path $nw
+        if ($nwHalf.Contains('stratum backoffice repair') -and $nwHalf.Contains('vite')) { Pass 'backoffice: packages left halfway are said' } else { $nwHalf; Fail 'backoffice packages (1.2)' }
+        Remove-Item $nwModules -Recurse -Force
+    }
+    $null = Get-DotnetOutput $StratumDll deploy add docker --path $nw
+    [System.IO.File]::WriteAllText((Join-Path $nw 'stratum.workspace.json'), "{ ""gitHub"": { ""repository"": ""acme/shop"", ""layout"": ""system"" } }`n")
+    & git -C $nw init -q
+    & git -C $nw symbolic-ref HEAD refs/heads/master
+    $null = Get-DotnetOutput $StratumDll deploy github on --path $nw
+    & git -C $nw -c user.name=smoke -c user.email=smoke@example.com -c core.autocrlf=false -c core.safecrlf=false add -A
+    & git -C $nw -c user.name=smoke -c user.email=smoke@example.com commit -q -m base
+    $null = Get-DotnetOutput $StratumDll deploy github on --path $nw
+    if ((Get-Content (Join-Path $nw '.github\workflows\deploy.yml') -Raw).Contains('branches: [master]')) {
+        Pass 'GitHub: a repository on master is deployed from master'
+    } else { Fail 'a repository on master (1.2)' }
     # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
     $shop = Join-Path $Work 'shop'
     $shopOut = Join-Path $Work 'shop-ejected'
@@ -2755,6 +2795,13 @@ components:
         Write-Host '  - merge with migrations skipped (dotnet-ef could not be installed)' -ForegroundColor Yellow
     }
     # 1.1: services with MongoDB, built and running against a real one (needs Docker and Node.js: it says so when they aren't there).
+    # 1.2: with the sign-in on, a test of yours without a user fails with its own reason; with one, everything passes.
+    $nwRed = Get-DotnetOutput $StratumDll check --test --path $nw
+    [System.IO.File]::WriteAllText((Join-Path $nwTests 'Changes\MineTests.cs'), $nwMine.Replace('CreateClient()', 'CreateAuthenticatedClient()'))
+    $nwGreen = Get-DotnetOutput $StratumDll check --test --path $nw
+    if ($nwRed.Contains('MineTests.Mine') -and $nwRed.Contains('Actual: Unauthorized') -and $nwGreen.Contains('Todo compila y sus tests pasan')) {
+        Pass 'tests: each one that fails says its own reason; with the sign-in on, the generated tests pass'
+    } else { $nwRed; $nwGreen; Fail 'the tests with the sign-in on (1.2)' }
     if (-not $SkipE2e -and (Get-Command node -ErrorAction SilentlyContinue)) {
         $eap = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'

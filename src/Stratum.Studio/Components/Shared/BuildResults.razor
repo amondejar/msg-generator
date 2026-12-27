@@ -50,8 +50,11 @@
                 @foreach (var failure in report.Failures.Take(50))
                 {
                     <div class="tr" style="grid-template-columns: 2fr 3fr">
-                        <span class="mono">@failure.Name.Split('.').TakeLast(2).Aggregate((a, b) => $"{a}.{b}")</span>
-                        <span class="hint">@failure.Message</span>
+                        <span>@if (failure.Service is not null && report.Failures.Select(f => f.Service).Distinct().Count() > 1)
+                            {
+                                <b>@failure.Service</b><br />
+                            }<span class="mono" style="overflow-wrap: anywhere">@failure.Name.Split('.').TakeLast(2).Aggregate((a, b) => $"{a}.{b}")</span></span>
+                        <span class="hint" style="overflow-wrap: anywhere">@failure.Message</span>
                     </div>
                 }
             </div>

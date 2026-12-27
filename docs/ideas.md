@@ -1,7 +1,7 @@
 # Ideas para siguientes versiones
 
 Lo que podría hacer Stratum más atractivo para desarrolladores y arquitectos. No es un compromiso: cuando una idea se decide,
-pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 24/12/2026.
+pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 26/12/2026.
 
 **La idea de fondo:** la IA (o la persona) propone; Stratum genera lo repetitivo siempre igual y **comprueba** el resultado.
 Cada idea nueva debería reforzar eso. Si solo añade opciones, espera.
@@ -13,6 +13,8 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 - **I1 Reglas de arquitectura** e **I2 un solo veredicto**: en la 0.99 (`stratum rules`, `stratum check`).
 - **I3 Sin ataduras** (`stratum eject`) e **I4 que se entienda en diez minutos** (README en inglés y `examples/shop`): en la 1.0. Queda un vídeo corto.
 - **I10 MongoDB como base de datos por servicio**: en la 1.1.
+- **I19 a I23**, lo que salió al llevar padel86 a su servidor: en la 1.2 (paquetes del backoffice, el motivo de cada test, reglas
+  de los value objects en el Studio, el inicio de sesión con un `ApiFactory.cs` tuyo, y repositorios en `master`).
 
 ## Primero
 
@@ -33,6 +35,8 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 
 | # | Idea | Tamaño |
 |---|---|---|
+| I17 | **Reglas que miran otros datos** antes de crear o cambiar (p. ej. «solo reserva un jugador activo», leyendo su copia local): hoy hay que envolver el caso de uso a mano y registrarlo en `Program.cs`. Salió en padel86. | S |
+| I18 | **Cambiar en el Diseño los datos de una copia que ya existe**: el formulario solo sabe crear copias nuevas; hoy se escribe el comando `stratum replica fields` en `diseno.md`. Salió en padel86. | S |
 | I15 | **La CLI en inglés**: sus mensajes y los documentos que escribe (especificación, cambios) solo están en español. El Studio ya está en los dos. | M |
 | I9 | **JSON flexible dentro de PostgreSQL** para datos sin forma fija: conserva transacciones, migraciones y despliegue. | S |
 | I11 | **RabbitMQ** como broker, además de Kafka y Azure Service Bus. | M |

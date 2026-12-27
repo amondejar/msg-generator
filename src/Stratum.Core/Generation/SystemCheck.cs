@@ -51,7 +51,17 @@ public static class SystemCheck
             throw new StratumException($"No hay servicios de Stratum en '{full}'.");
         }
 
-        return new([Generated(full), Rules(full), Contracts(full, services), Requirements(full), Builds(full, services, build || tests, tests, progress)]);
+        return new([Generated(full), Rules(full), Contracts(full, services), Requirements(full), .. Packages(full), Builds(full, services, build || tests, tests, progress)]);
+    }
+
+    /// <summary>The backoffice's packages (1.2): only when they're wrong, and as a warning. They're this machine's, not the repository's.</summary>
+    private static IEnumerable<CheckPart> Packages(string root)
+    {
+        if (BackofficePackages.Check(root) is { State: PackagesState.Broken } check)
+        {
+            var (es, en) = BackofficePackages.Say(check);
+            yield return Part("backoffice", "Backoffice", "Back office", [new CheckFinding(CheckState.Warning, es, en)], string.Empty, string.Empty, "stratum backoffice repair");
+        }
     }
 
     private static CheckPart Generated(string root)
@@ -131,7 +141,8 @@ public static class SystemCheck
 
         var name = build.Target.Directory;
         return build.Problems.Count > 0 ? build.Problems.Select(p => new CheckFinding(CheckState.Error, $"{name}: {p.Text} ({p.Code})", $"{name}: {p.English} ({p.Code})", p.File, p.Line))
-            : build.Failures.Count > 0 ? build.Failures.Select(f => new CheckFinding(CheckState.Error, $"{name}: falla el test {f}", $"{name}: the test {f} fails"))
+            : build.Failures.Count > 0 ? build.Failures.Select(f => (Test: f, Why: build.Reasons.TryGetValue(f, out var why) && why.Length > 0 ? $" · {why}" : string.Empty))
+                .Select(f => new CheckFinding(CheckState.Error, $"{name}: falla el test {f.Test}{f.Why}", $"{name}: the test {f.Test} fails{f.Why}"))
             : [new CheckFinding(CheckState.Error, $"{name}: {ChangeBuild.Say(build).Es}", $"{name}: {ChangeBuild.Say(build).En}")];
     }
 

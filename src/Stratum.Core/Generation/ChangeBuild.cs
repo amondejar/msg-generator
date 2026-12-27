@@ -35,7 +35,11 @@ public enum BuildOutcome
 
 /// <summary>What building a service (with its tests) gave.</summary>
 /// <param name="Failures">The tests that fail, if they were run.</param>
-public sealed record ServiceBuild(BuildTarget Target, BuildOutcome Outcome, IReadOnlyList<BuildProblem> Problems, IReadOnlyList<string> Failures, string Output);
+public sealed record ServiceBuild(BuildTarget Target, BuildOutcome Outcome, IReadOnlyList<BuildProblem> Problems, IReadOnlyList<string> Failures, string Output)
+{
+    /// <summary>Why each of <see cref="Failures"/> fails, by its name (empty if the tests left no report).</summary>
+    public IReadOnlyDictionary<string, string> Reasons { get; init; } = new Dictionary<string, string>();
+}
 
 /// <summary>
 /// Whether the system still builds after applying a change (0.98.1): the services it touches and the ones that listen to
@@ -51,8 +55,9 @@ public static partial class ChangeBuild
         ["DOTNET_NOLOGO"] = "1",
     };
 
-    public static IReadOnlyList<string> Arguments(bool tests) => tests
-        ? ["test", "--nologo", "--logger", "console;verbosity=normal", "-nodeReuse:false"]
+    /// <param name="reports">Where the tests leave their reports (<see cref="TestReports"/>).</param>
+    public static IReadOnlyList<string> Arguments(bool tests, string? reports = null) => tests
+        ? ["test", "--nologo", "--logger", "console;verbosity=normal", .. reports is null ? [] : TestReports.Arguments(reports), "-nodeReuse:false"]
         : ["build", "--nologo", "-clp:NoSummary", "-nodeReuse:false"];
 
     /// <summary>What has to be built: what the change touches first, then who listens to it.</summary>
@@ -87,18 +92,19 @@ public static partial class ChangeBuild
     public static ServiceBuild Run(string root, BuildTarget target, bool tests, SpecChange? change = null)
     {
         ArgumentNullException.ThrowIfNull(target);
-        var run = GitHubTools.Run("dotnet", Path.Combine(root, target.Directory), Arguments(tests), null, TimeSpan.FromMinutes(20), Environment);
-        return Read(root, change, target, run.ExitCode, run.Output + "\n" + run.Error);
+        var reports = tests ? TestReports.NewFolder() : null;
+        var run = GitHubTools.Run("dotnet", Path.Combine(root, target.Directory), Arguments(tests, reports), null, TimeSpan.FromMinutes(20), Environment);
+        return Read(root, change, target, run.ExitCode, run.Output + "\n" + run.Error, reports is null ? null : TestReports.Collect(reports));
     }
 
     /// <summary>What the output of a build says, with the edits Stratum offers.</summary>
-    public static ServiceBuild Read(SpecChange change, BuildTarget target, int exitCode, string output)
+    public static ServiceBuild Read(SpecChange change, BuildTarget target, int exitCode, string output, IReadOnlyList<TestFailure>? failed = null)
     {
         ArgumentNullException.ThrowIfNull(change);
-        return Read(change.Root, change, target, exitCode, output);
+        return Read(change.Root, change, target, exitCode, output, failed);
     }
 
-    private static ServiceBuild Read(string root, SpecChange? change, BuildTarget target, int exitCode, string output)
+    private static ServiceBuild Read(string root, SpecChange? change, BuildTarget target, int exitCode, string output, IReadOnlyList<TestFailure>? failed)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentNullException.ThrowIfNull(output);
@@ -127,6 +133,12 @@ public static partial class ChangeBuild
         if (problems.Count > 0)
         {
             return new(target, BuildOutcome.Errors, [.. problems.OrderBy(p => p.File, StringComparer.Ordinal).ThenBy(p => p.Line)], [], output);
+        }
+
+        if (failed is { Count: > 0 })
+        {
+            var reasons = failed.GroupBy(f => f.Name, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().Reason, StringComparer.Ordinal);
+            return new(target, BuildOutcome.TestsFailed, [], [.. reasons.Keys], output) { Reasons = reasons };
         }
 
         var failures = FailedTest().Matches(output).Select(m => m.Groups["name"].Value).Distinct().ToList();
@@ -234,12 +246,14 @@ public static partial class ChangeBuild
             BuildOutcome.Errors => (
                 $"{(count == 1 ? "un error" : $"{count} errores")} de compilación{(build.Problems.All(p => p.IsTest) ? " en sus tests" : string.Empty)}. {char.ToUpperInvariant(build.Problems[0].Text[0])}{build.Problems[0].Text[1..].TrimEnd('.')}.",
                 $"{count} build error(s){(build.Problems.All(p => p.IsTest) ? " in its tests" : string.Empty)}. {build.Problems[0].English.TrimEnd('.')}."),
-            BuildOutcome.TestsFailed => (build.Failures.Count == 1 ? $"falla el test {Short(build.Failures[0])}." : $"fallan {build.Failures.Count} tests; el primero, {Short(build.Failures[0])}.",
-                $"{build.Failures.Count} test(s) fail; the first one, {Short(build.Failures[0])}."),
+            BuildOutcome.TestsFailed => (build.Failures.Count == 1 ? $"falla el test {Short(build.Failures[0])}{Because(build)}." : $"fallan {build.Failures.Count} tests; el primero, {Short(build.Failures[0])}{Because(build)}.",
+                $"{build.Failures.Count} test(s) fail; the first one, {Short(build.Failures[0])}{Because(build)}."),
             BuildOutcome.Locked => ("no se puede compilar con el sistema en marcha: detenlo en Ejecutar y comprueba otra vez.", "it can't be built while the system is running: stop it in Run and check again."),
             BuildOutcome.MixedSdk => (BuildDiagnostics.MixedSdkEs, BuildDiagnostics.MixedSdkEn),
             _ => ($"la compilación no ha terminado: {LastLine(build.Output)}", $"the build didn't finish: {LastLine(build.Output)}"),
         };
+
+        static string Because(ServiceBuild build) => build.Reasons.TryGetValue(build.Failures[0], out var reason) && reason.Length > 0 ? $" ({reason.TrimEnd('.')})" : string.Empty;
 
         static string Short(string test) => string.Join('.', test.Split('(')[0].Split('.').TakeLast(2));
 

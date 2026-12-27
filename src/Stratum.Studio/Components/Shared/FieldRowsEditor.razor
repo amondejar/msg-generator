@@ -2,7 +2,7 @@
 <div class="rows">
     @if (Rows.Count > 0)
     {
-        <div class="r head" style="@Columns"><span>@L("Nombre", "Name")</span><span>@L("Tipo", "Type")</span><span>@L("Valor", "Value")</span><span></span></div>
+        <div class="r head" style="@Columns"><span>@L("Nombre", "Name")</span><span>@L("Tipo", "Type")</span><span>@L("Valor", "Value")</span>@if (WithRules) { <span></span> }<span></span></div>
     }
     @foreach (var row in Rows)
     {
@@ -44,14 +44,35 @@
                     <option value="@EntityEditors.List">@L("Lista", "List")</option>
                 }
             </select>
+            @if (WithRules)
+            {
+                @if (row.HasTextRules || row.HasNumberRules)
+                {
+                    <button type="button" class="btn" style="min-height: 34px; padding: 0 8px; font-size: 12.5px" aria-expanded="@(row.ShowRules ? "true" : "false")"
+                            aria-label="@L($"Reglas de {row.Name}", $"Rules of {row.Name}")" @onclick="() => row.ShowRules = !row.ShowRules">@L("Reglas", "Rules")@(row.ReadRules() is { Rules: null, Error: null } ? string.Empty : " ●")</button>
+                }
+                else
+                {
+                    <span></span>
+                }
+            }
             <button type="button" class="icon-btn" aria-label="@L($"Quitar {row.Name}", $"Remove {row.Name}")" @onclick="() => Rows.Remove(row)">×</button>
         </div>
+        @if (WithRules && row.ShowRules && (row.HasTextRules || row.HasNumberRules))
+        {
+            <div class="stack" style="gap: 10px; padding: 10px 12px; margin-bottom: 4px; border: 1px solid var(--line); border-radius: 8px" role="group" aria-label="@L($"Reglas de {row.Name}", $"Rules of {row.Name}")">
+                <RuleFields Rules="row" />
+            </div>
+        }
     }
     <button type="button" class="btn btn-dashed" style="align-self: flex-start; min-height: 34px" @onclick="() => Rows.Add(new EntityEditors.FieldRow())">@(AddLabel ?? L("+ Añadir", "+ Add"))</button>
 </div>
 
 @code {
-    private const string Columns = "grid-template-columns: 1.3fr 1.2fr 1fr 32px";
+    private string Columns => WithRules ? "grid-template-columns: 1.3fr 1.2fr 1fr 84px 32px" : "grid-template-columns: 1.3fr 1.2fr 1fr 32px";
+
+    /// <summary>Each row can also have its validation (the fields of a value object or an item type).</summary>
+    [Parameter] public bool WithRules { get; set; }
 
     [Parameter, EditorRequired] public List<EntityEditors.FieldRow> Rows { get; set; } = [];
 

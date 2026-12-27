@@ -3,7 +3,7 @@
        Subtitle="@(Editor.ValueObject
            ? L("Un valor sin identidad, como un importe con su moneda: igual a otro si lo son sus campos, válido desde que se crea y que no cambia (se reemplaza). Sus campos van en columnas de la tabla de la entidad. Con un solo campo (Email: Value) es ese valor.", "A value without identity, like an amount with its currency: equal to another when its fields are, valid from creation and unchanging (it's replaced). Its fields are columns of the entity's table. With one field (Email: Value) it is that value.")
            : L("Los elementos de una lista de objetos, como las líneas de un pedido: cada uno se guarda en una tabla propia y forma parte de la entidad.", "The items of a list of objects, like the lines of an order: each one is stored in its own table and belongs to the entity."))"
-       Error="@(attempted ? Error : null)" Note="@(Editor.Properties.All(r => r.IsBlank) ? null : Editor.Spec)" Width="640" OnSave="Save" OnClose="OnClose">
+       Error="@(attempted ? Error : null)" Note="@(Editor.Properties.All(r => r.IsBlank) ? null : Editor.Spec)" Width="700" OnSave="Save" OnClose="OnClose">
     <label class="field">
         @L("Nombre", "Name")
         <input type="text" @bind="Editor.Name" placeholder="@(Editor.ValueObject ? "Money" : "OrderLine")" disabled="@(Usages.Count > 0)" autocomplete="off" />
@@ -17,15 +17,15 @@
             ? L("(tipos básicos y enumerados)", "(basic types and enumerations)")
             : L("(tipos básicos, enumerados y value objects ◆)", "(basic types, enumerations and value objects ◆)"))</span></span>
         @* An item can hold value objects (OrderLine.UnitPrice: ◆ Money); a value object only basic values (one level). *@
-        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" Types="ValueObjectChoices" ValueObjects="Draft.ValueObjectNames" AllowLists="false"
+        <FieldRowsEditor Rows="Editor.Properties" Enums="Enums" Types="ValueObjectChoices" ValueObjects="Draft.ValueObjectNames" AllowLists="false" WithRules="true"
                          AddLabel="@L("+ Añadir propiedad", "+ Add property")" NamePlaceholder="@(Editor.ValueObject ? "Currency" : "Quantity")" />
     </div>
     @if (Editor.ValueObject)
     {
         var name = string.IsNullOrWhiteSpace(Editor.Name) ? "Money" : Editor.Name.Trim();
         <span class="hint">@L("Úsalo como tipo de una propiedad:", "Use it as the type of a property:") <span class="mono">◆ @name</span> (@L("obligatorio, opcional o lista", "required, optional or list")).
-            @L(@<text>Su comportamiento (métodos que devuelven otro @name) y sus reglas propias van en <span class="mono">ValueObjects/@(name).cs</span>, que es tuyo; las de sus campos, con <span class="mono">stratum rule set @(name).Campo</span>.</text>,
-               @<text>Its behavior (methods that return another @name) and its own rules go in <span class="mono">ValueObjects/@(name).cs</span>, which is yours; its fields' rules, with <span class="mono">stratum rule set @(name).Field</span>.</text>)</span>
+            @L(@<text>Su comportamiento (métodos que devuelven otro @name) y sus reglas propias van en <span class="mono">ValueObjects/@(name).cs</span>, que es tuyo. Las de un campo suelto (longitud, patrón, rango), en <b>Reglas</b>: la API responde 400 y los tests generados usan su ejemplo.</text>,
+               @<text>Its behavior (methods that return another @name) and its own rules go in <span class="mono">ValueObjects/@(name).cs</span>, which is yours. The ones of a single field (length, pattern, range), in <b>Rules</b>: the API answers 400 and the generated tests use its example.</text>)</span>
     }
     else
     {

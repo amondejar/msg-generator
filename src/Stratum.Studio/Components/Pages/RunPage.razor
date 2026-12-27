@@ -75,6 +75,24 @@
                 <span class="hint">@L("Las migraciones se revisan como en Datos y migraciones (los renombrados no borran datos); si alguna borra datos, se para para que la revises.", "The migrations are reviewed as in Data and migrations (renames don't delete data); if one deletes data, it stops so you can review it.")</span>
             </div>
         }
+        @if (packages is { } wrong)
+        {
+            <div class="msg warn" role="alert">
+                <b>@L(BackofficePackages.Say(wrong).Es, BackofficePackages.Say(wrong).En)</b>
+                @if (wrong.State == PackagesState.Broken)
+                {
+                    @L(" Suele pasar si la instalación se cortó, por ejemplo al detener el sistema mientras descargaba. Repararlos es instalarlos de cero: tu código no se toca.", " It usually happens when the install was cut, for example by stopping the system while it was downloading. Repairing them is installing them from scratch: your code isn't touched.")
+                }
+                <div class="row" style="margin-top: 8px; gap: 8px; flex-wrap: wrap">
+                    @if (wrong.State == PackagesState.Broken)
+                    {
+                        <button type="button" class="btn btn-primary" disabled="@(preparing is not null)" @onclick="RepairAndRun">@L("Reparar y ejecutar", "Repair and run")</button>
+                    }
+                    <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="RunWithoutBackoffice">@L("Ejecutar sin backoffice", "Run without the back office")</button>
+                    <button type="button" class="btn" disabled="@(preparing is not null)" @onclick="() => packages = null">@L("Cancelar", "Cancel")</button>
+                </div>
+            </div>
+        }
         @if (clashes is { Count: > 0 })
         {
             <div class="msg err" role="alert">
@@ -643,9 +661,23 @@
         error = null;
         clashes = null;
         pendingModel = null;
+        packages = null;
         try
         {
             aspire = State.GenerateAppHost(systemName);   // always up to date with the services on disk
+
+            // Node.js and the backoffice's packages (1.2): npm can leave them incomplete and say it's fine.
+            if (!skipPackages)
+            {
+                preparing = L("Comprobando los paquetes del backoffice…", "Checking the back office's packages…");
+                StateHasChanged();
+                var root = State.Workspace;
+                if (await Task.Run(() => BackofficePackages.Check(root)) is { State: not (PackagesState.Ok or PackagesState.NotInstalled) } found)
+                {
+                    packages = found;
+                    return;
+                }
+            }
 
             foreach (var service in State.WithoutMigrations)
             {
@@ -689,14 +721,15 @@
             }
 
             skipModelCheck = false;
+            skipPackages = false;
             preparing = L("Comprobando las bases de datos del sistema…", "Checking the system's databases…");
             StateHasChanged();
             var appHost = aspire.AppHostName;
             var services = AspireGenerator.Discover(State.Workspace);
-            var found = await Task.Run(() => ContainerDatabase.CreatedWithoutMigrations(appHost, services));
-            if (found.Count > 0)
+            var unmigrated = await Task.Run(() => ContainerDatabase.CreatedWithoutMigrations(appHost, services));
+            if (unmigrated.Count > 0)
             {
-                clashes = found;
+                clashes = unmigrated;
                 return;
             }
 
@@ -714,6 +747,39 @@
 
     private IReadOnlyList<WorkspaceService>? pendingModel;
     private bool skipModelCheck;
+    private PackagesCheck? packages;
+    private bool skipPackages;
+
+    private async Task RepairAndRun()
+    {
+        error = null;
+        preparing = L("Instalando de cero los paquetes del backoffice (puede tardar un minuto)…", "Installing the back office's packages from scratch (it can take a minute)…");
+        StateHasChanged();
+        try
+        {
+            var root = State.Workspace;
+            await Task.Run(() => BackofficePackages.Repair(root));
+            packages = null;
+        }
+        catch (StratumException ex)
+        {
+            error = ex.Message;
+            return;
+        }
+        finally
+        {
+            preparing = null;
+        }
+
+        await RunSystem();
+    }
+
+    /// <summary>The rest of the system works without it: only its resource fails in the dashboard.</summary>
+    private async Task RunWithoutBackoffice()
+    {
+        skipPackages = true;
+        await RunSystem();
+    }
 
     /// <summary>Creates the migrations the pending changes need (reviewed: renames kept) and runs, unless one deletes data.</summary>
     private async Task MigrateAndRun()

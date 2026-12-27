@@ -1,13 +1,14 @@
 using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
+using Stratum.Core.Generation;
 
 namespace Stratum.Studio.State;
 
 /// <summary>A compiler error or warning, with where it is (to open it in the editor).</summary>
 public sealed record BuildIssue(string Code, string Message, string? File, int? Line, bool IsError, int? Column = null);
 
-/// <summary>A test that failed and why (first line of its message).</summary>
-public sealed record FailedTest(string Name, string Message);
+/// <summary>A test that failed and why, with its service when the tests are the whole system's.</summary>
+public sealed record FailedTest(string Name, string Message, string? Service = null);
 
 /// <summary>What a build or a test run of a service said, summarized from its output.</summary>
 public sealed partial class BuildReport
@@ -30,6 +31,24 @@ public sealed partial class BuildReport
     public IReadOnlyList<BuildIssue> Warnings { get { lock (gate) { return [.. issues.Where(i => !i.IsError)]; } } }
 
     public IReadOnlyList<FailedTest> Failures { get { lock (gate) { return [.. failures]; } } }
+
+    /// <summary>
+    /// The failures as the reports of the tests tell them (1.2), instead of the console's: there, with several services at
+    /// once, the line after "Failed X" is often another's.
+    /// </summary>
+    public void Use(IReadOnlyList<TestFailure>? reported)
+    {
+        if (reported is null)
+        {
+            return;
+        }
+
+        lock (gate)
+        {
+            failures.Clear();
+            failures.AddRange(reported.Select(f => new FailedTest(f.Name, f.Reason, f.Service)));
+        }
+    }
 
     public void Read(string line)
     {
@@ -109,11 +128,12 @@ public sealed partial class BuildRunner(ProcessRunner runner)
         var key = JobKey(kind, target);
         var report = new BuildReport { Kind = kind };
         reports[key] = report;
-        IReadOnlyList<string> arguments = kind == Test
-            ? [Test, .. solution is null ? Array.Empty<string>() : [solution], "--nologo", "--logger", "console;verbosity=normal"]
+        var folder = kind == Test ? TestReports.NewFolder() : null;
+        IReadOnlyList<string> arguments = folder is not null
+            ? [Test, .. solution is null ? Array.Empty<string>() : [solution], "--nologo", "--logger", "console;verbosity=normal", .. TestReports.Arguments(folder)]
             : [Build, .. solution is null ? Array.Empty<string>() : [solution], "--nologo", "-clp:NoSummary"];
         return runner.Start(key, title, target, "dotnet", arguments,
             environment: new Dictionary<string, string> { ["DOTNET_CLI_UI_LANGUAGE"] = "en", ["DOTNET_NOLOGO"] = "1" },
-            onLine: report.Read);
+            onLine: report.Read, onExit: folder is null ? null : () => report.Use(TestReports.Collect(folder)));
     }
 }

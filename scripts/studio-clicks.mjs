@@ -510,6 +510,36 @@ try {
     await until(() => !running().some((p) => (p.Title ?? "").startsWith("Comprobar ")), "the build is still running");
   });
 
+  await step("the validation of a value object's fields in its dialog: a wrong example is refused, a good one is written", async () => {
+    await open("services");
+    await page.locator("#nav-search").fill("Sales");
+    await page.getByRole("button", { name: "Abrir Sales" }).click();
+    await until(async () => (await page.locator(".crumbs").innerText()).includes("Sales"), "Sales doesn't open");
+    await page.evaluate(() => Blazor.navigateTo("/entities"));
+    await button("+ Nuevo value object").click();
+    const dialog = page.locator(".modal").last();
+    await dialog.getByLabel("Nombre", { exact: true }).first().fill("Price");
+    await dialog.locator(".rows .r").nth(1).locator("input").fill("Currency");
+    await dialog.locator(".rows .r").nth(1).locator("input").press("Tab");
+    await dialog.getByRole("button", { name: "Reglas de Currency" }).click();
+    await dialog.getByLabel("Patrón (expresión regular)").fill("^[A-Z]{3}$");
+    await dialog.getByLabel("Ejemplo válido").fill("eur");
+    await dialog.getByLabel("Ejemplo válido").press("Tab");
+    await button("+ Añadir propiedad", dialog).click();
+    await dialog.locator(".rows .r").nth(2).locator("input").fill("Amount");
+    await dialog.locator(".btn-primary").click();
+    await until(async () => (await dialog.innerText()).includes("no cumple el patrón"), "a wrong example is accepted");
+    await dialog.getByLabel("Ejemplo válido").fill("EUR");
+    await dialog.getByLabel("Ejemplo válido").press("Tab");
+    await dialog.locator(".btn-primary").click();
+    await until(async () => await page.locator(".modal").count() === 0, "the dialog doesn't close");
+    await page.evaluate(() => Blazor.navigateTo("/apply"));
+    const apply = page.locator("main button, .main button", { hasText: "Aplicar" }).first();
+    await until(() => apply.isEnabled(), "there's nothing to apply");
+    await apply.click();
+    await until(() => { const t = read(join(system, "sales", "stratum.json")); return t.includes('"example": "EUR"') && t.includes("A-Z"); }, "the rules aren't in stratum.json");
+  });
+
   await step("the verdict on the system, and an architecture rule added and removed with the form", async () => {
     await open("system/check");
     const verdict = page.locator(".verdict");

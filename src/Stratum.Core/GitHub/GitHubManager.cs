@@ -593,6 +593,7 @@ public static partial class GitHubManager
     {
         ArgumentNullException.ThrowIfNull(system);
         var workflows = new List<(string, string)>();
+        var main = DefaultBranch(root);
         foreach (var service in system.Services.Where(s => s.Definition.Features.Ci))
         {
             var folder = service.RelativeDirectory.TrimEnd('/');
@@ -604,7 +605,7 @@ public static partial class GitHubManager
                 .AppendLine()
                 .AppendLine("on:")
                 .AppendLine("  push:")
-                .AppendLine("    branches: [main]")
+                .AppendLine($"    branches: [{main}]")
                 .AppendLine($"    paths: ['{folder}/**', '{file}']")
                 .AppendLine("  pull_request:")
                 .AppendLine($"    paths: ['{folder}/**', '{file}']")
@@ -662,7 +663,7 @@ public static partial class GitHubManager
                 .AppendLine("# The AppHost (and the gateway) with every service: it builds when any of them changes.")
                 .AppendLine("on:")
                 .AppendLine("  push:")
-                .AppendLine("    branches: [main]")
+                .AppendLine($"    branches: [{main}]")
                 .AppendLine("  pull_request:")
                 .AppendLine()
                 .AppendLine("jobs:")
@@ -828,10 +829,27 @@ public static partial class GitHubManager
         }
     }
 
-    private static string DefaultBranch(string directory)
+    /// <summary>
+    /// The main branch of a repository: GitHub's, if this clone knows it; otherwise main or master, whichever there is (a
+    /// repository that started with "git init" and "git push" doesn't know it).
+    /// </summary>
+    public static string DefaultBranch(string directory)
     {
         var head = GitHubTools.Git(directory, "symbolic-ref", "--short", "refs/remotes/origin/HEAD");
-        return head.Ok && head.Output.StartsWith("origin/", StringComparison.Ordinal) ? head.Output["origin/".Length..] : "main";
+        if (head.Ok && head.Output.StartsWith("origin/", StringComparison.Ordinal))
+        {
+            return head.Output["origin/".Length..];
+        }
+
+        foreach (var reference in new[] { "refs/remotes/origin/main", "refs/remotes/origin/master", "refs/heads/main", "refs/heads/master" })
+        {
+            if (GitHubTools.Git(directory, "show-ref", "--verify", "--quiet", reference).Ok)
+            {
+                return reference[(reference.LastIndexOf('/') + 1)..];
+            }
+        }
+
+        return "main";
     }
 
     /// <summary>The paths with changes (staged or not, new files included), relative to the repository.</summary>

@@ -46,7 +46,7 @@
         @if (auto is null)
         {
             <div class="row" style="gap: 8px; flex-wrap: wrap">
-                <button type="button" class="btn btn-primary" disabled="@(busy || !Ready)" @onclick="() => EnableAsync(true)">@L("Desplegar con cada cambio de main", "Deploy with each change of main")</button>
+                <button type="button" class="btn btn-primary" disabled="@(busy || !Ready)" @onclick="() => EnableAsync(true)">@L($"Desplegar con cada cambio de {main}", $"Deploy with each change of {main}")</button>
                 <button type="button" class="btn" disabled="@(busy || !Ready)" @onclick="() => EnableAsync(false)">@L("Solo cuando yo lo pida", "Only when I ask")</button>
             </div>
             <span class="hint">@(Ready
@@ -58,7 +58,7 @@
             <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: center">
                 <label class="row" style="gap: 6px; align-items: center">
                     <input type="checkbox" checked="@auto" disabled="@busy" @onchange="e => EnableAsync(e.Value is true)" />
-                    @L("Desplegar automáticamente con cada cambio de main (si pasan los tests)", "Deploy automatically with each change of main (if the tests pass)")
+                    @L($"Desplegar automáticamente con cada cambio de {main} (si pasan los tests)", $"Deploy automatically with each change of {main} (if the tests pass)")
                 </label>
                 <button type="button" class="btn" disabled="@busy" @onclick="DisableAsync">@L("Dejar de desplegar desde GitHub", "Stop deploying from GitHub")</button>
             </div>
@@ -78,7 +78,7 @@
                 else
                 {
                     <span>@(confirming.Length == 0
-                        ? L("¿Desplegar en tu servidor lo que hay en main en GitHub?", "Deploy to your server what's in main on GitHub?")
+                        ? L($"¿Desplegar en tu servidor lo que hay en {main} en GitHub?", $"Deploy to your server what's in {main} on GitHub?")
                         : L($"¿Volver a desplegar la versión {Short(confirming)}? Las bases de datos no vuelven atrás.", $"Deploy version {Short(confirming)} again? The databases don't go back."))</span>
                     <button type="button" class="btn btn-primary" disabled="@busy" @onclick="LaunchAsync">@L("Sí, desplegar", "Yes, deploy")</button>
                     <button type="button" class="btn" @onclick="() => confirming = null">@L("Cancelar", "Cancel")</button>
@@ -139,6 +139,7 @@
     private IReadOnlyList<DeployStep> steps = [];
     private IReadOnlyList<(string Title, string Note, string Commands)> guide = [];
     private bool? auto;
+    private string main = "main";
     private IReadOnlyList<string>? missing;
     private IReadOnlyList<DeployRun>? runs;
     private bool asking;
@@ -163,6 +164,7 @@
     {
         steps = ContinuousDeploy.Steps(State.Workspace);
         auto = ContinuousDeploy.Auto(State.Workspace);
+        main = GitHubManager.DefaultBranch(State.Workspace);
         guide = auto is null ? [] : ContinuousDeploy.Guide(State.Workspace);
     }
 
@@ -177,6 +179,8 @@
             var last = Task.Run(() => ContinuousDeploy.Runs(root));
             missing = await configured is { } names ? [.. ContinuousDeploy.Variables.Append(ContinuousDeploy.KeySecret).Where(n => !names.Contains(n))] : null;
             runs = await last;
+            await Task.Run(() => ContinuousDeploy.Update(root));
+            Look();
         }
         catch (StratumException ex)
         {
@@ -260,6 +264,7 @@
         "target" => L("El sistema se despliega con Docker", "The system deploys with Docker"),
         "url" => State.PublicUrl is { } url ? L($"Dirección pública: {url}", $"Public address: {url}") : L("Dirección pública del servidor (con HTTPS)", "Public address of the server (with HTTPS)"),
         "github" => L("El sistema entero está en un repositorio de GitHub", "The whole system is in one GitHub repository"),
+        "upload" => L($"El workflow de despliegue está en tu equipo, pero no en la rama {main} de GitHub, que es lo que se despliega", $"The deployment workflow is on your machine, but not in GitHub's {main} branch, which is what gets deployed"),
         _ => L("El workflow de despliegue", "The deployment workflow"),
     };
 
@@ -267,6 +272,7 @@
     {
         "target" or "url" => ("run?tab=deploy", L("ponlo en Ejecutar › Despliegue", "set it in Run › Deployment")),
         "github" => ("system/github", L("publícalo en GitHub", "publish it in GitHub")),
+        "upload" => ("system/github", L("súbelo en GitHub", "push it in GitHub")),
         _ => null,
     };
 }

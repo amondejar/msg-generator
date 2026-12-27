@@ -91,8 +91,9 @@ public sealed class ChangeBuilds(ProcessRunner runner)
                 state.Building = target.Directory;
                 Changed?.Invoke();
                 var output = new StringBuilder();
+                var reports = state.Tests ? TestReports.NewFolder() : null;
                 var job = runner.Start(Job(change, target), L($"Comprobar {target.Service} · {change.Id}", $"Check {target.Service} · {change.Id}"), Path.Combine(change.Root, target.Directory),
-                    "dotnet", ChangeBuild.Arguments(state.Tests), environment: ChangeBuild.Environment, onLine: line =>
+                    "dotnet", ChangeBuild.Arguments(state.Tests, reports), environment: ChangeBuild.Environment, onLine: line =>
                     {
                         lock (output)
                         {
@@ -100,6 +101,7 @@ public sealed class ChangeBuilds(ProcessRunner runner)
                         }
                     });
                 await job.Completion.ConfigureAwait(false);
+                var failed = reports is null ? null : TestReports.Collect(reports);
                 if (state.Stopped || job.Status == JobStatus.Stopped)
                 {
                     state.Stopped = true;
@@ -112,7 +114,7 @@ public sealed class ChangeBuilds(ProcessRunner runner)
                     text = output.Length > 0 ? output.ToString() : string.Join('\n', job.Output);
                 }
 
-                state.Builds = [.. state.Builds, ChangeBuild.Read(change, target, job.ExitCode ?? -1, text)];
+                state.Builds = [.. state.Builds, ChangeBuild.Read(change, target, job.ExitCode ?? -1, text, failed)];
             }
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or StratumException)

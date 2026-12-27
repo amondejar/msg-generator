@@ -641,6 +641,39 @@ MG_NO="$("${MSG[@]}" monolith on --path "$MG" 2>&1 || true) $("${MSG[@]}" deploy
   && [[ "$MG_NO" == *"no puede ser un módulo del monolito"* && "$MG_NO" == *"todavía no lo despliega"* && "$MG_NO" == *"no tiene migraciones"* ]] \
   && pass "MongoDB: documents, a replica set, no migrations; what a change leaves in the documents, and what isn't there yet" \
   || { echo "$MG_ADD"; echo "$MG_NEW"; echo "$MG_NO"; fail "MongoDB (1.1)"; }
+# 1.2: turning the sign-in on with an ApiFactory.cs of yours, the backoffice's packages, a repository on master, and the
+# validation of a value object's fields. All came out of using it for real.
+NW="$WORK/v12"; rm -rf "${NW:?}"; mkdir -p "$NW"
+"${MSG[@]}" new Orders -o "$NW/orders" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" valueobject add Money --props "Currency:string, Amount:decimal" --path "$NW/orders" >/dev/null
+"${MSG[@]}" rule set Money.Currency --pattern '^[A-Z]{3}$' --example EUR --path "$NW/orders" >/dev/null
+"${MSG[@]}" add entity Order --props "Number:string, Total:Money" --db postgres --path "$NW/orders" >/dev/null
+NW_T="$NW/orders/tests/Orders.Api.Tests"; mkdir -p "$NW_T/Changes"
+echo "// mine" >> "$NW_T/ApiFactory.cs"; cp "$NW_T/ApiFactory.cs" "$WORK/v12-factory.cs"
+printf 'using System.Net;\n\nnamespace Orders.Api.Tests.Changes;\n\npublic sealed class MineTests(ApiFactory factory) : IClassFixture<ApiFactory>\n{\n    [Fact]\n    public async Task Mine()\n    {\n        using var client = factory.CreateClient();\n        using var response = await client.GetAsync(new Uri("/api/v1/orders", UriKind.Relative));\n        Assert.Equal(HttpStatusCode.OK, response.StatusCode);\n    }\n}\n' > "$NW_T/Changes/MineTests.cs"
+NW_AUTH="$("${MSG[@]}" feature on auth --path "$NW/orders")"
+[[ "$NW_AUTH" == *"tests/Orders.Api.Tests/Changes/MineTests.cs"* && "$NW_AUTH" != *"Stratum no los pisa"* ]] && cmp -s "$NW_T/ApiFactory.cs" "$WORK/v12-factory.cs" \
+  && grep -q 'CreateAuthenticatedClient(this ApiFactory factory' "$NW_T/ApiFactory.g.cs" && grep -q 'Currency: "EUR"' "$NW_T/Features/OrderEndpointsTests.g.cs" \
+  && pass "sign-in: ApiFactory.cs isn't needed for it, and your tests that call the API without a user are listed" \
+  || { echo "$NW_AUTH"; fail "sign-in with an ApiFactory.cs of yours (1.2)"; }
+"${MSG[@]}" aspire --name Shop --path "$NW" >/dev/null && "${MSG[@]}" gateway on --path "$NW" >/dev/null && "${MSG[@]}" backoffice on --path "$NW" >/dev/null
+if command -v node >/dev/null; then
+  NW_NONE="$("${MSG[@]}" check --path "$NW" || true)"; mkdir -p "$NW/Shop.Backoffice/node_modules/vite"; echo '{}' > "$NW/Shop.Backoffice/node_modules/vite/package.json"
+  NW_HALF="$("${MSG[@]}" check --path "$NW" || true)"
+  [[ "$NW_NONE" != *"stratum backoffice repair"* && "$NW_HALF" == *"están a medias: falla vite."*"stratum backoffice repair"* ]] \
+    && pass "backoffice: packages left halfway are said (not installed yet is fine)" || { echo "$NW_HALF"; fail "backoffice packages (1.2)"; }
+  rm "$NW/Shop.Backoffice/node_modules/vite/package.json" && rmdir "$NW/Shop.Backoffice/node_modules/vite" "$NW/Shop.Backoffice/node_modules"
+fi
+"${MSG[@]}" deploy add docker --path "$NW" >/dev/null
+printf '{ "gitHub": { "repository": "acme/shop", "layout": "system" } }\n' > "$NW/stratum.workspace.json"
+NWG=(git -C "$NW" -c user.name=smoke -c user.email=smoke@example.com -c core.autocrlf=false)
+"${NWG[@]}" init -q && "${NWG[@]}" symbolic-ref HEAD refs/heads/master && "${NWG[@]}" add -A && "${NWG[@]}" commit -q -m base
+git init -q --bare "$WORK/v12.git" && "${NWG[@]}" remote add origin "$WORK/v12.git" && "${NWG[@]}" push -q -u origin master 2>/dev/null
+NW_ON="$("${MSG[@]}" deploy github on --path "$NW")"; NW_LOCAL="$("${MSG[@]}" deploy github --path "$NW" 2>&1 || true)"
+"${NWG[@]}" add -A && "${NWG[@]}" commit -q -m deploy && "${NWG[@]}" push -q 2>/dev/null; NW_UP="$("${MSG[@]}" deploy github --path "$NW" 2>&1 || true)"
+[[ "$NW_ON" == *"con cada cambio de master"* && "$NW_LOCAL" == *"no en la rama master de GitHub"* && "$NW_UP" != *"no en la rama"* ]] && grep -q 'branches: \[master\]' "$NW/.github/workflows/deploy.yml" \
+  && pass "GitHub: a repository on master is deployed from master, and it says if the workflow isn't there yet" \
+  || { echo "$NW_ON"; echo "$NW_LOCAL"; echo "$NW_UP"; fail "a repository on master (1.2)"; }
 # 1.0: the example of examples/shop, made with its script, so what its README tells is always true.
 SHOP="$WORK/shop"; SHOPO="$WORK/shop-ejected"; rm -rf "${SHOP:?}" "${SHOPO:?}"
 SHOP_OUT="$(STRATUM="${MSG[*]}" bash "$ROOT/examples/shop/create.sh" "$SHOP" 2>&1)" && SHOP_CODE=0 || SHOP_CODE=$?
@@ -2599,6 +2632,13 @@ if [[ $ONLINE == 1 ]]; then
   else
     echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
   fi
+  # 1.2: with the sign-in on, a test of yours without a user fails with its own reason; with one, everything passes.
+  NW_RED="$("${MSG[@]}" check --test --path "$NW" || true)"
+  sed -i.bak 's/factory.CreateClient()/factory.CreateAuthenticatedClient()/' "$NW_T/Changes/MineTests.cs" && rm "$NW_T/Changes/MineTests.cs.bak"
+  NW_GREEN="$("${MSG[@]}" check --test --path "$NW" || true)"
+  [[ "$NW_RED" == *"MineTests.Mine · Assert.Equal() Failure"*"Expected: OK · Actual: Unauthorized"* && "$NW_GREEN" == *"Todo compila y sus tests pasan"* ]] \
+    && pass "tests: each one that fails says its own reason; with the sign-in on, the generated tests pass" \
+    || { echo "$NW_RED"; echo "$NW_GREEN"; fail "the tests with the sign-in on (1.2)"; }
   # 1.1: services with MongoDB, built and running against a real one (needs Docker and Node.js: it says so when they aren't there).
   if [[ "${STRATUM_SKIP_E2E:-0}" != 1 ]] && command -v node >/dev/null; then
     node "$ROOT/scripts/mongodb-test.mjs" --stratum "$ROOT/src/Stratum.Cli/bin/Release/net10.0/stratum.dll" --packages "$PKGS" && pass "MongoDB: see the list above" || fail "MongoDB with a real server (1.1)"

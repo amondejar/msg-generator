@@ -44,8 +44,31 @@ public static class ContinuousDeploy
             new("target", docker, "El sistema se despliega con Docker (stratum deploy add docker)"),
             new("url", url is not null, url is null ? "Dirección pública del servidor (stratum deploy url https://…)" : $"Dirección pública: {url}"),
             new("github", settings is { Repository.Length: > 0 } && Problem(full, settings) is null, "El sistema entero está en un repositorio de GitHub (stratum github)"),
-            new("workflow", File.Exists(Path.Combine(full, WorkflowPath)), $"El workflow de despliegue ({WorkflowPath})"),
+            Uploaded(full) is false
+                ? new("upload", false, $"El workflow de despliegue está en tu equipo, pero no en la rama {GitHubManager.DefaultBranch(full)} de GitHub: súbelo (stratum github save)")
+                : new("workflow", File.Exists(Path.Combine(full, WorkflowPath)), $"El workflow de despliegue ({WorkflowPath})"),
         ];
+    }
+
+    /// <summary>
+    /// Whether the workflow is in GitHub's main branch, as this clone knows it (no connection): GitHub only runs what's there.
+    /// Null if there's no workflow yet, or nothing of that branch is known here.
+    /// </summary>
+    public static bool? Uploaded(string root)
+    {
+        var full = Path.GetFullPath(root);
+        var branch = "origin/" + GitHubManager.DefaultBranch(full);
+        return !File.Exists(Path.Combine(full, WorkflowPath)) || !GitHubTools.Git(full, "rev-parse", "--verify", "--quiet", branch).Ok ? null
+            : GitHubTools.Git(full, "cat-file", "-e", $"{branch}:./{WorkflowPath}").Ok;
+    }
+
+    /// <summary>If the workflow doesn't seem to be there, asks GitHub: a pull request merged on its page isn't known here until then.</summary>
+    public static void Update(string root)
+    {
+        if (Uploaded(root) == false)
+        {
+            GitHubTools.Run(GitHubTools.GitExecutable, Path.GetFullPath(root), ["fetch", "--quiet", "origin", GitHubManager.DefaultBranch(root)], null, TimeSpan.FromSeconds(30));
+        }
     }
 
     /// <summary>Turns it on (or changes when it deploys): writes the workflow and the server's script. They go up with the next save.</summary>
@@ -127,7 +150,7 @@ public static class ContinuousDeploy
 
         var system = appHost[..^".AppHost".Length];
         var tests = AspireGenerator.Discover(root, 3).Where(s => s.Definition.Features.Tests).Select(s => s.RelativeDirectory.TrimEnd('/')).ToList();
-        return [(WorkflowPath, Workflow(system, appHost, AspireGenerator.PublicUrl(root, system), tests, deploy.Auto)), (ScriptPath, Script())];
+        return [(WorkflowPath, Workflow(system, appHost, AspireGenerator.PublicUrl(root, system), tests, deploy.Auto, GitHubManager.DefaultBranch(root))), (ScriptPath, Script())];
     }
 
     /// <summary>The names of the secrets and variables the repository has (never their values), or null if GitHub can't be asked.</summary>
@@ -191,7 +214,7 @@ public static class ContinuousDeploy
             ? "\ncurl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt -y install nodejs" : string.Empty;
         return
         [
-            ("Prepara el servidor",
+            ("En el servidor: prepáralo",
              "En el servidor (Ubuntu o Debian), con tu usuario de siempre. Pega las líneas de una en una y sáltate las de lo que ya tengas. Los puertos 80 y 443 tienen que estar libres: los usa Caddy, así que si ya hay otra web en ese servidor, no sigas: chocarían. La última línea pone la contraseña del usuario nuevo. Quien puede usar Docker puede administrar el servidor: por eso el usuario es solo para esto.",
              """
              sudo ss -ltnp '( sport = :80 or sport = :443 )'
@@ -202,7 +225,7 @@ public static class ContinuousDeploy
              sudo -iu stratum bash -c 'curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0'
              sudo -iu stratum bash -c 'curl -sSL https://aspire.dev/install.sh | bash'
              """ + node + "\nsudo passwd stratum"),
-            ("Crea la llave con la que entrará GitHub",
+            ("En tu equipo: crea la llave con la que entrará GitHub",
              "En tu equipo, en PowerShell. Es una llave nueva, solo para desplegar. Cuando pregunte la passphrase, pulsa Intro dos veces: GitHub no podría escribirla. Cambia SERVIDOR por su IP o su nombre. La última línea tiene que enseñar la tabla de contenedores (vacía, si no hay ninguno) sin pedir contraseña.",
              $$"""
              $servidor = "SERVIDOR"
@@ -210,7 +233,7 @@ public static class ContinuousDeploy
              Get-Content "$HOME\.ssh\{{key}}.pub" | ssh "stratum@$servidor" "umask 077; mkdir -p ~/.ssh; tr -d '\r' >> ~/.ssh/authorized_keys"
              ssh -i "$HOME\.ssh\{{key}}" -o IdentitiesOnly=yes "stratum@$servidor" "docker ps"
              """),
-            ("Guárdala en GitHub",
+            ("En tu equipo: guarda la llave en GitHub",
              "En la misma ventana de PowerShell. La llave va directa de tu equipo a los secretos del repositorio: Stratum no la ve. No la pegues en ningún chat. La última línea le dice a GitHub cómo reconocer tu servidor (la identidad que ya conoce tu equipo), para que no entre en otro que se haga pasar por él. Si tu SSH no usa el puerto 22, guarda también DEPLOY_PORT.",
              $$"""
              cd "{{full}}"
@@ -240,17 +263,17 @@ public static class ContinuousDeploy
         return reader.ReadToEnd().Replace("\r\n", "\n", StringComparison.Ordinal);   // bash doesn't take \r
     }
 
-    private static string Workflow(string system, string appHost, string? url, IReadOnlyList<string> tests, bool auto)
+    private static string Workflow(string system, string appHost, string? url, IReadOnlyList<string> tests, bool auto, string main)
     {
         var text = new StringBuilder()
             .Append(GitHubManager.GeneratedMarker).Append('\n')
             .Append("name: deploy\n")
             .Append($"run-name: ${{{{ inputs.version && format('{VersionTitle}{{0}}', inputs.version) || '' }}}}   # empty: the commit's message\n\n")
-            .Append(auto ? "# Each change of main, and when asked (Actions, or «Desplegar ahora» in the Studio).\n" : "# Only when asked (Actions, or «Desplegar ahora» in the Studio).\n")
+            .Append(auto ? $"# Each change of {main}, and when asked (Actions, or «Desplegar ahora» in the Studio).\n" : "# Only when asked (Actions, or «Desplegar ahora» in the Studio).\n")
             .Append("on:\n");
         if (auto)
         {
-            text.Append("  push:\n    branches: [main]\n    paths-ignore: ['docs/**', '**.md']\n");
+            text.Append($"  push:\n    branches: [{main}]\n    paths-ignore: ['docs/**', '**.md']\n");
         }
 
         text.Append("  workflow_dispatch:\n    inputs:\n      version:\n        description: Commit o etiqueta que se despliega (vacío, lo último)\n        required: false\n        default: ''\n\n")

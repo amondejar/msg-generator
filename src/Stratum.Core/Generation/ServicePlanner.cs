@@ -1005,6 +1005,11 @@ public static class ServicePlanner
             }
         }
 
+        if (current.Features.Auth != updated.Features.Auth && updated.Features.Tests)
+        {
+            AuthInOwnTests(updated.Features.Auth);
+        }
+
         // 3. Files no longer generated (removed entities, features turned off).
         foreach (var (path, oldRender) in oldFiles.Where(f => !newPaths.Contains(f.Key) && f.Key != ServiceGenerator.DefinitionFileName).OrderBy(f => f.Key, StringComparer.Ordinal))
         {
@@ -1190,6 +1195,44 @@ public static class ServicePlanner
             return File.Exists(target) ? File.ReadAllText(target) : null;
         }
 
+        // Your tests and the sign-in (1.2). On: the ones that call the API without a user will get a 401. Off: before 1.2 the
+        // test user was in ApiFactory.cs, which is yours: only that part of it goes away.
+        void AuthInOwnTests(bool on)
+        {
+            var tests = Path.Combine(directory, "tests", $"{service}.Api.Tests");
+            if (on)
+            {
+                var calls = !Directory.Exists(tests) ? [] : Directory.EnumerateFiles(tests, "*.cs", SearchOption.AllDirectories)
+                    .Select(f => Path.GetRelativePath(directory, f).Replace('\\', '/'))
+                    .Where(f => !f.Contains("/obj/", StringComparison.Ordinal) && !f.Contains("/bin/", StringComparison.Ordinal) && !f.EndsWith(".g.cs", StringComparison.Ordinal)
+                                && !oldFiles.ContainsKey(f) && File.ReadAllText(Path.Combine(directory, f)).Contains(".CreateClient()", StringComparison.Ordinal))
+                    .Order(StringComparer.Ordinal).ToList();
+                if (calls.Count > 0)
+                {
+                    warnings.Add(
+                        "Con la autenticación, la API responde 401 a quien no ha iniciado sesión. Estos tests tuyos la llaman sin usuario: cambia en ellos " +
+                        "CreateClient() por CreateAuthenticatedClient():\n" + string.Join("\n", calls.Select(p => "      " + p)));
+                }
+
+                return;
+            }
+
+            var path = $"tests/{service}.Api.Tests/ApiFactory.cs";
+            if (Read(path) is not { } previous || !previous.Contains("TestAuthHandler", StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            var content = OwnTestUser.Aggregate(previous.Replace("\r\n", "\n", StringComparison.Ordinal), (text, part) => text.Replace(part, string.Empty, StringComparison.Ordinal));
+            if (content.Contains("TestAuthHandler", StringComparison.Ordinal))
+            {
+                warnings.Add($"{path} usa TestAuthHandler, que ya no estará: quita de él el usuario de los tests.");
+                return;
+            }
+
+            changes.Add(new FileChange(path, ChangeKind.Merge, previous.Contains("\r\n", StringComparison.Ordinal) ? content.Replace("\n", "\r\n", StringComparison.Ordinal) : content, previous));
+        }
+
         void DeleteOwn(string path, string previous)
         {
             if (deleteOwnFiles)
@@ -1202,6 +1245,35 @@ public static class ServicePlanner
             }
         }
     }
+
+    /// <summary>What ApiFactory.cs had for the test user before 1.2 (now in ApiFactory.g.cs).</summary>
+    private static readonly string[] OwnTestUser =
+    [
+        "using Microsoft.AspNetCore.Authentication;\n",
+        """
+            /// <summary>A client that is authenticated as a test user (see <see cref="TestAuthHandler"/>).</summary>
+            public HttpClient CreateAuthenticatedClient(string user = "test-user")
+            {
+                var client = CreateClient();
+                client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, user);
+                return client;
+            }
+
+
+        """,
+        """
+                    // Real JWT validation needs an identity provider; tests use a header-based scheme instead.
+                    services.AddAuthentication()
+                        .AddScheme<AuthenticationSchemeOptions, TestAuthHandler>(TestAuthHandler.SchemeName, _ => { });
+                    services.PostConfigure<AuthenticationOptions>(options =>
+                    {
+                        options.DefaultAuthenticateScheme = TestAuthHandler.SchemeName;
+                        options.DefaultChallengeScheme = TestAuthHandler.SchemeName;
+                    });
+
+
+        """,
+    ];
 
     /// <summary>Same text ignoring line endings (git may check files out with CRLF on Windows).</summary>
     internal static bool Same(string a, string b) =>

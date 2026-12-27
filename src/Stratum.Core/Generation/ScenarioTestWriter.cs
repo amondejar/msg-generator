@@ -346,7 +346,7 @@ public static partial class ScenarioTestWriter
         }
         else
         {
-            body.Append("        using var client = factory.CreateClient();\n\n");
+            body.Append($"        using var client = factory.{(definition.Features.Auth ? "CreateAuthenticatedClient" : "CreateClient")}();\n\n");
             Comment(whenAt < 0 ? [] : steps.Skip(whenAt));
             pending.Add("prepara el «Dado», haz el «Cuando» y comprueba el «Entonces»");
         }

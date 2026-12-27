@@ -88,8 +88,9 @@ public sealed partial class ProcessRunner : IDisposable
 
     /// <param name="environment">Extra environment variables (e.g. DOTNET_CLI_UI_LANGUAGE=en for parseable output).</param>
     /// <param name="onLine">Called with every line of output, besides keeping the last lines in the job.</param>
+    /// <param name="onExit">Called when it ends, before the job is marked as finished (to read what it left in files).</param>
     public ProcessJob Start(string key, string title, string workingDirectory, string fileName, IReadOnlyList<string> arguments, Regex? urlDetector = null,
-        IReadOnlyDictionary<string, string>? environment = null, Action<string>? onLine = null)
+        IReadOnlyDictionary<string, string>? environment = null, Action<string>? onLine = null, Action? onExit = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -152,6 +153,7 @@ public sealed partial class ProcessRunner : IDisposable
         {
             StratumProcesses.Forget(pid);
             process.WaitForExit(); // flushes the redirected output before the job is marked as finished
+            onExit?.Invoke();
             job.ExitCode = SafeExitCode(process);
             if (job.Status == JobStatus.Running)
             {

@@ -139,15 +139,15 @@ public sealed class TypeDraft
     /// <summary>Name in stratum.json (null when new): renaming a type in use is not supported.</summary>
     public string? OriginalName { get; init; }
 
-    /// <summary>Fields as stratum.json had them: their validation rules (set with "stratum rule") aren't in <see cref="Properties"/>.</summary>
-    public IReadOnlyList<PropertyDefinition> OriginalFields { get; init; } = [];
+    /// <summary>The validation of its fields, by name: it isn't in <see cref="Properties"/>.</summary>
+    public IReadOnlyDictionary<string, PropertyRules> Rules { get; set; } = new Dictionary<string, PropertyRules>();
 
     /// <summary>A value object (◆ Money) rather than an item type (▤ OrderLine).</summary>
     public bool ValueObject { get; set; }
 
     public static TypeDraft From(ItemTypeDefinition t) => new()
     {
-        Name = t.Name, Properties = PropertyTypes.Spec(t.Properties), OriginalName = t.Name, OriginalFields = t.Properties, ValueObject = t.IsValueObject,
+        Name = t.Name, Properties = PropertyTypes.Spec(t.Properties), OriginalName = t.Name, Rules = t.Properties.Where(p => p.Rules is not null).ToDictionary(p => p.Name, p => p.Rules!, StringComparer.Ordinal), ValueObject = t.IsValueObject,
     };
 }
 
@@ -331,7 +331,7 @@ public sealed class ServiceDraft
             Name = ServiceName.Normalize(t.Name),
             // An item's fields may be value objects of the service (the model rules check which ones fit where).
             Properties = string.IsNullOrWhiteSpace(t.Properties) ? [] : [.. PropertyTypes.Parse(t.Properties, enums, TypeNames).Select(p =>
-                t.OriginalFields.FirstOrDefault(o => o.Name == p.Name && o.Type == p.Type && o.IsList == p.IsList) is { Rules: { } rules } ? p with { Rules = rules } : p)],
+                t.Rules.TryGetValue(p.Name, out var rules) && PropertyDraft.Fitting(rules, p.Type, p.IsList) is { } fitting ? p with { Rules = fitting } : p)],
             ValueObject = t.ValueObject ? true : null,
         })];
 

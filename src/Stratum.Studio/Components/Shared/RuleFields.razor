@@ -1,0 +1,53 @@
+@* The validation of a property: length, format and pattern of a text, or the range of a number. *@
+@if (Rules.HasTextRules)
+{
+    <div class="field" style="margin: 0">@L("Validación", "Validation")</div>
+    <div style="display: grid; grid-template-columns: 0.8fr 0.8fr 1.1fr; gap: 12px">
+        <label class="field">
+            @L("Longitud mínima", "Minimum length")
+            <input type="text" inputmode="numeric" @bind="Rules.MinLength" placeholder="0" autocomplete="off" />
+        </label>
+        <label class="field">
+            @L("Longitud máxima", "Maximum length")
+            <input type="text" inputmode="numeric" @bind="Rules.MaxLength" placeholder="@PropertyTypes.DefaultStringLength" autocomplete="off" />
+        </label>
+        <label class="field">
+            @L("Formato", "Format")
+            <select @bind="Rules.Format">
+                <option value="">@L("Cualquier texto", "Any text")</option>
+                <option value="@TextFormats.Email">Email</option>
+                <option value="@TextFormats.Url">URL (http/https)</option>
+                <option value="@TextFormats.Phone">@L("Teléfono", "Phone")</option>
+            </select>
+        </label>
+    </div>
+    <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px">
+        <label class="field">
+            @L("Patrón (expresión regular)", "Pattern (regular expression)")
+            <input type="text" class="mono" @bind="Rules.Pattern" placeholder="^\d{5}$" autocomplete="off" />
+        </label>
+        <label class="field">
+            @L("Ejemplo válido", "Valid example")
+            <input type="text" @bind="Rules.Example" placeholder="@(string.IsNullOrWhiteSpace(Rules.Pattern) ? L("opcional", "optional") : "28013")" autocomplete="off" />
+        </label>
+    </div>
+    <span class="hint">@L("La API responde 400 con el error del campo; la longitud máxima es también la de la columna (cambiarla pide una migración). El ejemplo lo usan los tests y el .http: es obligatorio con un patrón.", "The API answers 400 with the field's error; the maximum length is also the column's (changing it needs a migration). The tests and the .http use the example: required with a pattern.")</span>
+}
+else if (Rules.HasNumberRules)
+{
+    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px">
+        <label class="field">
+            @L("Valor mínimo", "Minimum value")
+            <input type="text" inputmode="decimal" @bind="Rules.Min" placeholder="@L("sin mínimo", "no minimum")" />
+        </label>
+        <label class="field">
+            @L("Valor máximo", "Maximum value")
+            <input type="text" inputmode="decimal" @bind="Rules.Max" placeholder="@L("sin máximo", "no maximum")" />
+        </label>
+    </div>
+    <span class="hint">@L("Fuera de rango, la API responde 400 con el error del campo. Decimales con punto (9.99).", "Out of range, the API answers 400 with the field's error. Decimals with a point (9.99).")</span>
+}
+
+@code {
+    [Parameter, EditorRequired] public EntityEditors.RuleInputs Rules { get; set; } = default!;
+}

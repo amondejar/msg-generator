@@ -35,90 +35,9 @@ public static partial class EntityEditors
 
     internal static bool Same(string? a, string? b) => string.Equals(a?.Trim(), b?.Trim(), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>A row of a list of fields: parameters of an operation, properties of an item type.</summary>
-    public sealed class FieldRow
+    /// <summary>The validation of a property as it's typed: of an entity, or of a field of a value object or an item type.</summary>
+    public abstract class RuleInputs
     {
-        public string Name { get; set; } = string.Empty;
-
-        /// <summary>A basic type, an enumeration or an item type, by name.</summary>
-        public string Type { get; set; } = "string";
-
-        /// <summary><see cref="One"/>, <see cref="Optional"/> or <see cref="List"/>.</summary>
-        public string Kind { get; set; } = One;
-
-        public bool IsBlank => string.IsNullOrWhiteSpace(Name);
-    }
-
-    /// <summary>"Reason:string, Codes:string[], Note:string?" → rows (tolerant: what can't be read stays as typed).</summary>
-    public static List<FieldRow> ParseRows(string? spec)
-    {
-        var rows = new List<FieldRow>();
-        foreach (var part in (spec ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var colon = part.IndexOf(':', StringComparison.Ordinal);
-            var name = colon < 0 ? part : part[..colon].Trim();
-            var type = colon < 0 ? "string" : part[(colon + 1)..].Trim();
-            var kind = One;
-            if (type.EndsWith('?'))
-            {
-                kind = Optional;
-                type = type[..^1].TrimEnd();
-            }
-
-            if (type.EndsWith("[]", StringComparison.Ordinal))
-            {
-                kind = List;
-                type = type[..^2].TrimEnd();
-            }
-
-            rows.Add(new FieldRow { Name = name, Type = type.Length == 0 ? "string" : type, Kind = kind });
-        }
-
-        return rows;
-    }
-
-    /// <summary>Rows → "Name:type, Codes:string[], Note:string?" (blank rows are skipped).</summary>
-    public static string ComposeRows(IEnumerable<FieldRow> rows) =>
-        string.Join(", ", rows.Where(r => !r.IsBlank).Select(r =>
-            $"{r.Name.Trim()}:{r.Type.Trim()}{(r.Kind == List ? "[]" : string.Empty)}{(r.Kind == Optional ? "?" : string.Empty)}"));
-
-    private static string? CheckRows(IReadOnlyList<FieldRow> rows, string what)
-    {
-        foreach (var row in rows.Where(r => !r.IsBlank))
-        {
-            if (CheckName(row.Name, what) is { } error)
-            {
-                return error;
-            }
-        }
-
-        var duplicate = rows.Where(r => !r.IsBlank).GroupBy(r => r.Name.Trim(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
-        return duplicate is null ? null : L($"«{duplicate.Key}» está repetido.", $"'{duplicate.Key}' is repeated.");
-    }
-
-    /// <summary>A property of an entity.</summary>
-    public sealed class PropertyEditor
-    {
-        /// <summary>The property being edited; null for a new one.</summary>
-        public PropertyDraft? Original { get; init; }
-
-        public string Name { get; set; } = string.Empty;
-
-        /// <summary>Same encoding as <see cref="PropertyDraft.Type"/>: "string", "#Enum", "*ItemType", "@Entity".</summary>
-        public string Type { get; set; } = "string";
-
-        public string Kind { get; set; } = One;
-
-        /// <summary>For a reference: 1–1 instead of 1–N.</summary>
-        public bool OneToOne { get; set; }
-
-        /// <summary>For a reference: restrict, cascade or setNull.</summary>
-        public string OnDelete { get; set; } = DeleteBehaviors.Restrict;
-
-        public bool IsItem => Type.StartsWith(PropertyDraft.ItemPrefix, StringComparison.Ordinal);
-
-        public bool IsReference => Type.StartsWith(PropertyDraft.ReferencePrefix, StringComparison.Ordinal);
-
         // Validation, as typed in the dialog (numbers as text: empty = no rule).
         public string MinLength { get; set; } = string.Empty;
 
@@ -134,16 +53,18 @@ public static partial class EntityEditors
 
         public string Max { get; set; } = string.Empty;
 
-        /// <summary>No other row can have the same value.</summary>
+        /// <summary>No other row can have the same value (only an entity's own property).</summary>
         public bool Unique { get; set; }
 
-        public bool CanBeUnique => Type is "string" or "int" or "long" && EffectiveKind != List;
+        protected abstract string RuleType { get; }
+
+        protected abstract bool IsListOfValues { get; }
 
         /// <summary>A text (length, format, pattern) and not a list.</summary>
-        public bool HasTextRules => Type == "string" && EffectiveKind != List;
+        public bool HasTextRules => RuleType == "string" && !IsListOfValues;
 
         /// <summary>A number (range) and not a list.</summary>
-        public bool HasNumberRules => Type is "int" or "long" or "decimal" && EffectiveKind != List;
+        public bool HasNumberRules => RuleType is "int" or "long" or "decimal" && !IsListOfValues;
 
         /// <summary>The rules typed in the dialog, or an error when a number can't be read.</summary>
         public (PropertyRules? Rules, string? Error) ReadRules()
@@ -202,11 +123,129 @@ public static partial class EntityEditors
                 Max = max,
                 Unique = Unique ? true : null,
             };
-            return (PropertyDraft.Fitting(rules, Type, EffectiveKind == List), null);
+            return (PropertyDraft.Fitting(rules, RuleType, IsListOfValues), null);
         }
+
+        protected void Fill(PropertyRules? rules)
+        {
+            var culture = System.Globalization.CultureInfo.InvariantCulture;
+            MinLength = rules?.MinLength?.ToString(culture) ?? string.Empty;
+            MaxLength = rules?.MaxLength?.ToString(culture) ?? string.Empty;
+            Format = rules?.Format ?? string.Empty;
+            Pattern = rules?.Pattern ?? string.Empty;
+            Example = rules?.Example ?? string.Empty;
+            Min = rules?.Min is { } min ? ValueRules.Number(min) : string.Empty;
+            Max = rules?.Max is { } max ? ValueRules.Number(max) : string.Empty;
+            Unique = rules?.Unique == true;
+        }
+    }
+
+    /// <summary>A row of a list of fields: parameters of an operation, properties of an item type.</summary>
+    public sealed class FieldRow : RuleInputs
+    {
+        public string Name { get; set; } = string.Empty;
+
+        /// <summary>A basic type, an enumeration or an item type, by name.</summary>
+        public string Type { get; set; } = "string";
+
+        /// <summary><see cref="One"/>, <see cref="Optional"/> or <see cref="List"/>.</summary>
+        public string Kind { get; set; } = One;
+
+        public bool IsBlank => string.IsNullOrWhiteSpace(Name);
+
+        /// <summary>Its rules are open in the dialog.</summary>
+        public bool ShowRules { get; set; }
+
+        protected override string RuleType => Type;
+
+        protected override bool IsListOfValues => Kind == List;
+
+        /// <summary>The same row with the rules it had in stratum.json.</summary>
+        public FieldRow With(PropertyRules? rules)
+        {
+            Fill(rules);
+            return this;
+        }
+    }
+
+    /// <summary>"Reason:string, Codes:string[], Note:string?" → rows (tolerant: what can't be read stays as typed).</summary>
+    public static List<FieldRow> ParseRows(string? spec)
+    {
+        var rows = new List<FieldRow>();
+        foreach (var part in (spec ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var colon = part.IndexOf(':', StringComparison.Ordinal);
+            var name = colon < 0 ? part : part[..colon].Trim();
+            var type = colon < 0 ? "string" : part[(colon + 1)..].Trim();
+            var kind = One;
+            if (type.EndsWith('?'))
+            {
+                kind = Optional;
+                type = type[..^1].TrimEnd();
+            }
+
+            if (type.EndsWith("[]", StringComparison.Ordinal))
+            {
+                kind = List;
+                type = type[..^2].TrimEnd();
+            }
+
+            rows.Add(new FieldRow { Name = name, Type = type.Length == 0 ? "string" : type, Kind = kind });
+        }
+
+        return rows;
+    }
+
+    /// <summary>Rows → "Name:type, Codes:string[], Note:string?" (blank rows are skipped).</summary>
+    public static string ComposeRows(IEnumerable<FieldRow> rows) =>
+        string.Join(", ", rows.Where(r => !r.IsBlank).Select(r =>
+            $"{r.Name.Trim()}:{r.Type.Trim()}{(r.Kind == List ? "[]" : string.Empty)}{(r.Kind == Optional ? "?" : string.Empty)}"));
+
+    private static string? CheckRows(IReadOnlyList<FieldRow> rows, string what)
+    {
+        foreach (var row in rows.Where(r => !r.IsBlank))
+        {
+            if (CheckName(row.Name, what) is { } error)
+            {
+                return error;
+            }
+        }
+
+        var duplicate = rows.Where(r => !r.IsBlank).GroupBy(r => r.Name.Trim(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        return duplicate is null ? null : L($"«{duplicate.Key}» está repetido.", $"'{duplicate.Key}' is repeated.");
+    }
+
+    /// <summary>A property of an entity.</summary>
+    public sealed class PropertyEditor : RuleInputs
+    {
+        /// <summary>The property being edited; null for a new one.</summary>
+        public PropertyDraft? Original { get; init; }
+
+        public string Name { get; set; } = string.Empty;
+
+        /// <summary>Same encoding as <see cref="PropertyDraft.Type"/>: "string", "#Enum", "*ItemType", "@Entity".</summary>
+        public string Type { get; set; } = "string";
+
+        public string Kind { get; set; } = One;
+
+        /// <summary>For a reference: 1–1 instead of 1–N.</summary>
+        public bool OneToOne { get; set; }
+
+        /// <summary>For a reference: restrict, cascade or setNull.</summary>
+        public string OnDelete { get; set; } = DeleteBehaviors.Restrict;
+
+        public bool IsItem => Type.StartsWith(PropertyDraft.ItemPrefix, StringComparison.Ordinal);
+
+        public bool IsReference => Type.StartsWith(PropertyDraft.ReferencePrefix, StringComparison.Ordinal);
+
+        public bool CanBeUnique => Type is "string" or "int" or "long" && EffectiveKind != List;
 
         /// <summary>What Kind really is (a reference as a list is an N–M relation).</summary>
         public string EffectiveKind => Kind;
+
+        protected override string RuleType => Type;
+
+        protected override bool IsListOfValues => EffectiveKind == List;
 
         /// <summary>An N–M relation: a list of ids of another entity.</summary>
         public bool IsMany => IsReference && Kind == List;
@@ -214,23 +253,20 @@ public static partial class EntityEditors
         public static PropertyEditor New(EntityDraft entity) =>
             new() { Name = string.Empty, Type = "string", Kind = One };
 
-        public static PropertyEditor For(PropertyDraft property) => new()
+        public static PropertyEditor For(PropertyDraft property)
         {
-            Original = property,
-            Name = property.Name,
-            Type = property.Type,
-            Kind = property.IsList ? List : property.Nullable ? Optional : One,
-            OneToOne = property.OneToOne,
-            OnDelete = property.OnDelete,
-            MinLength = property.Rules?.MinLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
-            MaxLength = property.Rules?.MaxLength?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty,
-            Format = property.Rules?.Format ?? string.Empty,
-            Pattern = property.Rules?.Pattern ?? string.Empty,
-            Example = property.Rules?.Example ?? string.Empty,
-            Min = property.Rules?.Min is { } min ? ValueRules.Number(min) : string.Empty,
-            Max = property.Rules?.Max is { } max ? ValueRules.Number(max) : string.Empty,
-            Unique = property.Rules?.Unique == true,
-        };
+            var editor = new PropertyEditor
+            {
+                Original = property,
+                Name = property.Name,
+                Type = property.Type,
+                Kind = property.IsList ? List : property.Nullable ? Optional : One,
+                OneToOne = property.OneToOne,
+                OnDelete = property.OnDelete,
+            };
+            editor.Fill(property.Rules);
+            return editor;
+        }
 
         public string? Validate(EntityDraft entity)
         {
@@ -528,7 +564,7 @@ public static partial class EntityEditors
 
         public static TypeEditor New(bool valueObject = false) => new() { Properties = [new FieldRow()], ValueObject = valueObject };
 
-        public static TypeEditor For(TypeDraft draft) => new() { Original = draft, Name = draft.Name, Properties = ParseRows(draft.Properties), ValueObject = draft.ValueObject };
+        public static TypeEditor For(TypeDraft draft) => new() { Original = draft, Name = draft.Name, Properties = [.. ParseRows(draft.Properties).Select(r => r.With(draft.Rules.GetValueOrDefault(r.Name)))], ValueObject = draft.ValueObject };
 
         public string Spec => ComposeRows(Properties);
 
@@ -566,6 +602,21 @@ public static partial class EntityEditors
                         : L($"{unknown.References} no es un tipo básico, un enumerado ni un value object del servicio.", $"{unknown.References} isn't a basic type, an enumeration or a value object of the service.");
                 }
 
+                foreach (var row in Properties.Where(r => !r.IsBlank))
+                {
+                    var (rules, wrong) = row.ReadRules();
+                    if (wrong is not null)
+                    {
+                        return $"{row.Name.Trim()}: {wrong}";
+                    }
+
+                    if (rules is not null && fields.FirstOrDefault(f => Same(f.Name, row.Name)) is { } field
+                        && ValueRules.Problems(field with { Rules = rules }, Name.Trim()).FirstOrDefault() is { } problem)
+                    {
+                        return $"{row.Name.Trim()}: {problem[(problem.IndexOf(':', StringComparison.Ordinal) + 1)..].Trim()}";
+                    }
+                }
+
                 if (ValueObject && fields is [{ } single] && (single.Nullable || single.Type == PropertyTypes.EnumType))
                 {
                     return L("Un value object de un solo campo es ese valor: su campo es obligatorio y de un tipo básico (p. ej. Value: string).",
@@ -585,6 +636,8 @@ public static partial class EntityEditors
             var target = Original ?? new TypeDraft { ValueObject = ValueObject };
             target.Name = Name.Trim();
             target.Properties = Spec;
+            target.Rules = Properties.Where(r => !r.IsBlank).Select(r => (Name: r.Name.Trim(), r.ReadRules().Rules)).Where(r => r.Rules is not null)
+                .DistinctBy(r => r.Name).ToDictionary(r => r.Name, r => r.Rules!, StringComparer.Ordinal);
             if (Original is null)
             {
                 draft.Types.Add(target);

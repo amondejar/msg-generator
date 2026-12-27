@@ -130,8 +130,9 @@ internal static partial class Cli
           stratum update [--yes]   Comprueba si hay una versión nueva de Stratum en nuget.org; con --yes la instala
           stratum ps               Lo que Stratum tiene en marcha en este equipo: Studios, servidores MCP y lo que han arrancado
           stratum stop <PID>... | --left | --all   Lo cierra, con lo que arrancó (--left: solo lo que quedó suelto de otra sesión)
-          stratum backoffice [status] | on | off | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
+          stratum backoffice [status] | on | off | repair | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
                                                  Backoffice del sistema (React + Vite) servido por el gateway en /backoffice/
+                                                 repair: instala de cero sus paquetes de npm, si se quedaron a medias
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
                                                  Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
@@ -1289,7 +1290,7 @@ internal static partial class Cli
         {
             case "on" when positional.Count == 2:
                 var written = ContinuousDeploy.Enable(root, !manual);
-                output.WriteLine($"✔ El sistema se despliega desde GitHub {(manual ? "cuando lo pidas" : "con cada cambio de main (si pasan los tests)")}.");
+                output.WriteLine($"✔ El sistema se despliega desde GitHub {(manual ? "cuando lo pidas" : $"con cada cambio de {GitHubManager.DefaultBranch(root)} (si pasan los tests)")}.");
                 foreach (var path in written)
                 {
                     output.WriteLine($"  + {path}");
@@ -1326,7 +1327,7 @@ internal static partial class Cli
                     return 0;
                 }
 
-                output.WriteLine($"  ✔ Se despliega {(auto ? "con cada cambio de main" : "solo cuando lo pides")}");
+                output.WriteLine($"  ✔ Se despliega {(auto ? $"con cada cambio de {GitHubManager.DefaultBranch(root)}" : "solo cuando lo pides")}");
                 var configured = ContinuousDeploy.Configured(root);
                 var missing = configured is null ? null : ContinuousDeploy.Variables.Append(ContinuousDeploy.KeySecret).Where(n => !configured.Contains(n)).ToList();
                 output.WriteLine(missing is null ? "  ? No se puede preguntar a GitHub qué está configurado (gh)."
@@ -1733,7 +1734,7 @@ internal static partial class Cli
     /// </summary>
     private static int Backoffice(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum backoffice [status] | on | off | entity <Entidad|servicio.Entidad> [--display Propiedad] [--columns \"A, B\"] [--hide \"C\"] [--label \"A=Texto\"]... [--groups \"Título: A, B; Otro: C\"] [--reset]  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum backoffice [status] | on | off | repair | entity <Entidad|servicio.Entidad> [--display Propiedad] [--columns \"A, B\"] [--hide \"C\"] [--label \"A=Texto\"]... [--groups \"Título: A, B; Otro: C\"] [--reset]  [--path <carpeta del sistema>]";
         var root = ".";
         var positional = new List<string>();
         string? display = null, columns = null, hide = null, groups = null;
@@ -1779,7 +1780,30 @@ internal static partial class Cli
                 }
 
                 PrintBackoffice(output, root, name, services);
+                if (BackofficePackages.Check(root) is { } packages && packages.State is not (PackagesState.Ok or PackagesState.NotInstalled))
+                {
+                    output.WriteLine($"⚠ {BackofficePackages.Say(packages).Es}{(packages.State == PackagesState.Broken ? " Arréglalo: stratum backoffice repair" : string.Empty)}");
+                }
+
                 return 0;
+
+            case "repair":
+            {
+                var before = BackofficePackages.Check(root) ?? throw new StratumException("El sistema no tiene backoffice. Añádelo: stratum backoffice on");
+                if (before.State is PackagesState.NoNode or PackagesState.OldNode)
+                {
+                    throw new StratumException(BackofficePackages.Say(before).Es);
+                }
+
+                if (before.State == PackagesState.Broken)
+                {
+                    output.WriteLine($"· {BackofficePackages.Say(before).Es}");
+                }
+
+                output.WriteLine($"  Instalando de cero los paquetes de {before.Folder} (npm)…");
+                output.WriteLine($"✔ {BackofficePackages.Say(BackofficePackages.Repair(root)).Es}");
+                return 0;
+            }
 
             case "on" or "off":
             {
@@ -5921,6 +5945,10 @@ internal static partial class Cli
             foreach (var failure in build.Failures)
             {
                 output.WriteLine($"      ✕ {failure}");
+                if (build.Reasons.TryGetValue(failure, out var reason) && reason.Length > 0)
+                {
+                    output.WriteLine($"          {reason}");
+                }
             }
         }
 

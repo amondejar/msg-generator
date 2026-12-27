@@ -636,7 +636,11 @@ stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
   `demo`); el backoffice manda `X-CSRF` y la cookie se queda en el gateway. Sin proveedor de identidad, el gateway va en
   modo proxy y el backoffice no pide sesión.
 - **Arrancarlo**: `aspire run`. Aspire instala sus paquetes (`npm install`) y arranca Vite (recarga en caliente); el
-  gateway le pasa `/backoffice/`. Hace falta Node.js 22 o posterior.
+  gateway le pasa `/backoffice/`. Hace falta Node.js 22.12 o posterior.
+- **Si sus paquetes se quedan a medias** (1.2; una instalación cortada: `Cannot find module …vite.js`): `npm install` puede
+  decir que todo está bien con archivos que faltan. El Studio lo comprueba al pulsar **Ejecutar sistema** y ofrece **Reparar y
+  ejecutar** o **Ejecutar sin backoffice**; también avisa si falta Node.js o es antiguo. En la terminal, con el sistema parado:
+  `stratum backoffice repair` (instala de cero lo que dice `package-lock.json`; tu código no se toca). `stratum check` avisa.
 - **Desplegarlo**: `npm run build` en `Shop.Backoffice` comprueba los tipos y lo deja en `Shop.Gateway/wwwroot/backoffice`:
   se despliega con el gateway.
 - **Lo generado** (`src/stratum/*.g.*`, se regenera con `stratum aspire`): el modelo del sistema, las páginas y un
@@ -1051,6 +1055,9 @@ stratum relation compose Order.Total Money                    # o así, en una e
 stratum valueobject list
 ```
 
+En el Studio (1.2), las reglas de cada campo están en el diálogo del value object, botón **Reglas**. Si además compruebas la
+moneda en `Check()`, pon aquí su patrón y un ejemplo: los tests generados usan ese ejemplo, y no un texto cualquiera que tu regla rechaza.
+
 | Dónde | Qué genera |
 | --- | --- |
 | Dominio | `public sealed partial record Money` con constructor `Money(string currency, decimal value)` que comprueba las reglas de sus campos (si no, `DomainException`: 422 en la API). Igualdad por valor (`new Money("EUR", 10) == new Money("EUR", 10)`); sus campos no se pueden cambiar (ni con `with` desde fuera). |
@@ -1166,7 +1173,7 @@ public sealed partial class BookingEndpointsTests
 }
 ```
 
-Y los datos que tus reglas necesitan antes de empezar, en `ApiFactory.cs` (o en otro archivo de la clase parcial):
+Y los datos que tus reglas necesitan antes de empezar, en un archivo tuyo al lado de `ApiFactory.cs`:
 
 ```csharp
 // tests/Bookings.Api.Tests/ApiFactory.Seed.cs
@@ -1184,7 +1191,8 @@ public sealed partial class ApiFactory
 - `SeedTestData` se llama con la base de datos creada y las filas de `TestReplicas` puestas; se guarda justo después.
 - Para los números, mejor una regla (`stratum rule set Booking.DurationMinutes --min 60 --max 120`): el ejemplo la
   cumple solo, también en los tests de dominio.
-- Tus tests de cada regla van en tu archivo, con `factory.CreateClient()` y las peticiones que quieras.
+- Tus tests de cada regla van en tu archivo, con `factory.CreateClient()` (`factory.CreateAuthenticatedClient()` si el
+  servicio tiene `auth`: si no, reciben un 401) y las peticiones que quieras.
 
 ### Operaciones del agregado (clean-ddd)
 
@@ -1325,6 +1333,9 @@ stratum feature convert --dry-run     # Program.cs de antes de la 0.12
 Desde la 0.12, `Program.cs` solo llama a `builder.AddStratumWiring()` y `app.UseStratumWiring()`; lo que activa cada feature
 (Stratum.ServiceDefaults.*, OpenAPI + Scalar, auth, validación, entidades) está en `StratumWiring.g.cs`, que Stratum regenera.
 Tus servicios y middleware van en `Program.cs`, después de esas llamadas.
+
+Al activar `auth`, el usuario de los tests (`CreateAuthenticatedClient`) va en `ApiFactory.g.cs` (1.2; antes, en `ApiFactory.cs`,
+y si lo habías tocado los tests dejaban de compilar), y Stratum te dice qué tests tuyos llaman a la API sin usuario.
 
 Al activar o desactivar una feature, Stratum:
 
@@ -2559,4 +2570,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 98. ✅ Reglas de arquitectura y un solo veredicto (0.99): `stratum rules` (un cambio que rompe una no se aplica; las leen los asistentes) y `stratum check` (generado, reglas, contratos, requisitos y tests), también en el Studio (**Comprobar**), el CI y los pull requests.
 99. ✅ Primera versión para quien no lo conoce (1.0): `stratum eject` (irse sin ataduras), README en inglés, un [ejemplo](../examples/shop/README.md) que se hace con un script y que la prueba de humo repite en cada cambio, el porqué de la regla en `stratum check`, y los handlers escritos con el formulario, en inglés como el resto de lo generado.
 100. ✅ MongoDB como base de datos por servicio (1.1), con lo que respondió la prueba previa (`docs/pruebas/mongodb`: 12 de 14, y los dos NO eran el mismo error con otro nombre) y una prueba contra un MongoDB de verdad. ⏳ Con MongoDB: desplegarlo (contraseña), «Ver datos» y el monolito. El resto de ideas, en [docs/ideas.md](ideas.md).
+101. ✅ Lo que enseñó llevar un sistema de verdad hasta su servidor (1.2): los paquetes del backoffice se comprueban y se reparan antes de arrancar (`stratum backoffice repair`), cada test que falla dice su propio motivo y de qué servicio es, las reglas de los campos de un value object en su diálogo, el inicio de sesión se activa sin romper los tests con un `ApiFactory.cs` tuyo, y los repositorios en `master` tienen su CI y su despliegue.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).
