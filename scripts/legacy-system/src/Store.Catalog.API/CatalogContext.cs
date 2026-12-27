@@ -7,6 +7,8 @@ public class CatalogContext(DbContextOptions<CatalogContext> options) : DbContex
     public DbSet<Product> Products => Set<Product>();
 
     public DbSet<Category> Categories => Set<Category>();
+
+    public DbSet<Offer> Offers => Set<Offer>();
 }
 
 public class Product
@@ -40,3 +42,15 @@ public class Category
 public record Size(int Width, int Height);
 
 public enum ProductState { Draft, OnSale, Retired }
+
+public class Offer
+{
+    public Guid Id { get; set; }
+
+    [System.ComponentModel.DataAnnotations.MaxLength(60)]
+    public string Name { get; set; } = "";
+
+    public DateTime From { get; set; }
+
+    public DateTime? To { get; set; }
+}

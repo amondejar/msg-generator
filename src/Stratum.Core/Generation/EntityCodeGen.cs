@@ -41,6 +41,7 @@ public static partial class EntityCodeGen
         return new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Entity"] = entity.Name,
+            ["FromMethod"] = FromMethod(entity.Properties),
             ["Entities"] = entity.Plural,
             ["entities-kebab"] = WordBoundary().Replace(entity.Plural, "-$1").ToLowerInvariant(),
             ["entities_snake"] = WordBoundary().Replace(entity.Plural, "_$1").ToLowerInvariant(),
@@ -284,6 +285,9 @@ public static partial class EntityCodeGen
         DeleteBehaviors.SetNull => "SetNull",
         _ => "Restrict",
     };
+
+    /// <summary>"XResponse.From(x)"; for an entity with a data called From (a campaign: From, To), the method can't be called the same (1.5).</summary>
+    public static string FromMethod(IEnumerable<PropertyDefinition> properties) => properties.Any(p => p.Name == "From") ? "FromEntity" : "From";
 
     private static string OperationMapping(ServiceDefinition definition, EntityDefinition entity, EntityOperation operation)
     {
@@ -717,7 +721,7 @@ public static partial class EntityCodeGen
             return $"/// <summary>A {t.Name} in requests and responses.</summary>\n" +
                 $"public sealed record {name}(\n{string.Join(",\n", t.Properties.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}"))})\n{{\n" +
                 toItem +
-                $"    public static {name} From({t.Name} item)\n    {{\n        ArgumentNullException.ThrowIfNull(item);\n" +
+                $"    public static {name} {FromMethod(t.Properties)}({t.Name} item)\n    {{\n        ArgumentNullException.ThrowIfNull(item);\n" +
                 $"        return new({string.Join(", ", t.Properties.Select(p => PropertyTypes.ToApi(p, $"item.{p.Name}", types)))});\n    }}\n}}";
         }));
     }

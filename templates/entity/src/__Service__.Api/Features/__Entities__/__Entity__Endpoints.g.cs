@@ -78,7 +78,7 @@ public static partial class {{Entity}}Endpoints
                 .Take(size)
                 .ToListAsync(ct);
 
-            return new PagedResponse<{{Entity}}Response>(items.ConvertAll({{Entity}}Response.From), p, size, total);
+            return new PagedResponse<{{Entity}}Response>(items.ConvertAll({{Entity}}Response.{{FromMethod}}), p, size, total);
         }, cancellationToken));
     }
 
@@ -89,7 +89,7 @@ public static partial class {{Entity}}Endpoints
         var response = await cache.GetOrCreateAsync<{{Entity}}, {{Entity}}Response?>($"{id}", async ct =>
         {
             var entity = await db.{{Entities}}.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, ct);
-            return entity is null ? null : {{Entity}}Response.From(entity);
+            return entity is null ? null : {{Entity}}Response.{{FromMethod}}(entity);
         }, cancellationToken);
 
         return response is null ? TypedResults.NotFound() : TypedResults.Ok(response);
@@ -113,14 +113,14 @@ public static partial class {{Entity}}Endpoints
             .ToListAsync(cancellationToken);
 
         return TypedResults.Ok(new PagedResponse<{{Entity}}Response>(
-            items.ConvertAll({{Entity}}Response.From), p, size, total));
+            items.ConvertAll({{Entity}}Response.{{FromMethod}}), p, size, total));
     }
 
     private static async Task<Results<Ok<{{Entity}}Response>, NotFound>> Get(
         Guid id, {{Service}}DbContext db, CancellationToken cancellationToken)
     {
         var entity = await db.{{Entities}}.AsNoTracking().FirstOrDefaultAsync(e => e.Id == id, cancellationToken);
-        return entity is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.From(entity));
+        return entity is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.{{FromMethod}}(entity));
     }
     // @stratum:end
 
@@ -165,7 +165,7 @@ public static partial class {{Entity}}Endpoints
         // @stratum:end
         await db.SaveChangesAsync(cancellationToken);
 
-        return TypedResults.CreatedAtRoute({{Entity}}Response.From(entity), "Get{{Entity}}", new { id = entity.Id });
+        return TypedResults.CreatedAtRoute({{Entity}}Response.{{FromMethod}}(entity), "Get{{Entity}}", new { id = entity.Id });
     }
 
     // @stratum:if requestChecks

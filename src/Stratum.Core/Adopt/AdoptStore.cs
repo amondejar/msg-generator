@@ -168,14 +168,14 @@ public static partial class AdoptStore
 
     // The Studio reads it while an assistant or the console writes it: nobody sees it half written, and on Windows, where a
     // file in use can't be replaced, it's tried again.
-    private static string Text(string file)
+    internal static string Text(string file)
     {
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
     }
 
-    private static void Write(string file, string text)
+    internal static void Write(string file, string text)
     {
         var next = $"{file}.{Guid.NewGuid():N}.tmp";
         File.WriteAllText(next, text);
@@ -248,7 +248,7 @@ public static partial class AdoptStore
     }
 
     // Only code of the system: not a file above it, nor one that isn't C#.
-    private static string[]? Lines(ReadSystem system, string file)
+    internal static string[]? Lines(ReadSystem system, string file)
     {
         var root = Path.GetFullPath(system.Root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var full = Path.GetFullPath(Path.Combine(root, file));
@@ -286,7 +286,10 @@ public static partial class AdoptStore
         return text.ToString();
     }
 
-    private static string Slug(string name) => Regex.Replace(name.Trim(), @"[^\w.\-]+", "-").Trim('-', '.') is { Length: > 0 } slug ? slug : throw new StratumException($"'{name}' no vale como nombre.");
+    /// <summary>A piece of code without what looks like a password.</summary>
+    public static string Hidden(string code) => Secret().Replace(code, "$1***");
+
+    internal static string Slug(string name) => Regex.Replace(name.Trim(), @"[^\w.\-]+", "-").Trim('-', '.') is { Length: > 0 } slug ? slug : throw new StratumException($"'{name}' no vale como nombre.");
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex Spaces();

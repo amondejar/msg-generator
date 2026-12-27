@@ -2135,6 +2135,24 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     Get-DotnetOutput $StratumDll adopt remove Store --path $adw | Out-Null
     if (-not (Test-Path (Join-Path $adw 'adopted\Store.json')) -and (Test-Path (Join-Path $old 'src'))) { Pass 'adopt remove: only the reading goes' } else { Fail 'adopt remove' }
 
+    Step 'stratum adopt copy (a service of that system, made again with Stratum)'
+    $cpw = Join-Path $Work 'copy-ws'; New-Item -ItemType Directory -Force $cpw | Out-Null
+    Get-DotnetOutput $StratumDll adopt $old --save --name Store --path $cpw | Out-Null
+    $cp = Get-DotnetOutput $StratumDll adopt copy Store Catalog --path $cpw
+    if ($cp -like '*POST /api/v1/products/{id}/change-price*' -and $cp -like '*3 hechos, 1 con la puerta hecha*' -and $cp -like '*Weight:decimal*' -and $cp -like '*CategoryId:Category*' -and $cp -like '*No se ha escrito nada*' -and -not (Test-Path (Join-Path $cpw 'catalog'))) {
+        Pass 'adopt copy: how a service would be, what changes and what''s left by hand, without writing'
+    } else { Write-Host $cp; Fail 'adopt copy: the plan' }
+    Invoke-Dotnet $StratumDll adopt copy Store Catalog --path $cpw --package-source $Pkgs --apply
+    Invoke-Dotnet $StratumDll adopt copy Store Sales --architecture vertical-slice --path $cpw --package-source $Pkgs --apply
+    $cpT = Get-DotnetOutput $StratumDll adopt tasks Store Catalog --task T1 --path $cpw
+    Get-DotnetOutput $StratumDll adopt tasks Store Catalog --done T1 --path $cpw | Out-Null
+    $cpL = Get-DotnetOutput $StratumDll adopt tasks Store Catalog --path $cpw
+    $cp2 = Get-DotnetOutput $StratumDll adopt copy Store Catalog --path $cpw --apply
+    if ($cpT -like '*private static async Task<IResult> ChangePrice*' -and $cpT -like '*throw new ArgumentException*' -and $cpL -like '*1 de 1 tareas hechas*' -and $cp2 -like '*ya tiene su copia en catalog*' -and (Get-Content (Join-Path $cpw 'catalog\stratum.json') -Raw) -like '*"event": "ProductPriceChanged"*' -and (Test-Path (Join-Path $cpw 'sales\src\Sales.Api\Features\Orders\OrderEndpoints.g.cs')) -and (Get-AdoptState) -eq $adBefore) {
+        Pass 'adopt copy --apply: two services, their tasks with the original code (and the rule it calls), and the original as it was'
+    } else { Write-Host $cpT; Write-Host $cpL; Write-Host $cp2; Fail 'adopt copy --apply' }
+    Invoke-Dotnet $StratumDll verify --path $cpw; Pass 'adopt copy: the copies are services of Stratum like any other'
+
     Step 'Teams: stratum merge (two branches changing the same system)'
     $mrg = Join-Path $Work 'merge'
     New-Item -ItemType Directory -Path $mrg | Out-Null
@@ -2870,6 +2888,10 @@ components:
             Write-Host '  - backups in docker-compose.yaml skipped: aspire publish did not make it here' -ForegroundColor Yellow
             $pubOut | Select-Object -Last 8 | ForEach-Object { Write-Host "    $_" }
         }
+    }
+    # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
+    foreach ($s in 'catalog', 'sales') {
+        Invoke-Dotnet test (Join-Path $cpw $s) -c Release -v q -nologo; Pass "adopt copy: $s builds and its tests pass"
     }
     # 1.3: the rules over a copy, compiled and tested in both architectures.
     foreach ($s in 'orders', 'shop') {

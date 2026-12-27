@@ -111,8 +111,8 @@
                         </div>
                     }
                 </div>
-                <span class="hint">@L("«Podría generar» cuenta los endpoints con la forma de los que hace Stratum (listar, leer, crear, cambiar y borrar una entidad). Lo que hacen por dentro no se mira: si llevan reglas, se pasan a mano. De momento Stratum solo lee: no convierte nada.",
-                                         "\"Could generate\" counts the endpoints shaped like the ones Stratum makes (list, read, create, change and delete an entity). What they do inside isn't looked at: if they carry rules, those go by hand. For now Stratum only reads: it converts nothing.")</span>
+                <span class="hint">@L("«Podría generar» cuenta los endpoints con la forma de los que hace Stratum (listar, leer, crear, cambiar y borrar una entidad). Lo que hacen por dentro no se mira: si llevan reglas, se pasan a mano.",
+                                         "\"Could generate\" counts the endpoints shaped like the ones Stratum makes (list, read, create, change and delete an entity). What they do inside isn't looked at: if they carry rules, those go by hand.")</span>
                 @if (system.LeftOut.Count > 0)
                 {
                     <details>
@@ -129,6 +129,10 @@
                 <div class="row" style="gap: 10px">
                     <button type="button" class="link-btn" @onclick="() => open = null">← @L("Todos los servicios", "Every service")</button>
                     <h2 style="margin: 0; font-size: 18px">@s.Name</h2> @KindBadge(s)
+                    @if (s.Kind == ReadKind.Service)
+                    {
+                        <button type="button" class="btn" @onclick="() => Copy(s.Name)">@(copies.Contains(s.Name) ? L("Ver su copia", "See its copy") : L("Copiar a Stratum…", "Copy to Stratum…"))</button>
+                    }
                     <span class="hint">@s.Framework · @L($"{Thousands(s.Lines)} líneas", $"{Thousands(s.Lines)} lines")@(s.Stores.Count > 0 ? " · " + string.Join(", ", s.Stores) : string.Empty)@(s.Databases.Count > 0 ? $" ({string.Join(", ", s.Databases)})" : string.Empty)@(s.Messaging.Count > 0 ? " · " + string.Join(", ", s.Messaging) : string.Empty)</span>
                 </div>
                 @if (estimate.Types.Count + estimate.Notes.Count > 0)
@@ -147,6 +151,31 @@
                 @Rows(L("Publica", "Publishes"), s.Publishes.Select(m => new Row(m.Name, Carries(m), m.Certainty, m.At)))
                 @Rows(L("Escucha", "Listens to"), s.Listens.Select(m => new Row(m.Name, Carries(m), m.Certainty, m.At)))
                 @Rows(L("Llama a", "Calls"), s.Calls.Select(c => new Row(c.Target ?? (c.OneOf is null ? L("no se sabe quién", "nobody knows who") : string.Join(L(" o ", " or "), c.OneOf)), $"{c.Protocol} {AdoptReport.Shown(c.What)}", c.Certainty, c.At)))
+            </section>
+        }
+        else if (tab == "copy")
+        {
+            <section class="tab-panel stack" role="tabpanel" id="tab-copy" aria-labelledby="tab-btn-copy">
+                <div class="row" style="gap: 10px">
+                    <label class="field" style="flex: 0 1 280px">@L("Servicio", "Service")
+                        <select value="@copying" @onchange="e => copying = e.Value?.ToString()">
+                            @foreach (var one in system.Services.Where(s => s.Kind == ReadKind.Service))
+                            {
+                                <option value="@one.Name">@one.Name@(copies.Contains(one.Name) ? " ✔" : string.Empty)</option>
+                            }
+                        </select>
+                    </label>
+                    <span class="hint" style="flex: 1; min-width: 260px">@L("Una copia de ese servicio, hecha con Stratum, en tu sistema. Lo que Stratum no genera queda como tareas, cada una con su código original. El sistema leído no se toca.",
+                                                                      "A copy of that service, made with Stratum, in your system. What Stratum doesn't generate is left as tasks, each with its original code. The system that was read isn't touched.")</span>
+                </div>
+                @if (copying is not null)
+                {
+                    <CopyPanel Source="system" Service="@copying" Changed="() => Open(raw?.Name)" />
+                }
+                else
+                {
+                    <div class="card hint">@L("En este sistema no hay ningún servicio que copiar.", "There's no service to copy in this system.")</div>
+                }
             </section>
         }
         else if (tab == "map")
@@ -264,7 +293,8 @@
     private readonly HashSet<Doubt> chosen = [];
     private string folder = string.Empty;
     private string tab = "services";
-    private string? open, error, note, preview;
+    private string? open, error, note, preview, copying;
+    private HashSet<string> copies = [];
     private bool reading, adding, removing;
     private FileSystemWatcher? watcher;
 
@@ -325,6 +355,8 @@
         chosen.UnionWith(doubts.Select(d => d.Doubt).Take(10));
         preview = null;
         removing = false;
+        copies = system is null ? [] : [.. AdoptCopy.List(State.Workspace, system.Name).Where(c => Directory.Exists(Path.Combine(State.Workspace, c.Folder ?? "?"))).Select(c => c.Service)];
+        copying = system?.Services.FirstOrDefault(s => s.Kind == ReadKind.Service && s.Name == copying)?.Name ?? system?.Services.FirstOrDefault(s => s.Kind == ReadKind.Service)?.Name;
         if (open is not null && system?.Services.Any(s => s.Name == open) != true)
         {
             open = null;
@@ -377,6 +409,12 @@
         Open(raw?.Name);
     }
 
+    private void Copy(string service)
+    {
+        copying = service;
+        tab = "copy";
+    }
+
     private void Choose(Doubt doubt)
     {
         if (!chosen.Remove(doubt))
@@ -395,6 +433,7 @@
     [
         new("services", L("Servicios", "Services"), $"{system!.Services.Count}"),
         new("map", L("Mapa", "Map")),
+        new("copy", L("Copiar", "Copy"), copies.Count > 0 ? $"{copies.Count}" : null, "live"),
         new("findings", L("No cuadra", "Doesn't fit"), findings.Count > 0 ? $"{findings.Count}" : null, findings.Any(f => f.Weight == Weight.Problem) ? "err" : "warn"),
         new("doubts", L("Sin entender", "Not understood"), doubts.Count > 0 ? $"{doubts.Count}" : null, "warn"),
     ];

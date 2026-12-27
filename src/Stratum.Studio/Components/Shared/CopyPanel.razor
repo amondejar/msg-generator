@@ -1,0 +1,307 @@
+@using Stratum.Core.Adopt
+@using Stratum.Studio.Adopt
+@inject StudioState State
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+@* The copy of a service in Stratum: how it would be, what's left by hand with its original code, and whether both answer the same (1.5). *@
+@if (error is not null)
+{
+    <div class="msg warn" role="alert">⚠ @error</div>
+}
+@if (copy is null)
+{
+    <section class="card stack" aria-label="@L("Opciones de la copia", "Options of the copy")">
+        <div class="row" style="align-items: flex-end; gap: 10px">
+            <label class="field">@L("Nombre en Stratum", "Name in Stratum")<input type="text" value="@name" placeholder="@plan?.Name" @onchange="e => { name = Said(e); Plan(); }" /></label>
+            <label class="field">@L("Base de datos", "Database")
+                <select value="@db" @onchange="e => { db = Said(e); Plan(); }">
+                    <option value="">@L("La del original, si vale", "The original's, if it fits")</option><option value="postgres">PostgreSQL</option><option value="sqlserver">SQL Server</option><option value="mongodb">MongoDB</option>
+                </select>
+            </label>
+            <label class="field">@L("Eventos por", "Events through")
+                <select value="@broker" @onchange="e => { broker = Said(e); Plan(); }">
+                    <option value="">@L("Lo que proponga", "What it proposes")</option><option value="kafka">Kafka</option><option value="azureServiceBus">Azure Service Bus</option>
+                </select>
+            </label>
+            <label class="field">@L("Arquitectura", "Architecture")
+                <select value="@architecture" @onchange="e => { architecture = Said(e); Plan(); }">
+                    <option value="">@L("La que proponga", "What it proposes")</option><option value="clean-ddd">clean-ddd</option><option value="vertical-slice">vertical-slice</option>
+                </select>
+            </label>
+            <label class="field">@L("Carpeta", "Folder")<input type="text" class="mono" value="@folder" placeholder="@(plan is null ? null : ServiceName.ToKebab(plan.Name))" @onchange="e => folder = Said(e)" /></label>
+        </div>
+        @if (plan is not null)
+        {
+            <div class="row" style="gap: 10px">
+                <button type="button" class="btn btn-primary" disabled="@working" @onclick="Make">@L($"Crear la copia: {plan.Name}", $"Make the copy: {plan.Name}")</button>
+                <span class="hint">@L("Crea un servicio nuevo en tu sistema de Stratum. En el original no se escribe nada.", "It creates a new service in your Stratum system. Nothing is written in the original.")</span>
+            </div>
+        }
+    </section>
+    @if (plan is not null)
+    {
+        var d = plan.Definition;
+        <p class="hint" style="margin: 0">@d.Architecture@(d.IsWorker ? " · worker" : string.Empty)@(d.Persistence is null ? string.Empty : $" · {d.Persistence.Provider}")@(d.Messaging is null ? string.Empty : $" · {d.Messaging.Broker}")</p>
+        @if (d.Entities.Count > 0)
+        {
+            <h2 class="section">@L("Cómo quedaría", "How it would be")</h2>
+            <ul class="checks builds">
+                @foreach (var e in d.Entities)
+                {
+                    <li><div style="flex: 1; min-width: 0; overflow-wrap: anywhere"><b>@e.Name</b> <span class="mono hint">@PropertyTypes.Spec(e.Properties)</span>
+                        @foreach (var o in e.Operations ?? []) { <div class="hint">@L("operación", "operation") <b>@o.Name</b>(@PropertyTypes.Spec(o.Parameters))</div> }</div></li>
+                }
+                @foreach (var t in d.Types ?? [])
+                {
+                    <li><div style="flex: 1; min-width: 0; overflow-wrap: anywhere"><b>@t.Name</b> <span class="badge">@(t.IsValueObject ? "value object" : L("dentro de otra", "inside another"))</span> <span class="mono hint">@PropertyTypes.Spec(t.Properties)</span></div></li>
+                }
+            </ul>
+        }
+        <h2 class="section">API <small class="hint">(@L($"{plan.Endpoints.Count(e => e.Way == CopyWay.Generated)} hechos, {plan.Endpoints.Count(e => e.Way == CopyWay.Operation)} a medias, {plan.Endpoints.Count(e => e.Way == CopyWay.ByHand)} a mano", $"{plan.Endpoints.Count(e => e.Way == CopyWay.Generated)} done, {plan.Endpoints.Count(e => e.Way == CopyWay.Operation)} halfway, {plan.Endpoints.Count(e => e.Way == CopyWay.ByHand)} by hand"))</small></h2>
+        <ul class="checks builds">
+            @foreach (var e in plan.Endpoints)
+            {
+                <li><div style="flex: 1; min-width: 0; overflow-wrap: anywhere"><span class="mono">@e.Method @AdoptReport.Shown(e.Route)</span> <span class="badge @(e.Way == CopyWay.Generated ? "live" : e.Way == CopyWay.Operation ? "warn" : null)">@WayOf(e.Way)</span>
+                    @if (e.Way != CopyWay.ByHand) { <div class="hint mono">→ @e.CopyMethod @e.CopyRoute</div> }</div></li>
+            }
+        </ul>
+        @if (plan.Notes.Count > 0)
+        {
+            <h2 class="section">@L("Lo que cambia", "What changes") <small class="hint">(@plan.Notes.Count)</small></h2>
+            <ul class="checks builds">
+                @foreach (var n in plan.Notes) { <li><div style="flex: 1; min-width: 0"><b>@n.What</b>: @L(n.Es, n.En) @if (n.At is { } at) { <div>@Place(at)</div> }</div></li> }
+            </ul>
+        }
+        <h2 class="section">@L("Quedaría por pasar a mano", "Left to bring by hand") <small class="hint">(@plan.Tasks.Count)</small></h2>
+        <ul class="checks builds">
+            @foreach (var t in plan.Tasks) { <li><div style="flex: 1; min-width: 0; overflow-wrap: anywhere">@L(t.Es, t.En)<div>@Place(t.At)</div></div></li> }
+        </ul>
+    }
+}
+else
+{
+    var done = copy.Tasks.Count(t => t.Done);
+    <section class="card stack" style="gap: 8px">
+        <div class="row" style="justify-content: space-between">
+            <span><b>@copy.Name</b> <span class="hint mono">@copy.Folder</span></span>
+            <div class="row" style="gap: 8px">
+                @if (State.Services.FirstOrDefault(s => s.Directory.Replace('\\', '/').TrimEnd('/').EndsWith(copy.Folder!, StringComparison.OrdinalIgnoreCase)) is { } made)
+                {
+                    <button type="button" class="btn" @onclick="() => Visit(made)">@L("Abrir el servicio", "Open the service")</button>
+                }
+            </div>
+        </div>
+        <span>@L($"{copy.Endpoints.Count(e => e.Way == CopyWay.Generated)} de {copy.Endpoints.Count} endpoints los hace Stratum · {done} de {copy.Tasks.Count} tareas a mano hechas", $"Stratum makes {copy.Endpoints.Count(e => e.Way == CopyWay.Generated)} of {copy.Endpoints.Count} endpoints · {done} of {copy.Tasks.Count} tasks by hand done")@(copy.Compared is { } last ? L($" · {last.Endpoints.Count(e => e.State == ComparedState.Same)} de {last.Endpoints.Count} consultas responden igual", $" · {last.Endpoints.Count(e => e.State == ComparedState.Same)} of {last.Endpoints.Count} queries answer the same") : string.Empty)</span>
+        <div role="progressbar" aria-label="@L("Tareas hechas", "Tasks done")" aria-valuemin="0" aria-valuemax="@copy.Tasks.Count" aria-valuenow="@done" style="height: 6px; border-radius: 3px; background: var(--line-2)"><div style="height: 100%; border-radius: 3px; background: var(--accent); width: @(copy.Tasks.Count == 0 ? 100 : done * 100 / copy.Tasks.Count)%"></div></div>
+    </section>
+
+    <h2 class="section">@L("Por pasar a mano", "To bring by hand")</h2>
+    <ul class="checks builds">
+        @foreach (var t in copy.Tasks)
+        {
+            <li @key="t.Id">
+                <input type="checkbox" checked="@t.Done" aria-label="@L($"Hecha: {t.Es}", $"Done: {t.En}")" @onchange="() => Toggle(t)" />
+                <div style="flex: 1; min-width: 0; overflow-wrap: anywhere">
+                    <button type="button" class="link-btn" style="font-size: 14px; text-align: left; @(t.Done ? "color: var(--muted)" : null)" aria-expanded="@(open == t.Id ? "true" : "false")" @onclick="() => Show(t)">@L(t.Es, t.En)</button>
+                    @if (open == t.Id)
+                    {
+                        <div class="stack" style="gap: 8px; margin-top: 8px">
+                            @foreach (var piece in pieces)
+                            {
+                                <div>@Place(new SourcePlace(piece.File, piece.From))<pre class="code" tabindex="0" style="max-height: 340px; overflow: auto; margin: 4px 0 0; font-size: 12.5px">@piece.Code</pre></div>
+                            }
+                            @if (pieces.Count == 0) { <span class="hint">@L("No se encuentra ya ese código en el original.", "That code isn't in the original any more.")</span> }
+                            <div class="row" style="gap: 8px">
+                                @if (t.Where is { } where && System.IO.File.Exists(System.IO.Path.Combine(State.Workspace, copy.Folder!, where)))
+                                {
+                                    <OpenInEditor Path="@System.IO.Path.Combine(State.Workspace, copy.Folder!, where)" Label="@L("Abrir donde iría en la copia", "Open where it would go in the copy")" WithStratum="true" />
+                                }
+                                <button type="button" class="btn" @onclick="() => preview = preview is null ? Prompt(t) : null">@(preview is null ? L("Pedir ayuda a la IA…", "Ask the AI for help…") : L("Ocultar", "Hide"))</button>
+                            </div>
+                            @if (preview is not null)
+                            {
+                                <span class="hint">@L("Esto es lo que se mandaría, con el código original. Nada sale de tu equipo hasta que pulses Enviar en el asistente. Si el código es de tu empresa, comprueba que puedes hacerlo.", "This is what would be sent, with the original code. Nothing leaves your computer until you press Send in the assistant. If the code belongs to your company, check that you may do it.")</span>
+                                <pre class="code" tabindex="0" style="max-height: 300px; overflow: auto; white-space: pre-wrap; margin: 0; font-size: 12.5px">@preview</pre>
+                                <div><button type="button" class="btn btn-primary" @onclick="Take">@L("Llevarlo al asistente", "Take it to the assistant")</button></div>
+                            }
+                        </div>
+                    }
+                </div>
+            </li>
+        }
+    </ul>
+
+    @if (copy.Endpoints.Any(e => e.Method == "GET"))
+    {
+        <section class="card stack" aria-labelledby="h-compare">
+            <h2 class="section" id="h-compare">@L("¿Responden lo mismo?", "Do they answer the same?")</h2>
+            <span class="hint">@L("Arranca los dos y di dónde está cada uno. Al original solo se le hacen consultas (GET): no se escribe nada en él.", "Start both and say where each one is. The original is only asked (GET): nothing is written in it.")</span>
+            <div class="row" style="align-items: flex-end; gap: 10px">
+                <label class="field">@L("El original", "The original")<input type="text" class="mono" placeholder="http://localhost:5101" @bind="original" /></label>
+                <label class="field">@L("La copia", "The copy")<input type="text" class="mono" placeholder="http://localhost:5201" @bind="site" /></label>
+                <label class="field">@L("El original pide siempre (opcional)", "The original always asks for (optional)")<input type="text" class="mono" placeholder="api-version=1.0" @bind="query" /></label>
+                <label class="field">@L("Valores para sus rutas (opcional)", "Values for its routes (optional)")<input type="text" class="mono" placeholder="name=Camiseta, brandId=2" @bind="values" /></label>
+            </div>
+            <div class="row" style="gap: 8px">
+                <button type="button" class="btn btn-primary" disabled="@working" @onclick="() => AskAsync(load: false)">@(working ? L("Preguntando…", "Asking…") : L("Comparar", "Compare"))</button>
+                <button type="button" class="btn" disabled="@working" title="@L("Crea en la copia, por su API, las filas que dan las listas del original", "Creates in the copy, through its API, the rows the original's lists give")" @onclick="() => AskAsync(load: true)">@L("Llevar los datos a la copia", "Bring the data to the copy")</button>
+            </div>
+            @if (loaded is not null)
+            {
+                <div class="msg @(loaded.Any(l => l.Errors.Count > 0) ? "warn" : "ok") stack" role="status" style="gap: 4px">
+                    @foreach (var l in loaded)
+                    {
+                        <span>@(l.Errors.Count == 0 ? "✔" : "✕") @l.Entity: @L($"{l.Brought} llevadas, {l.Already} ya estaban", $"{l.Brought} brought, {l.Already} already there")@(l.Errors.Count > 0 ? L($", {l.Errors.Count} no: {l.Errors[0]}", $", {l.Errors.Count} not: {l.Errors[0]}") : string.Empty)</span>
+                    }
+                </div>
+            }
+            @if (copy.Compared is { } result)
+            {
+                <ul class="checks builds">
+                    @foreach (var e in result.Endpoints)
+                    {
+                        <li>
+                            <span style="color: @(e.State switch { ComparedState.Same => "var(--ok)", ComparedState.Different => "var(--err)", _ => "var(--muted)" }); min-width: 1em">@(e.State switch { ComparedState.Same => "✔", ComparedState.Different => "✕", ComparedState.Pending => "…", _ => "?" })</span>
+                            <div style="flex: 1; min-width: 0; overflow-wrap: anywhere"><span class="mono">@e.Method @AdoptReport.Shown(e.Route)</span>: @L(e.Es, e.En)
+                                @foreach (var x in e.Differences.Take(8)) { <div class="hint mono">@(x.Row.Length > 0 ? x.Row + " · " : string.Empty)@x.Field: @(x.Original ?? "—") → @(x.Copy ?? "—")</div> }
+                                @if (e.Differences.Count > 8) { <div class="hint">@L($"… y {e.Differences.Count - 8} más", $"… and {e.Differences.Count - 8} more")</div> }
+                            </div>
+                        </li>
+                    }
+                </ul>
+                <span class="hint">@L("Comparado el", "Compared on") @result.At.LocalDateTime.ToString("yyyy-MM-dd HH:mm"). @L("Solo las lecturas: que creen o cambien igual hay que probarlo aparte.", "Reads only: whether they create or change the same has to be tried apart.")</span>
+            }
+        </section>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired] public ReadSystem Source { get; set; } = null!;
+
+    [Parameter, EditorRequired] public string Service { get; set; } = string.Empty;
+
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private CopyPlan? plan, copy;
+    private string? shown;
+    private string name = string.Empty, db = string.Empty, broker = string.Empty, architecture = string.Empty, folder = string.Empty;
+    private string original = string.Empty, site = string.Empty, query = string.Empty, values = string.Empty;
+    private string? error, open, preview;
+    private bool working;
+    private IReadOnlyList<OriginalPiece> pieces = [];
+    private IReadOnlyList<LoadedEntity>? loaded;
+
+    protected override void OnParametersSet()
+    {
+        copy = AdoptCopy.List(State.Workspace, Source.Name).FirstOrDefault(c => c.Service == Service && Directory.Exists(Path.Combine(State.Workspace, c.Folder ?? "?")));
+        if (shown == Source.Name + "/" + Service)
+        {
+            return;
+        }
+
+        shown = Source.Name + "/" + Service;
+        (name, db, broker, architecture, folder, error, open, preview, loaded) = (string.Empty, string.Empty, string.Empty, string.Empty, string.Empty, null, null, null, null);
+        if (copy is null)
+        {
+            Plan();
+        }
+    }
+
+    private static string Said(ChangeEventArgs e) => e.Value?.ToString()?.Trim() ?? string.Empty;
+
+    private static string? Or(string text) => text.Length == 0 ? null : text;
+
+    private void Plan()
+    {
+        error = null;
+        try
+        {
+            plan = AdoptCopy.Plan(Source, Service, new CopyChoices(Or(name), Or(db), Or(broker), Or(architecture)));
+        }
+        catch (StratumException ex)
+        {
+            (plan, error) = (null, ex.Message);
+        }
+    }
+
+    private async Task Make()
+    {
+        error = null;
+        try
+        {
+            copy = State.MakeCopy(Source, plan!, Or(folder));
+            await Changed.InvokeAsync();
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+    }
+
+    private void Toggle(CopyTask task)
+    {
+        AdoptCopy.SetTask(State.Workspace, Source.Name, Service, task.Id, !task.Done);
+        copy = AdoptCopy.Load(State.Workspace, Source.Name, Service);
+    }
+
+    private void Visit(WorkspaceService made)
+    {
+        State.Open(made);
+        Nav.NavigateTo("service");
+    }
+
+    private async Task Take() => await JS.InvokeVoidAsync("stratumAssistant.draft", preview);
+
+    private void Show(CopyTask task)
+    {
+        preview = null;
+        open = open == task.Id ? null : task.Id;
+        pieces = open is null ? [] : OriginalCode.Of(Source, task, Source.Services.First(s => s.Name == Service));
+    }
+
+    private string Prompt(CopyTask task) => AdoptCopy.Prompt(Source, copy!, task, pieces.Select(p => ($"{p.File}:{p.From}", p.Code)), I18n.Current == I18n.English);
+
+    private async Task AskAsync(bool load)
+    {
+        (error, loaded) = (null, null);
+        if (!Uri.TryCreate(original.Trim(), UriKind.Absolute, out var from) || !Uri.TryCreate(site.Trim(), UriKind.Absolute, out var to) || from.Scheme is not ("http" or "https") || to.Scheme is not ("http" or "https"))
+        {
+            error = L("Di dónde está cada uno: http://localhost:5101", "Say where each one is: http://localhost:5101");
+            return;
+        }
+
+        working = true;
+        StateHasChanged();
+        try
+        {
+            var given = values.Split(',', StringSplitOptions.RemoveEmptyEntries).Select(v => v.Split('=', 2)).Where(v => v.Length == 2).GroupBy(v => v[0].Trim(), StringComparer.OrdinalIgnoreCase).ToDictionary(v => v.Key, v => v.Last()[1].Trim(), StringComparer.OrdinalIgnoreCase);
+            var sites = new CompareSites(from, to, Or(query.Trim().TrimStart('?')), Environment.GetEnvironmentVariable(AdoptCompare.OriginalVariable), Environment.GetEnvironmentVariable(AdoptCompare.CopyVariable)) { Values = given };
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+            var asks = new AdoptCompare(copy!, ServicePlanner.Load(Path.Combine(State.Workspace, copy!.Folder!)), sites, http);
+            if (load)
+            {
+                loaded = await Task.Run(() => asks.LoadAsync());
+            }
+
+            var result = await Task.Run(() => asks.RunAsync());
+            copy = AdoptCopy.Load(State.Workspace, Source.Name, Service) with { Compared = result };
+            AdoptCopy.Save(State.Workspace, copy);
+        }
+        catch (Exception ex) when (ex is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            working = false;
+        }
+    }
+
+    private RenderFragment Place(SourcePlace at) => @<OpenInEditor Path="@System.IO.Path.Combine(Source.Root, at.File)" Line="@at.Line" Label="@at.ToString()" Compact="true" />;
+
+    private static string WayOf(CopyWay way) => way switch
+    {
+        CopyWay.Generated => L("lo hace Stratum", "Stratum makes it"), CopyWay.Operation => L("la puerta, Stratum; la lógica, a mano", "the door, Stratum; the logic, by hand"), _ => L("a mano", "by hand"),
+    };
+}

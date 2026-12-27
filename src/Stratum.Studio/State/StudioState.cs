@@ -1285,6 +1285,15 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return definition;
     }
 
+    /// <summary>Makes the copy of a service of a system that was read, as a service of this one (1.5).</summary>
+    public Core.Adopt.CopyPlan MakeCopy(Core.Adopt.ReadSystem system, Core.Adopt.CopyPlan plan, string? folder)
+    {
+        var made = Core.Adopt.AdoptCopy.Apply(Workspace, system, plan, folder, PackageOptions());
+        Reload();
+        Changed?.Invoke();
+        return made;
+    }
+
     private GenerationOptions PackageOptions() =>
         new() { LocalPackageSource = options.PackageSource ?? StratumPackages.LocalSource(), Team = Team };
 

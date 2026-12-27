@@ -22,8 +22,7 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
-| I27 | **Una copia en Stratum de un sistema que ya existe**: a partir de lo que lee `stratum adopt` (1.4), generar en otra carpeta su equivalente, servicio a servicio, con tareas que llevan el código original de lo que va a mano, y comparar lo que responden el original y la copia. | Los dos | L |
-| I28 | **Convivir mientras se cambia**: pasar los datos de la base original a la copia, que las dos escuchen los mismos eventos y que el gateway mande cada ruta a la vieja o a la nueva. Después de I27. | Los dos | L |
+| I28 | **Convivir mientras se cambia**: pasar los datos de la base original a la copia, que las dos escuchen los mismos eventos y que el gateway mande cada ruta a la vieja o a la nueva. Lo siguiente a la copia (1.5). | Los dos | L |
 | I26 | **Copias que leen de un servicio con inicio de sesión**: hoy, al crear una copia o añadirle un dato, lo que ya existía no llega si el otro servicio pide iniciar sesión (hay que poner `Replicas:<Servicio>:Authorization` a mano). Que los servicios se identifiquen entre ellos con el Keycloak del sistema. Salió al hacer la 1.3 con padel86. | Los dos | M |
 | I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 

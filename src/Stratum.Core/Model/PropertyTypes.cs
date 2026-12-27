@@ -382,8 +382,9 @@ public static partial class PropertyTypes
                 : $"{value}.{single.Name}";
         }
 
-        return property.IsObjectList ? $"[.. {value}.Select({ContractName(property.Of!)}.From)]"
-            : property.IsObject ? property.Nullable ? $"{value} is {{ }} {Camel(property.Name)}Item ? {ContractName(property.Of!)}.From({Camel(property.Name)}Item) : null" : $"{ContractName(property.Of!)}.From({value})"
+        var from = Generation.EntityCodeGen.FromMethod(types?.FirstOrDefault(t => t.Name == property.Of)?.Properties ?? []);
+        return property.IsObjectList ? $"[.. {value}.Select({ContractName(property.Of!)}.{from})]"
+            : property.IsObject ? property.Nullable ? $"{value} is {{ }} {Camel(property.Name)}Item ? {ContractName(property.Of!)}.{from}({Camel(property.Name)}Item) : null" : $"{ContractName(property.Of!)}.{from}({value})"
             : value;
     }
 

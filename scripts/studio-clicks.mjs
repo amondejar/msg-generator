@@ -671,6 +671,39 @@ try {
     await button("Aceptar", page.locator("#tab-doubts")).click();
     await page.locator("#tab-doubts").getByText("aceptado", { exact: true }).waitFor();
     await page.getByText("No queda nada sin entender").waitFor();
+    // A copy of one of its services, and whether both answer the same: two servers that aren't, and nothing but GET for the original.
+    await page.getByRole("tab", { name: "Copiar" }).click();
+    await button("Crear la copia: Catalog").click();
+    await until(() => existsSync(join(system, "catalog", "stratum.json")), "the copy isn't made", 60000);
+    await button("Lo que hace Product.ChangePrice (PUT /api/products/{id:guid}/price)").click();
+    await page.locator("#tab-copy pre").filter({ hasText: "throw new ArgumentException" }).waitFor();
+    await page.getByLabel("Hecha: Lo que hace Product.ChangePrice (PUT /api/products/{id:guid}/price)").check();
+    await page.getByText("1 de 1 tareas a mano hechas").waitFor();
+    const calls = [];
+    const serve = (answer) => new Promise((resolve) => {
+      const server = createServer((request, response) => {
+        const [status, body] = answer(request.method, request.url);
+        response.writeHead(status, { "content-type": "application/json", connection: "close" });
+        response.end(JSON.stringify(body));
+      });
+      server.listen(0, "127.0.0.1", () => resolve(server));
+    });
+    const chair = { id: "7d0f1c1e-0000-4000-8000-000000000001", name: "Silla", price: 40, state: 1 };
+    const old = await serve((method, url) => { calls.push(method); return url === "/api/products" ? [200, [chair]] : [200, chair]; });
+    const mine = { id: "9a0f1c1e-0000-4000-8000-000000000009", originalId: chair.id, name: "Silla", price: 41.5, state: "OnSale" };
+    const made = await serve((_, url) => (url.startsWith("/api/v1/products?") ? [200, { items: [mine] }] : [200, mine]));
+    try {
+      await page.getByLabel("El original", { exact: true }).fill(`http://localhost:${old.address().port}`);
+      await page.getByLabel("La copia", { exact: true }).fill(`http://localhost:${made.address().port}`);
+      await page.keyboard.press("Tab");
+      await button("Comparar").click();
+      await page.getByText("Price: 40 → 41.5").first().waitFor({ timeout: 30000 });
+      check(!(await page.locator("#tab-copy").innerText()).includes("State:"), "the same state, said as a number and by its name, isn't seen as equal");
+      check(calls.length > 0 && calls.every((m) => m === "GET"), `the original was asked for more than reads: ${calls}`);
+    } finally {
+      old.close();
+      made.close();
+    }
     await button("Quitar", page.locator("main > .row").first()).click();
     await button("Sí, quitar").click();
     await until(() => !existsSync(join(system, "adopted", "legacy-system.json")), "the reading is still there");

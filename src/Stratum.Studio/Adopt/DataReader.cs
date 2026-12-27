@@ -16,6 +16,7 @@ internal sealed class DataReader(SystemSources sources)
         var parts = new Dictionary<string, string>(StringComparer.Ordinal);
         var tables = new Dictionary<string, string>(StringComparer.Ordinal);
         var hidden = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var rules = new Dictionary<(string Entity, string Field), Func<ReadField, ReadField>>();
         void Add(TypeSyntax type, string? table, string store, SyntaxNode at, Certainty certainty)
         {
             if (sources.Model(type).GetTypeInfo(type).Type is not INamedTypeSymbol { TypeKind: not TypeKind.TypeParameter } symbol)
@@ -74,7 +75,7 @@ internal sealed class DataReader(SystemSources sources)
                 if (type.BaseList?.Types.Select(t => t.Type).FirstOrDefault(t => CodeText.NameOf(t) == "IEntityTypeConfiguration") is { } configuration && CodeText.ArgumentsOf(configuration) is [var configured])
                 {
                     Add(configured, null, "Entity Framework", type, Certainty.Sure);
-                    Configured(type, CodeText.NameOf(configured), tables, parts, hidden);
+                    Configured(type, CodeText.NameOf(configured), tables, parts, hidden, rules);
                 }
 
                 if (context)
@@ -84,7 +85,7 @@ internal sealed class DataReader(SystemSources sources)
                         if (call.Expression is MemberAccessExpressionSyntax { Name: GenericNameSyntax { Identifier.ValueText: "Entity", TypeArgumentList.Arguments: [var modelled] } })
                         {
                             Add(modelled, null, "Entity Framework", call, Certainty.Sure);
-                            Configured(call.FirstAncestorOrSelf<StatementSyntax>() ?? (SyntaxNode)call, CodeText.NameOf(modelled), tables, parts, hidden);
+                            Configured(call.FirstAncestorOrSelf<StatementSyntax>() ?? (SyntaxNode)call, CodeText.NameOf(modelled), tables, parts, hidden, rules);
                         }
                     }
                 }
@@ -173,6 +174,11 @@ internal sealed class DataReader(SystemSources sources)
                 enums.TryAdd(value.Name, new ReadEnum(value.Name, [.. value.GetMembers().OfType<IFieldSymbol>().Where(f => f.IsConst).Select(f => f.Name)], sources.Place(value.DeclaringSyntaxReferences[0].GetSyntax())));
             }
 
+            for (var i = 0; i < fields.Count; i++)
+            {
+                fields[i] = rules.TryGetValue((name, fields[i].Name), out var rule) ? rule(fields[i]) : fields[i];
+            }
+
             var place = type.DeclaringSyntaxReferences[0].GetSyntax();
             entities.Add(new ReadEntity(name, fields, sources.Place(place is TypeDeclarationSyntax t ? t.Identifier.GetLocation() : place.GetLocation()), tables.ContainsKey(name) ? Certainty.Sure : certainty)
             {
@@ -187,7 +193,8 @@ internal sealed class DataReader(SystemSources sources)
     }
 
     // builder.ToTable("orders"); builder.OwnsOne(o => o.Address); builder.OwnsMany<OrderLine>("_lines", l => …): what the configuration says of it.
-    private void Configured(SyntaxNode where, string entity, Dictionary<string, string> tables, Dictionary<string, string> parts, Dictionary<string, HashSet<string>> hidden)
+    private void Configured(SyntaxNode where, string entity, Dictionary<string, string> tables, Dictionary<string, string> parts, Dictionary<string, HashSet<string>> hidden,
+        Dictionary<(string Entity, string Field), Func<ReadField, ReadField>> rules)
     {
         foreach (var call in where.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>())
         {
@@ -201,6 +208,26 @@ internal sealed class DataReader(SystemSources sources)
             if (name.Identifier.ValueText == "ToTable" && call.ArgumentList.Arguments is [var table, ..] && CodeText.Text(table.Expression, sources) is var written && written != CodeText.Unknown)
             {
                 tables.TryAdd(about, written);
+            }
+            else if (name.Identifier.ValueText is "HasMaxLength" or "IsRequired" or "IsUnique")
+            {
+                // builder.Property(o => o.Name).IsRequired().HasMaxLength(50); builder.HasIndex(o => o.Code).IsUnique();
+                var unique = name.Identifier.ValueText == "IsUnique";
+                ExpressionSyntax? at = call;
+                while (at is InvocationExpressionSyntax { Expression: MemberAccessExpressionSyntax before } && before.Name.Identifier.ValueText != (unique ? "HasIndex" : "Property"))
+                {
+                    at = before.Expression;
+                }
+
+                if (at is InvocationExpressionSyntax { ArgumentList.Arguments: [var chosen, ..] } && call.ArgumentList.Arguments.FirstOrDefault()?.Expression.ToString() is var value && value != "false"
+                    && (chosen.Expression switch { LambdaExpressionSyntax { Body: MemberAccessExpressionSyntax m } => m.Name.Identifier.ValueText, LiteralExpressionSyntax { Token.Value: string s } => s.TrimStart('_'), _ => null }) is { Length: > 0 } field)
+                {
+                    var key = (about, char.ToUpperInvariant(field[0]) + field[1..]);
+                    var earlier = rules.GetValueOrDefault(key);
+                    var length = int.TryParse(value, out var n) ? n : (int?)null;
+                    var which = name.Identifier.ValueText;
+                    rules[key] = f => (earlier?.Invoke(f) ?? f) is var g && which == "IsUnique" ? g with { Unique = true } : which == "IsRequired" ? g with { Required = true } : g with { MaxLength = length ?? g.MaxLength };
+                }
             }
             else if (Owned(call) is { } owned)
             {

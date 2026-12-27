@@ -91,7 +91,7 @@ public static partial class {{Entity}}Endpoints
         return TypedResults.Ok(await cache.GetOrCreateAsync<{{Entity}}, PagedResponse<{{Entity}}Response>>($"list:{string.Join('|', new object?[] { p, size{{ListFilterArguments}}, sort, search })}", async ct =>
         {
             var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search), ct);
-            return new PagedResponse<{{Entity}}Response>([.. result.Items.Select({{Entity}}Response.From)], result.Page, result.PageSize, result.Total);
+            return new PagedResponse<{{Entity}}Response>([.. result.Items.Select({{Entity}}Response.{{FromMethod}})], result.Page, result.PageSize, result.Total);
         }, cancellationToken));
     }
 
@@ -102,7 +102,7 @@ public static partial class {{Entity}}Endpoints
         var response = await cache.GetOrCreateAsync<{{Entity}}, {{Entity}}Response?>($"{id}", async ct =>
         {
             var dto = await handler.HandleAsync(new Get{{Entity}}(id), ct);
-            return dto is null ? null : {{Entity}}Response.From(dto);
+            return dto is null ? null : {{Entity}}Response.{{FromMethod}}(dto);
         }, cancellationToken);
 
         return response is null ? TypedResults.NotFound() : TypedResults.Ok(response);
@@ -125,14 +125,14 @@ public static partial class {{Entity}}Endpoints
         var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search), cancellationToken);
 
         return TypedResults.Ok(new PagedResponse<{{Entity}}Response>(
-            [.. result.Items.Select({{Entity}}Response.From)], result.Page, result.PageSize, result.Total));
+            [.. result.Items.Select({{Entity}}Response.{{FromMethod}})], result.Page, result.PageSize, result.Total));
     }
 
     private static async Task<Results<Ok<{{Entity}}Response>, NotFound>> Get(
         Guid id, IQueryHandler<Get{{Entity}}, {{Entity}}Dto?> handler, CancellationToken cancellationToken)
     {
         var dto = await handler.HandleAsync(new Get{{Entity}}(id), cancellationToken);
-        return dto is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.From(dto));
+        return dto is null ? TypedResults.NotFound() : TypedResults.Ok({{Entity}}Response.{{FromMethod}}(dto));
     }
     // @stratum:end
 
@@ -147,7 +147,7 @@ public static partial class {{Entity}}Endpoints
 
         return dto is null
             ? TypedResults.NotFound()
-            : TypedResults.CreatedAtRoute({{Entity}}Response.From(dto), "Get{{Entity}}", new { id });
+            : TypedResults.CreatedAtRoute({{Entity}}Response.{{FromMethod}}(dto), "Get{{Entity}}", new { id });
     }
 
     private static async Task<Results<NoContent, NotFound>> Update(

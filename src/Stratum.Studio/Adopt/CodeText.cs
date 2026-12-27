@@ -171,7 +171,7 @@ internal static partial class CodeText
                     continue;
                 }
 
-                fields.Add(Field(property.Name, property.Type));
+                fields.Add(Ruled(Field(property.Name, property.Type), property));
             }
 
             // Public fields (rare, but there are): the old way.
@@ -198,7 +198,33 @@ internal static partial class CodeText
         }
 
         var target = element is INamedTypeSymbol { DeclaringSyntaxReferences.Length: > 0 } own ? own.Name : null;
-        return new ReadField(name, Display(element), nullable && item is null, item is not null, target);
+        return new ReadField(name, Display(element), nullable && item is null, item is not null, target)
+        {
+            Unsaid = item is null && type.IsReferenceType && type.NullableAnnotation == NullableAnnotation.None,
+        };
+    }
+
+    // [Required], [MaxLength(50)], [Range(1, 10)]: the rules written next to it (or in the parameter of its record).
+    private static ReadField Ruled(ReadField field, IPropertySymbol property)
+    {
+        var lists = property.DeclaringSyntaxReferences.Select(r => r.GetSyntax()).SelectMany(s => s switch
+        {
+            PropertyDeclarationSyntax p => p.AttributeLists, ParameterSyntax p => p.AttributeLists, _ => default(SyntaxList<AttributeListSyntax>),
+        });
+        foreach (var attribute in lists.SelectMany(l => l.Attributes))
+        {
+            var arguments = attribute.ArgumentList?.Arguments.Where(a => a.NameEquals is null).Select(a => a.Expression.ToString().TrimEnd('m', 'M', 'd', 'D')).ToList() ?? [];
+            decimal? Number(int at) => arguments.Count > at && decimal.TryParse(arguments[at], System.Globalization.NumberStyles.Number, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null;
+            field = NameOf(attribute.Name).Replace("Attribute", string.Empty, StringComparison.Ordinal) switch
+            {
+                "Required" => field with { Required = true },
+                "MaxLength" or "StringLength" when Number(0) is { } max => field with { MaxLength = (int)max },
+                "Range" when arguments.Count == 2 => field with { Min = Number(0), Max = Number(1) },
+                _ => field,
+            };
+        }
+
+        return property.IsRequired ? field with { Required = true } : field;
     }
 
     /// <summary>What a list is of (List&lt;OrderItem&gt; → OrderItem), or null if it isn't one.</summary>

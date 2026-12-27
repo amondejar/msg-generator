@@ -148,6 +148,12 @@ public sealed record ReadEndpoint(string Method, string Route, string Handler, S
     /// <summary>The type of its body, if it takes one.</summary>
     public string? Request { get; init; }
 
+    /// <summary>The data of its body, when its class is in the code.</summary>
+    public IReadOnlyList<ReadField>? Body { get; init; }
+
+    /// <summary>Where the code that answers is, when it isn't where the route is.</summary>
+    public SourcePlace? Code { get; init; }
+
     /// <summary>What it returns, if it says so.</summary>
     public string? Response { get; init; }
 }
@@ -173,6 +179,26 @@ public sealed record ReadField(string Name, string Type, bool Nullable = false, 
 {
     /// <summary>The class of the system that has the value inside (CustomerId with its Guid).</summary>
     public string? Wrapper { get; init; }
+
+    /// <summary>The code doesn't say whether it may be missing (from before nullable reference types).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unsaid { get; init; }
+
+    /// <summary>[Required], IsRequired().</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Required { get; init; }
+
+    /// <summary>[MaxLength(50)], [StringLength(50)], HasMaxLength(50).</summary>
+    public int? MaxLength { get; init; }
+
+    /// <summary>[Range(1, 10)].</summary>
+    public decimal? Min { get; init; }
+
+    public decimal? Max { get; init; }
+
+    /// <summary>A unique index over it alone.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Unique { get; init; }
 }
 
 public sealed record ReadEnum(string Name, IReadOnlyList<string> Values, SourcePlace At);

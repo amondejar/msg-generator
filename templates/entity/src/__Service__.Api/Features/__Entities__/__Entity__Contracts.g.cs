@@ -37,7 +37,7 @@ public sealed partial record {{Entity}}Response(
     /// <summary>Version of the row: send it back in If-Match to change it only if nobody did meanwhile (ETag).</summary>
     public string? RowVersion { get; init; }
 
-    public static {{Entity}}Response From({{Entity}} entity)
+    public static {{Entity}}Response {{FromMethod}}({{Entity}} entity)
     {
         ArgumentNullException.ThrowIfNull(entity);
         return new(

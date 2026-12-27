@@ -2322,7 +2322,7 @@ Cada cosa lleva **su archivo y su línea**. Lo que se ve tal cual no lleva marca
 
 **Qué no cuadra** compara unos servicios con otros: un evento que espera un dato que no le envían, uno que nadie publica o que nadie escucha, dos copias de un evento con distinto nombre completo (con MassTransit no llega), servicios que comparten base de datos o que se llaman el uno al otro. Solo compara lo que hay en la carpeta: si otro repositorio publica un evento, no lo ve.
 
-**Qué podría generar Stratum** de cada servicio: los endpoints con la forma de los suyos (listar, leer, crear, cambiar y borrar una entidad) y los datos que tienen tipo en Stratum; el resto, a mano, con el motivo. Es una cuenta, no una promesa: no mira lo que hace cada endpoint por dentro. **De momento Stratum solo lee: no convierte nada.**
+**Qué podría generar Stratum** de cada servicio: los endpoints con la forma de los suyos (listar, leer, crear, cambiar y borrar una entidad) y los datos que tienen tipo en Stratum; el resto, a mano, con el motivo. Es una cuenta, no una promesa: no mira lo que hace cada endpoint por dentro.
 
 ### Con una IA (opcional)
 
@@ -2331,6 +2331,39 @@ Leer no usa ninguna IA. Para lo que ha quedado sin entender, en **Sin entender**
 La IA tiene que citar el archivo, la línea y el código, y Stratum comprueba que existe: si se lo inventa, no lo acepta. Lo que propone no entra en la lectura hasta que pulsas **Aceptar**, y después sigue marcado como «lo dice la IA». Si vuelves a leer el sistema y esa línea ha cambiado, la propuesta se quita.
 
 Si el código es de tu empresa, comprueba antes que puedes mandarlo.
+
+### Copiar un servicio a Stratum (`stratum adopt copy`) (1.5)
+
+De un servicio leído, Stratum hace **su copia en tu sistema**, sin tocar el original. En el Studio, **Sistema existente › Copiar**; en la terminal:
+
+```bash
+stratum adopt copy MiTienda Pedidos              # cómo quedaría: no escribe nada
+stratum adopt copy MiTienda Pedidos --apply      # lo crea (--name, --db, --broker, --architecture, --to)
+stratum adopt tasks MiTienda Pedidos             # lo que queda por pasar a mano
+stratum adopt tasks MiTienda Pedidos --task T3   # una tarea, con su código original
+stratum adopt load MiTienda Pedidos --original http://localhost:5101 --copy http://localhost:5201
+stratum adopt compare MiTienda Pedidos --original http://localhost:5101 --copy http://localhost:5201
+```
+
+**Qué pasa solo**: las entidades con sus datos, las relaciones, las listas de valores, los tipos incluidos (una dirección, las líneas de un pedido), las reglas escritas en el código (obligatorio, longitud, rango, único), los endpoints de listar, leer, crear, cambiar y borrar, y los eventos que coinciden con los de Stratum. Las acciones (`POST /pedidos/{id}/cancelar`) quedan como operaciones: la puerta la hace Stratum y su lógica es una tarea.
+
+**Qué cambia**, y te lo dice antes de crear nada:
+
+- Las entidades se identifican con un **Guid**. El identificador que tenían se guarda en `OriginalId`, que es único: sirve para comparar y para saber de dónde viene cada fila. Cuando ya no te haga falta, quítalo como cualquier otro dato.
+- Las rutas son las de Stratum (`/api/v1/…`). El plan enseña cuál corresponde a cuál.
+- Los eventos van por Kafka o Azure Service Bus. Si el original usa RabbitMQ, los de uno no llegan al otro.
+- Un texto sin longitud en el original admite 4000 caracteres (en Stratum, lo normal son 200).
+
+**Lo que queda a mano** sale como tareas, cada una con el código original: el método, quien atiende esa petición (MediatR) y la regla de la entidad a la que llama. El código se lee del original cada vez; no se copia en tu repositorio. En el Studio puedes pedir ayuda a la IA para una tarea: ves el texto exacto antes de enviarlo, y lo que escriba solo se guarda si lo aceptas.
+
+**Comparar**: con los dos arrancados, Stratum les hace las mismas consultas y dice qué datos son distintos. Al original **solo se le hacen lecturas (GET)**. Para partir de lo mismo, `load` lleva a la copia, por su API, las filas que dan las listas del original; solo a una copia que esté en tu equipo.
+
+- Si el original pide siempre algo en la dirección: `--query "api-version=1.0"`. Para rutas con un dato: `--value name=Camiseta`.
+- Si piden iniciar sesión, pon la cabecera Authorization entera en `STRATUM_ORIGINAL_AUTHORIZATION` y `STRATUM_COPY_AUTHORIZATION`. No se guardan.
+- Un endpoint escrito a mano se compara si está en la copia con la misma ruta que en el original.
+- Que respondan igual a las lecturas no dice que creen o cambien igual: eso hay que probarlo aparte.
+
+**Lo que no hace**: webs, gRPC, event sourcing y el servicio de identidad (en Stratum, Keycloak). Tampoco pasa los datos de verdad ni hace convivir los dos sistemas: `load` es para probar la copia.
 
 ## Dejar Stratum (`stratum eject`) (1.0)
 
@@ -2681,5 +2714,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 100. ✅ MongoDB como base de datos por servicio (1.1), con lo que respondió la prueba previa (`docs/pruebas/mongodb`: 12 de 14, y los dos NO eran el mismo error con otro nombre) y una prueba contra un MongoDB de verdad. ⏳ Con MongoDB: desplegarlo (contraseña), «Ver datos» y el monolito. El resto de ideas, en [docs/ideas.md](ideas.md).
 101. ✅ Lo que enseñó llevar un sistema de verdad hasta su servidor (1.2): los paquetes del backoffice se comprueban y se reparan antes de arrancar (`stratum backoffice repair`), cada test que falla dice su propio motivo y de qué servicio es, las reglas de los campos de un value object en su diálogo, el inicio de sesión se activa sin romper los tests con un `ApiFactory.cs` tuyo, y los repositorios en `master` tienen su CI y su despliegue.
 102. ✅ Menos tropiezos y copias de seguridad (1.3): copias de seguridad en el servidor, probadas restaurándolas, antes de cada despliegue y también fuera de él (`stratum deploy backups`); qué tiene que cumplir lo que se elige de otro servicio (`--requires "Status = Active"`), sin código; cambiar en el Diseño los datos de una copia; un mapa de eventos que no alarma si lo que viaja es igual; y el editor de código restaura solo los paquetes que faltan.
-103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce. ⏳ Siguiente: hacer una copia en Stratum, servicio a servicio, comparando lo que responden el original y la copia.
+103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce.
+104. ✅ Copiar a Stratum un servicio que ya existe (1.5): `stratum adopt copy` y **Sistema existente › Copiar**: el plan antes de crear nada, el servicio, las tareas con su código original para lo que va a mano, y la comparación de lo que responden el original y la copia. Probado con los servicios de seis sistemas públicos. Un dato puede llamarse `From`. ⏳ Siguiente: pasar los datos y que los dos convivan mientras se cambia.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

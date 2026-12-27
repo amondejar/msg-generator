@@ -23,7 +23,7 @@ public sealed partial record {{Entity}}Response(
     /// <summary>Version of the aggregate: send it back in If-Match to change it only if nobody did meanwhile (ETag).</summary>
     public string? RowVersion { get; init; }
 
-    public static {{Entity}}Response From({{Entity}}Dto entity)
+    public static {{Entity}}Response {{FromMethod}}({{Entity}}Dto entity)
     {
         ArgumentNullException.ThrowIfNull(entity);
         return new(

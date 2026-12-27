@@ -2122,6 +2122,24 @@ AD_YES="$("${MSG[@]}" adopt show Store --service Sales --path "$ADW")"
   && pass "adopt with an AI: an invented line isn't accepted; a real one waits for a yes, and stays after reading again" || { echo "$AD_MCP"; echo "$AD_ASK"; echo "$AD_YES"; fail "adopt with an AI"; }
 "${MSG[@]}" adopt remove Store --path "$ADW" >/dev/null; [[ ! -e "$ADW/adopted/Store.json" && -d "$OLD/src" ]] && pass "adopt remove: only the reading goes" || fail "adopt remove"
 
+echo "▶ stratum adopt copy (a service of that system, made again with Stratum)"
+CPW="$WORK/copy-ws"; rm -rf "$CPW"; mkdir -p "$CPW"
+"${MSG[@]}" adopt "$OLD" --save --name Store --path "$CPW" >/dev/null
+CP="$("${MSG[@]}" adopt copy Store Catalog --path "$CPW")"
+[[ "$CP" == *"PUT /api/products/{id:guid}/price  →  POST /api/v1/products/{id}/change-price"* && "$CP" == *"3 hechos, 1 con la puerta hecha"* && "$CP" == *"Weight:decimal"* && "$CP" == *"CategoryId:Category"* && "$CP" == *"No se ha escrito nada"* && ! -e "$CPW/catalog" ]] \
+  && pass "adopt copy: how a service would be, what changes and what's left by hand, without writing" || { echo "$CP"; fail "adopt copy: the plan"; }
+"${MSG[@]}" adopt copy Store Catalog --path "$CPW" --package-source "$PKGS" --apply >/dev/null
+"${MSG[@]}" adopt copy Store Sales --architecture vertical-slice --path "$CPW" --package-source "$PKGS" --apply >/dev/null
+CP_T="$("${MSG[@]}" adopt tasks Store Catalog --task T1 --path "$CPW")"
+"${MSG[@]}" adopt tasks Store Catalog --done T1 --path "$CPW" >/dev/null
+CP_L="$("${MSG[@]}" adopt tasks Store Catalog --path "$CPW")"
+CP_2="$("${MSG[@]}" adopt copy Store Catalog --path "$CPW" --apply 2>&1 || true)"
+[[ "$CP_T" == *"private static async Task<IResult> ChangePrice"* && "$CP_T" == *"price > 0 ? price : throw"* && "$CP_L" == *"1 de 1 tareas hechas"* && "$CP_2" == *"ya tiene su copia en catalog"* ]] \
+  && grep -q '"event": "ProductPriceChanged"' "$CPW/catalog/stratum.json" && [[ -f "$CPW/sales/src/Sales.Api/Features/Orders/OrderEndpoints.g.cs" ]] \
+  && [[ "$(cd "$OLD" && find . -type f -exec cksum {} + | sort)" == "$AD_BEFORE" ]] \
+  && pass "adopt copy --apply: two services, their tasks with the original code (and the rule it calls), and the original as it was" || { echo "$CP_T"; echo "$CP_L"; echo "$CP_2"; fail "adopt copy --apply"; }
+"${MSG[@]}" verify --path "$CPW" >/dev/null && pass "adopt copy: the copies are services of Stratum like any other" || fail "adopt copy: verify"
+
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
 GIT=(git -C "$MRG" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
@@ -2759,6 +2777,8 @@ if [[ $ONLINE == 1 ]]; then
   else
     echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
   fi
+  # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
+  for s in catalog sales; do quiet dotnet test "$CPW/$s" -c Release -v q -nologo && pass "adopt copy: $s builds and its tests pass" || fail "adopt copy: $s (1.5)"; done
   # 1.3: the rules over a copy, compiled and tested in both architectures.
   for s in orders shop; do quiet dotnet test "$RQ/$s" -c Release -v q -nologo && pass "rules over a copy: $s builds and its tests pass" || fail "rules over a copy: $s (1.3)"; done
   # 1.2: with the sign-in on, a test of yours without a user fails with its own reason; with one, everything passes.

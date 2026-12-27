@@ -1,5 +1,7 @@
 using Stratum.Core;
 using Stratum.Core.Adopt;
+using Stratum.Core.Generation;
+using Stratum.Core.Templating;
 using Stratum.Studio.Adopt;
 
 namespace Stratum.Cli;
@@ -18,14 +20,29 @@ internal static class AdoptCommand
              stratum adopt accept | reject <nombre> <IA-n>     lo que dice la IA de una línea que Stratum no entendió
              stratum adopt remove <nombre>                     quita la lectura (el sistema leído no se toca)
 
-        Lee los .cs sin compilar, restaurar ni ejecutar nada. No usa ninguna IA.
+             stratum adopt copy <sistema> <servicio>           cómo quedaría ese servicio en Stratum (no escribe nada)
+                 [--name <n>] [--db postgres|sqlserver|mongodb] [--broker kafka|azureServiceBus] [--architecture <a>]
+                 [--to <carpeta>] [--apply]                 y con --apply, lo crea en tu sistema de Stratum
+             stratum adopt tasks <sistema> <servicio>          lo que queda por pasar a mano
+                 [--task <Tn>]                              una, con su código original
+                 [--done <Tn>] [--undone <Tn>]              hecha, o no
+             stratum adopt load <sistema> <servicio> --original <url> --copy <url> [--query "<a=b>"]
+                                                            lleva a la copia los datos que dan las listas del original
+             stratum adopt compare <sistema> <servicio> --original <url> --copy <url> [--query "<a=b>"]
+                 [--value <nombre>=<valor>]                 pregunta lo mismo a los dos y dice en qué se diferencian
+
+        Lee los .cs sin compilar, restaurar ni ejecutar nada. No usa ninguna IA. Al original solo se le hacen consultas (GET).
+        Si piden iniciar sesión: STRATUM_ORIGINAL_AUTHORIZATION y STRATUM_COPY_AUTHORIZATION (la cabecera Authorization entera).
         """;
 
     public static int Run(string[] args, TextWriter output)
     {
         string path = ".";
         string? service = null, file = null, name = null;
-        bool json = false, save = false, code = true;
+        string? db = null, broker = null, architecture = null, to = null, packages = null, task = null, original = null, copy = null, query = null;
+        bool json = false, save = false, code = true, apply = false;
+        bool? done = null;
+        var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var words = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
@@ -36,6 +53,22 @@ internal static class AdoptCommand
                 case "--service": service = Next(); break;
                 case "--output" or "-o": file = Next(); break;
                 case "--name": name = Next(); break;
+                case "--db": db = Next(); break;
+                case "--broker": broker = Next(); break;
+                case "--architecture" or "-a": architecture = Next(); break;
+                case "--to": to = Next(); break;
+                case "--package-source": packages = Next(); break;
+                case "--task": task = Next(); break;
+                case "--done": (task, done) = (Next(), true); break;
+                case "--undone": (task, done) = (Next(), false); break;
+                case "--original": original = Next(); break;
+                case "--copy": copy = Next(); break;
+                case "--query": query = Next().TrimStart('?'); break;
+                case "--value":
+                    var pair = Next().Split('=', 2);
+                    values[pair[0]] = pair.Length == 2 ? pair[1] : throw new StratumException("--value es nombre=valor, p. ej. --value name=Camiseta");
+                    break;
+                case "--apply": apply = true; break;
                 case "--json": json = true; break;
                 case "--no-code": code = false; break;   // for an AI: the places, without the lines
                 case "--save": save = true; break;
@@ -76,6 +109,32 @@ internal static class AdoptCommand
                 AdoptStore.Remove(path, one);
                 output.WriteLine($"✔ Quitada la lectura de {one}. El sistema leído no se ha tocado.");
                 return 0;
+
+            case ["copy", var one, var which]:
+                var read = AdoptStore.WithAccepted(AdoptStore.Load(path, one));
+                var plan = AdoptCopy.Plan(read, which, new CopyChoices(name, db, broker, architecture));
+                if (apply)
+                {
+                    var root = Path.GetFullPath(path);
+                    plan = AdoptCopy.Apply(root, read, plan, to, new GenerationOptions { LocalPackageSource = packages ?? StratumPackages.LocalSource(), Team = TeamTemplates.Find(root) });
+                }
+
+                CopyOutput.Plan(plan, json, output);
+                return 0;
+
+            case ["tasks", var one, var which]:
+                if (task is not null && done is { } state)
+                {
+                    var changed = AdoptCopy.SetTask(path, one, which, task, state);
+                    output.WriteLine($"✔ {changed.Id} {(state ? "hecha" : "pendiente otra vez")}: {changed.Es}");
+                    return 0;
+                }
+
+                CopyOutput.Tasks(AdoptStore.Load(path, one), AdoptCopy.Load(path, one, which), task, code, output);
+                return 0;
+
+            case ["load" or "compare", var one, var which]:
+                return CopyOutput.Ask(path, AdoptCopy.Load(path, one, which), words[0] == "load", original, copy, query, values, output);
 
             case [var folder]:
                 var system = SystemReader.Read(folder);

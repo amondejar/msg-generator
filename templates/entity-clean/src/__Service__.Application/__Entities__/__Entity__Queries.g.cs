@@ -17,7 +17,7 @@ public sealed record {{Entity}}Dto(Guid Id, {{CommandParameters}}, DateTimeOffse
     /// <summary>Version of the aggregate (optimistic concurrency): the API's ETag.</summary>
     public string? RowVersion { get; init; }
 
-    public static {{Entity}}Dto From({{Entity}} entity)
+    public static {{Entity}}Dto {{FromMethod}}({{Entity}} entity)
     {
         ArgumentNullException.ThrowIfNull(entity);
         return new(entity.Id, {{EntityArguments}}, entity.CreatedAt, entity.UpdatedAt)
@@ -43,7 +43,7 @@ public sealed partial class Get{{Entity}}Handler(I{{Entity}}Repository repositor
         ArgumentNullException.ThrowIfNull(query);
 
         var entity = await repository.GetAsync(query.Id, cancellationToken);
-        return entity is null ? null : {{Entity}}Dto.From(entity);
+        return entity is null ? null : {{Entity}}Dto.{{FromMethod}}(entity);
     }
 }
 
@@ -55,6 +55,6 @@ public sealed partial class List{{Entities}}Handler(I{{Entity}}Lister lister)
         ArgumentNullException.ThrowIfNull(query);
 
         var (items, total) = await lister.ListAsync(query, cancellationToken);
-        return new PagedResult<{{Entity}}Dto>([.. items.Select({{Entity}}Dto.From)], query.Page, query.PageSize, total);
+        return new PagedResult<{{Entity}}Dto>([.. items.Select({{Entity}}Dto.{{FromMethod}})], query.Page, query.PageSize, total);
     }
 }

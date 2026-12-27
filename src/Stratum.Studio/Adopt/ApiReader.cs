@@ -78,6 +78,7 @@ internal sealed partial class ApiReader(SystemSources sources)
             foreach (var verb in verbs)
             {
                 var written = CodeText.Argument(verb) is { } template ? [CodeText.Text(template, sources)] : own.Count > 0 ? own : [string.Empty];
+                var (request, data) = Body(method.ParameterList.Parameters);
                 foreach (var route in written.SelectMany(r => r.StartsWith('/') || r.StartsWith("~/", StringComparison.Ordinal) || prefixes.Count == 0 ? [r.TrimStart('~')] : prefixes.Select(p => p + "/" + r)))
                 {
                     var whole = Clean(route.Replace("[controller]", name, StringComparison.OrdinalIgnoreCase).Replace("[action]", method.Identifier.ValueText, StringComparison.OrdinalIgnoreCase)
@@ -85,7 +86,8 @@ internal sealed partial class ApiReader(SystemSources sources)
                     yield return new ReadEndpoint(Verbs[CodeText.NameOf(verb.Name).Replace("Attribute", string.Empty, StringComparison.Ordinal)], whole,
                         $"{type.Identifier.ValueText}.{method.Identifier.ValueText}", sources.Place(method.Identifier.GetLocation()), whole.Contains("{?}", StringComparison.Ordinal) ? Certainty.Deduced : Certainty.Sure)
                     {
-                        Request = Body(method.ParameterList.Parameters),
+                        Request = request,
+                        Body = data,
                         Response = Declared(method) ?? Answer(method.ReturnType),
                     };
                 }
@@ -139,13 +141,16 @@ internal sealed partial class ApiReader(SystemSources sources)
                 doubts.Add(new Doubt("api", $"La ruta de este endpoint se forma al arrancar: {AdoptReport.Shown(whole)}", $"The route of this endpoint is made when it starts: {AdoptReport.Shown(whole)}", CodeText.Line(member), sources.Place(member)));
             }
 
-            var (label, parameters, type) = Handler(handler);
+            var (label, parameters, type, code) = Handler(handler);
+            var (request, data) = Body(parameters);
             var declared = Produces(call);
             foreach (var v in verbs)
             {
                 yield return new ReadEndpoint(v, whole, label ?? CodeText.Method(call), sources.Place(member), whole.Contains("{?}", StringComparison.Ordinal) ? Certainty.Deduced : Certainty.Sure)
                 {
-                    Request = v is "GET" or "DELETE" ? null : Body(parameters),
+                    Request = v is "GET" or "DELETE" ? null : request,
+                    Body = v is "GET" or "DELETE" ? null : data,
+                    Code = code,
                     Response = declared ?? (type is null ? null : Answer(type)),
                 };
             }
@@ -204,30 +209,30 @@ internal sealed partial class ApiReader(SystemSources sources)
             _ => string.Empty,
         });
 
-    private (string? Label, IEnumerable<ParameterSyntax> Parameters, TypeSyntax? Returns) Handler(ExpressionSyntax handler)
+    private (string? Label, IEnumerable<ParameterSyntax> Parameters, TypeSyntax? Returns, SourcePlace? Code) Handler(ExpressionSyntax handler)
     {
         switch (handler)
         {
             case ParenthesizedLambdaExpressionSyntax lambda:
-                return (null, lambda.ParameterList.Parameters, lambda.ReturnType);
+                return (null, lambda.ParameterList.Parameters, lambda.ReturnType, null);
             case SimpleLambdaExpressionSyntax simple:
-                return (null, [simple.Parameter], null);
+                return (null, [simple.Parameter], null, null);
             case IdentifierNameSyntax or MemberAccessExpressionSyntax:
                 var info = sources.Model(handler).GetSymbolInfo(handler);
                 if ((info.Symbol ?? info.CandidateSymbols.FirstOrDefault()) is IMethodSymbol { DeclaringSyntaxReferences: [var reference, ..] } method && reference.GetSyntax() is { } syntax)
                 {
                     return syntax switch
                     {
-                        MethodDeclarationSyntax m => ($"{method.ContainingType.Name}.{method.Name}", m.ParameterList.Parameters, m.ReturnType),
-                        LocalFunctionStatementSyntax l => (method.Name, l.ParameterList.Parameters, l.ReturnType),
-                        _ => (method.Name, [], null),
+                        MethodDeclarationSyntax m => ($"{method.ContainingType.Name}.{method.Name}", m.ParameterList.Parameters, m.ReturnType, sources.Place(m.Identifier.GetLocation())),
+                        LocalFunctionStatementSyntax l => (method.Name, l.ParameterList.Parameters, l.ReturnType, sources.Place(l.Identifier.GetLocation())),
+                        _ => (method.Name, [], null, null),
                     };
                 }
 
                 break;
         }
 
-        return (null, [], null);
+        return (null, [], null, null);
     }
 
     // .Produces<Order>(200) after the endpoint.
@@ -291,7 +296,7 @@ internal sealed partial class ApiReader(SystemSources sources)
     }
 
     // ---- the body and the answer ----
-    private string? Body(IEnumerable<ParameterSyntax> parameters)
+    private (string? Name, IReadOnlyList<ReadField>? Fields) Body(IEnumerable<ParameterSyntax> parameters)
     {
         foreach (var parameter in parameters)
         {
@@ -302,19 +307,22 @@ internal sealed partial class ApiReader(SystemSources sources)
 
             if (Has(parameter, "FromBody", "FromForm"))
             {
-                return CodeText.Written(parameter.Type);
+                return Said(parameter);
             }
 
             // Without saying so, the body is the class of the system that isn't a service (what's injected has things injected in it too).
             if (sources.Model(parameter).GetTypeInfo(parameter.Type).Type is INamedTypeSymbol { TypeKind: TypeKind.Class or TypeKind.Struct, IsStatic: false, DeclaringSyntaxReferences.Length: > 0 } type
                 && !ServiceName().IsMatch(type.Name) && CodeText.Fields(type).Count > 0 && !type.InstanceConstructors.Any(c => c.Parameters.Any(p => p.Type.TypeKind == TypeKind.Interface && CodeText.Item(p.Type) is null)))
             {
-                return CodeText.Written(parameter.Type);
+                return Said(parameter);
             }
         }
 
-        return null;
+        return (null, null);
     }
+
+    private (string?, IReadOnlyList<ReadField>?) Said(ParameterSyntax parameter) =>
+        (CodeText.Written(parameter.Type!), sources.Model(parameter).GetTypeInfo(parameter.Type!).Type is INamedTypeSymbol { DeclaringSyntaxReferences.Length: > 0 } type ? CodeText.Fields(type) : null);
 
     private static bool Has(ParameterSyntax parameter, params string[] names) =>
         parameter.AttributeLists.SelectMany(l => l.Attributes).Any(a => names.Contains(CodeText.NameOf(a.Name)));

@@ -175,14 +175,14 @@ public static partial class AdoptReport
         var done = new HashSet<(string, string)>();
         foreach (var endpoint in service.Endpoints)
         {
-            if (service.Kind == ReadKind.Service && Crud(endpoint, roots) is { } crud && done.Add(crud))
+            if (service.Kind == ReadKind.Service && CrudOf(endpoint, roots) is { } crud && done.Add(crud))
             {
                 generated.Add(endpoint);
                 continue;
             }
 
             var (es, en) = endpoint.Method == "gRPC" ? ("Stratum no genera gRPC", "Stratum doesn't generate gRPC")
-                : Crud(endpoint, roots) is not null ? ("otra versión de uno que ya se genera", "another version of one that's generated")
+                : CrudOf(endpoint, roots) is not null ? ("otra versión de uno que ya se genera", "another version of one that's generated")
                 : endpoint.Method == "GET" ? ("consulta propia", "a query of its own") : ("acción propia", "an action of its own");
             hand.Add(new ByHand($"{endpoint.Method} {endpoint.Route}", es, en, endpoint.At));
         }
@@ -269,9 +269,9 @@ public static partial class AdoptReport
     }
 
     /// <summary>The entity and which of the five an endpoint is, if Stratum would generate it; null if it's something else.</summary>
-    private static (string Entity, string Verb)? Crud(ReadEndpoint endpoint, IReadOnlyList<ReadEntity> entities)
+    internal static (string Entity, string Verb)? CrudOf(ReadEndpoint endpoint, IReadOnlyList<ReadEntity> entities)
     {
-        var parts = endpoint.Route.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(p => !Version().IsMatch(p)).ToList();
+        var parts = Parts(endpoint.Route);
         var one = parts.Count > 1 && parts[^1].StartsWith('{') && parts[^1].Contains("id", StringComparison.OrdinalIgnoreCase);
         var name = one ? parts[^2] : parts.LastOrDefault();
         if (name is null || name.StartsWith('{') || parts.Take(parts.Count - (one ? 2 : 1)).Any(p => p.StartsWith('{')))
@@ -280,16 +280,18 @@ public static partial class AdoptReport
         }
 
         var verb = (endpoint.Method, one) switch { ("GET", false) => "list", ("GET", true) => "get", ("POST", false) => "create", ("PUT", _) => "update", ("DELETE", true) => "delete", _ => null };
-        if (verb is null)
-        {
-            return null;
-        }
+        return verb is null || EntityOf(name, entities) is not { } entity ? null : (entity.Name, verb);
+    }
 
-        var plain = name.Replace("-", string.Empty, StringComparison.Ordinal);
-        var entity = entities.FirstOrDefault(e => e.Name.Equals(plain, StringComparison.OrdinalIgnoreCase) || PropertyTypes.Pluralize(e.Name).Equals(plain, StringComparison.OrdinalIgnoreCase))
-            // /api/catalog/items: the items of the catalog, when it gives or takes that one.
+    /// <summary>The pieces of a route, without what goes before what it's about (api, v1).</summary>
+    internal static List<string> Parts(string route) => [.. route.Split('/', StringSplitOptions.RemoveEmptyEntries).Where(p => !Version().IsMatch(p))];
+
+    /// <summary>The entity a piece of a route is about: orders → Order; /api/catalog/items → CatalogItem.</summary>
+    internal static ReadEntity? EntityOf(string piece, IReadOnlyList<ReadEntity> entities)
+    {
+        var plain = piece.Replace("-", string.Empty, StringComparison.Ordinal);
+        return entities.FirstOrDefault(e => e.Name.Equals(plain, StringComparison.OrdinalIgnoreCase) || PropertyTypes.Pluralize(e.Name).Equals(plain, StringComparison.OrdinalIgnoreCase))
             ?? entities.FirstOrDefault(e => PropertyTypes.Pluralize(e.Name).EndsWith(plain, StringComparison.OrdinalIgnoreCase) && plain.Length > 3);
-        return entity is null ? null : (entity.Name, verb);
     }
 
     /// <summary>A route as it's shown: what isn't known, as "…".</summary>

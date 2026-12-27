@@ -26,6 +26,9 @@ internal sealed class SourceProject
 
     public bool ImplicitUsings { get; init; }
 
+    /// <summary>Its code says what may be null (nullable reference types).</summary>
+    public bool Nullable { get; init; }
+
     public IReadOnlySet<string> Packages { get; init; } = new HashSet<string>();
 
     public IReadOnlyList<string> References { get; set; } = [];
@@ -221,7 +224,7 @@ internal sealed class SystemSources
             }
 
             return done[project] = CSharpCompilation.Create(project.Name, trees, [.. Framework.Value, .. references],
-                new CSharpCompilationOptions(project.Runs ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+                new CSharpCompilationOptions(project.Runs ? OutputKind.ConsoleApplication : OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: project.Nullable ? NullableContextOptions.Enable : NullableContextOptions.Disable));
         }
 
         foreach (var project in Read)
@@ -291,6 +294,7 @@ internal sealed class SystemSources
             Framework = framework,
             Runs = runs,
             AppHost = isAppHost,
+            Nullable = (Value("Nullable") ?? Inherited("Nullable")) is "enable" or "annotations",
             ImplicitUsings = (Value("ImplicitUsings") ?? Inherited("ImplicitUsings")) is "enable" or "true",
             Packages = packages,
             Around = around.SelectMany(a => a.Descendants()).Where(e => e.Name.LocalName == "PackageReference").Select(e => e.Attribute("Include")?.Value).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase),
