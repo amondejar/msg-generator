@@ -19,11 +19,13 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
   esa copia en el Diseño, el editor que restaura los paquetes que faltan y avisos del mapa de eventos que no asustan).
 - **Leer un sistema que ya existe** y **copiar uno de sus servicios**: en la 1.4 y la 1.5 (`stratum adopt`).
 - **I6 Procesos entre servicios** e **I26 servicios que se identifican entre ellos**: en la 1.6 (`stratum process`, y un cliente de Keycloak por servicio).
+- **I29 Permisos**: roles por acción, solo lo suyo y lecturas públicas: en la 1.7 (`stratum access`).
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
+| I30 | **Una web pública con Lienzo** (`stratum web`): `<Sistema>.Web` en `/`, diseñada con [Lienzo](https://github.com/amondejar/lienzo-generator), que recibe de Stratum entidades, reglas y operaciones. Los permisos ya están (1.7); falta Lienzo 0.2 (páginas sin conexión permanente, varias páginas y bloques de datos). Con ella, el registro de clientes en Keycloak y las claves de la web fuera del contenedor. Prueba hecha: [web-publica.md](pruebas/web-publica.md). | Los dos | L |
 | I28 | **Convivir mientras se cambia**: pasar los datos de la base original a la copia, que las dos escuchen los mismos eventos y que el gateway mande cada ruta a la vieja o a la nueva. Lo siguiente a la copia (1.5). | Los dos | L |
 | I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 

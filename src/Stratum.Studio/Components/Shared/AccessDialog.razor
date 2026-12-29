@@ -1,0 +1,298 @@
+@* Who can do what with an entity (stratum.json: "access"; the CLI's "stratum access"): a row per role, a column per action. *@
+
+<Modal Title="@L($"Permisos de {Entity.Name}", $"{Entity.Name}'s permissions")"
+       Subtitle="@L("Una fila por rol y una columna por acción. Se guarda en el borrador del servicio y se aplica con el resto de cambios.", "A row per role and a column per action. It's saved in the service's draft and applied with the rest of its changes.")"
+       Error="@(attempted ? Problem : null)" Width="1120" OnSave="Save" OnClose="OnClose">
+    <div style="overflow-x: auto; flex: none">
+        <table class="access-grid" style="border-collapse: collapse; width: 100%">
+            <thead>
+                <tr>
+                    <th style="text-align: left; padding: 6px">@L("Quién", "Who")</th>
+                    @foreach (var action in Actions)
+                    {
+                        <th style="text-align: left; padding: 6px; white-space: nowrap">@ActionName(action)</th>
+                    }
+                    <th></th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in rows)
+                {
+                    <tr @key="row" style="border-top: 1px solid var(--line)" data-role="@row.Role">
+                        <td style="padding: 6px; white-space: nowrap">@(row.Role == AccessRuleSettings.SignedIn ? L("Cualquiera con sesión", "Whoever signs in") : row.Role)</td>
+                        @foreach (var action in Actions)
+                        {
+                            <td style="padding: 6px">
+                                <select aria-label="@($"{(row.Role == AccessRuleSettings.SignedIn ? L("Cualquiera con sesión", "Whoever signs in") : row.Role)}: {ActionName(action)}")" data-action="@action"
+                                        disabled="@(action == AccessActions.Read && isPublic)" value="@row.Can(action)" @onchange="e => row.Set(action, e.Value?.ToString())" style="min-width: 0; width: 100%">
+                                    <option value="">—</option>
+                                    <option value="own">@L("Lo suyo", "Theirs")</option>
+                                    <option value="all">@L("Todo", "All")</option>
+                                </select>
+                            </td>
+                        }
+                        <td style="padding: 6px; white-space: nowrap">
+                            @if (row.Role != AccessRuleSettings.SignedIn)
+                            {
+                                <button type="button" class="btn" aria-label="@L($"Quitar {row.Role}", $"Remove {row.Role}")" @onclick="() => rows.Remove(row)">@L("Quitar", "Remove")</button>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    <div class="row" style="gap: 10px; align-items: end; flex-wrap: wrap">
+        <label class="field" style="min-width: 220px">@L("Añadir un rol", "Add a role")
+            <input id="access-role" type="text" list="access-roles" placeholder="@L("empleado", "employee")" value="@newRole" @oninput="e => newRole = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <datalist id="access-roles">
+            @foreach (var role in Known.Where(k => rows.All(r => !r.Role.Equals(k, StringComparison.OrdinalIgnoreCase))))
+            {
+                <option value="@role"></option>
+            }
+        </datalist>
+        <button type="button" class="btn" @onclick="AddRole"><Icon Name="plus" Size="14" /> @L("Añadir", "Add")</button>
+        <span class="hint">@L("El nombre del rol en tu proveedor de identidad, sin espacios.", "The name of the role at your identity provider, without spaces.")</span>
+    </div>
+
+    <label class="row" style="gap: 8px; align-items: center">
+        <input id="access-public" type="checkbox" checked="@isPublic" @onchange="e => isPublic = e.Value is true" />
+        @L($"Se pueden ver sin iniciar sesión", $"They can be seen without signing in")
+    </label>
+
+    @if (AnyOwn)
+    {
+        <div class="row" style="gap: 12px; align-items: end; flex-wrap: wrap">
+            <label class="field" style="flex: 1; min-width: 260px">@L($"De quién es cada {Entity.Name}", $"Whose each {Entity.Name} is")
+                <select id="access-owner" value="@owner" @onchange="e => PickOwner(e.Value?.ToString())">
+                    <option value="">@L("Elige el campo que lo dice", "Choose the field that says it")</option>
+                    @foreach (var option in Options)
+                    {
+                        <option value="@option.Text">@OwnerName(option)</option>
+                    }
+                </select>
+            </label>
+            <label class="field" style="min-width: 240px">@L("Se compara con", "It's compared with")
+                <select id="access-claim" @bind="claim">
+                    <option value="@OwnerSettings.Email">@L("su correo (verificado)", "their address (verified)")</option>
+                    <option value="@OwnerSettings.Subject">@L("su identificador (sub)", "their id (sub)")</option>
+                    <option value="@OwnerSettings.UserName">@L("su nombre de usuario", "their user name")</option>
+                    @if (claim is not (OwnerSettings.Email or OwnerSettings.Subject or OwnerSettings.UserName))
+                    {
+                        <option value="@claim">@claim</option>
+                    }
+                </select>
+            </label>
+        </div>
+        @if (Preview is { } reached && CopyChanged(reached.Definition) is { } copy)
+        {
+            <span class="hint">@L($"La copia de {copy.Entity} no lo traía: lo traerá desde ahora. Hará falta una migración de {Definition.Service.Name} (Datos y migraciones); lo que ya había se rellena solo al arrancar.",
+                                  $"The copy of {copy.Entity} didn't bring it: it will from now on. {Definition.Service.Name} will need a migration (Data and migrations); what was already there is filled in at start-up.")</span>
+        }
+    }
+
+    @if (Preview is { } preview)
+    {
+        <div class="msg ok" style="display: block">
+            @foreach (var line in Permissions.Describe(preview.Definition, preview.Entity))
+            {
+                <div>@line</div>
+            }
+        </div>
+        @foreach (var warning in Permissions.Warnings(preview.Definition, preview.Entity))
+        {
+            <span class="step-warning">⚠ @warning</span>
+        }
+    }
+    else if (!attempted)
+    {
+        <span class="hint" role="status">@Problem</span>
+    }
+
+    @if (Entity.Access is not null)
+    {
+        <button type="button" class="btn" style="align-self: start" @onclick="() => OnSaved.InvokeAsync(Permissions.Set(Definition, Entity.Name, null))">@L("Quitar los permisos (cualquiera con sesión puede todo)", "Remove the permissions (whoever signs in can do everything)")</button>
+    }
+</Modal>
+
+@code {
+    private sealed class Row(string role)
+    {
+        private readonly Dictionary<string, string> can = new(StringComparer.Ordinal);
+
+        public string Role => role;
+
+        public string Can(string action) => can.GetValueOrDefault(action, string.Empty);
+
+        public void Set(string action, string? level) => can[action] = level is "own" or "all" ? level : string.Empty;
+    }
+
+    [Parameter, EditorRequired] public ServiceDefinition Definition { get; set; } = null!;
+
+    [Parameter, EditorRequired] public EntityDefinition Entity { get; set; } = null!;
+
+    /// <summary>The roles the rest of the system uses, to pick them.</summary>
+    [Parameter] public IReadOnlyList<string> Known { get; set; } = [];
+
+    /// <summary>The services of the system: what the other services know of the people of their copies.</summary>
+    [Parameter] public IReadOnlyList<ServiceDefinition> Around { get; set; } = [];
+
+    /// <summary>The service with the permissions (or without them) and, if they need more of a copy, with it.</summary>
+    [Parameter] public EventCallback<ServiceDefinition> OnSaved { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly List<Row> rows = [];
+    private bool isPublic;
+    private string owner = string.Empty;
+    private string claim = OwnerSettings.Email;
+    private string newRole = string.Empty;
+    private bool attempted;
+    private ServiceDefinition? reaching;
+
+    private IReadOnlyList<string> Actions => Permissions.Actions(Definition, Entity);
+
+    private IReadOnlyList<Permissions.OwnerOption> Options => reaching is null ? [] : Permissions.OwnerOptions(reaching, Entity);
+
+    private bool AnyOwn => rows.Any(r => Actions.Any(a => r.Can(a) == "own" && !(isPublic && a == AccessActions.Read)));
+
+    protected override void OnInitialized()
+    {
+        reaching = Permissions.Reaching(Definition, Entity, Around);
+        rows.Add(new Row(AccessRuleSettings.SignedIn));
+        foreach (var action in Actions)
+        {
+            var rule = Permissions.Effective(Entity, action);
+            isPublic |= rule.IsPublic;
+            foreach (var (roles, level) in new[] { (rule.All, "all"), (rule.Own, "own") })
+            {
+                foreach (var role in roles ?? [])
+                {
+                    var row = rows.FirstOrDefault(r => r.Role.Equals(role, StringComparison.OrdinalIgnoreCase));
+                    if (row is null)
+                    {
+                        rows.Add(row = new Row(role));
+                    }
+
+                    row.Set(action, level);
+                }
+            }
+        }
+
+        if (Entity.Access?.Owner is { } current)
+        {
+            (owner, claim) = (current.Match is null ? current.Property : $"{current.Property}.{current.Match}", current.Claim);
+        }
+        else if (Options.FirstOrDefault(o => o.Claim == OwnerSettings.Email) is { } likely)
+        {
+            (owner, claim) = (likely.Text, likely.Claim);
+        }
+    }
+
+    // The first role takes everything from "whoever signs in": that's what one comes here for. The next ones start with nothing.
+    private void AddRole()
+    {
+        var role = newRole.Trim();
+        if (role.Length == 0 || rows.Any(r => r.Role.Equals(role, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        var row = new Row(role);
+        var everyone = rows[0];
+        if (rows.Count == 1 && Actions.Any(a => everyone.Can(a) == "all"))
+        {
+            foreach (var action in Actions.Where(a => everyone.Can(a) == "all"))
+            {
+                row.Set(action, "all");
+                everyone.Set(action, null);
+            }
+        }
+
+        rows.Add(row);
+        newRole = string.Empty;
+    }
+
+    private void PickOwner(string? value)
+    {
+        owner = value ?? string.Empty;
+        claim = Options.FirstOrDefault(o => o.Text == owner)?.Claim ?? claim;
+    }
+
+    private ServiceDefinition Build()
+    {
+        var definition = AnyOwn && owner.Length > 0 ? Permissions.SetOwner(Definition, Entity.Name, owner, claim, Around) : Definition;
+        return Permissions.Set(definition, Entity.Name, new AccessSettings
+        {
+            Owner = AnyOwn && owner.Length > 0 ? ServicePlanner.FindEntity(definition, Entity.Name).Access!.Owner : null,
+            Rules = [.. Actions.Select(a => new AccessRuleSettings
+            {
+                Action = a,
+                Public = isPublic && a == AccessActions.Read ? true : null,
+                All = [.. rows.Where(r => r.Can(a) == "all").Select(r => r.Role)],
+                Own = [.. rows.Where(r => r.Can(a) == "own").Select(r => r.Role)],
+            })],
+        });
+    }
+
+    private ReplicaDefinition? CopyChanged(ServiceDefinition updated) =>
+        (updated.Replicas ?? []).FirstOrDefault(r => (Definition.Replicas ?? []).Any(c => c.Entity == r.Entity && c.Service == r.Service && c.Properties.Count != r.Properties.Count));
+
+    private (ServiceDefinition Definition, EntityDefinition Entity)? Preview => Try(out _);
+
+    private string? Problem
+    {
+        get
+        {
+            Try(out var problem);
+            return problem;
+        }
+    }
+
+    private (ServiceDefinition Definition, EntityDefinition Entity)? Try(out string? problem)
+    {
+        problem = AnyOwn && owner.Length == 0 ? L($"Falta elegir qué campo dice de quién es cada {Entity.Name}.", $"Choose which field says whose each {Entity.Name} is.") : null;
+        if (problem is not null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var updated = Build();
+            return (updated, ServicePlanner.FindEntity(updated, Entity.Name));
+        }
+        catch (StratumException e)
+        {
+            problem = e.Message;
+            return null;
+        }
+    }
+
+    private async Task Save()
+    {
+        attempted = true;
+        if (Preview is { } preview)
+        {
+            await OnSaved.InvokeAsync(preview.Definition);
+        }
+    }
+
+    private static string ActionName(string action) => action switch
+    {
+        AccessActions.Read => L("Ver", "See"), AccessActions.Create => L("Crear", "Create"), AccessActions.Update => L("Modificar", "Change"), AccessActions.Delete => L("Borrar", "Delete"), _ => action,
+    };
+
+    private string OwnerName(Permissions.OwnerOption option)
+    {
+        if (option.Match is null)
+        {
+            return option.Text;
+        }
+
+        var target = Replicas.LinkReferences(reaching!).Entities.First(e => e.Name == Entity.Name).Properties.First(p => p.Name == option.Property);
+        return L($"el {option.Match} de su {target.References ?? target.ReplicaOf} ({option.Property})", $"the {option.Match} of its {target.References ?? target.ReplicaOf} ({option.Property})");
+    }
+}

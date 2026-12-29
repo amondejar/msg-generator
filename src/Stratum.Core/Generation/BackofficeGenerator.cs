@@ -198,6 +198,20 @@ public static partial class BackofficeGenerator
             model["audit"] = true;
         }
 
+        if (entity.Access is not null)
+        {
+            // Who can do each thing, for the page to show each one what's theirs (the services check it anyway); the history, who can change them all.
+            var access = new JsonObject();
+            foreach (var action in Permissions.Actions(service.Definition, entity))
+            {
+                var rule = Permissions.Effective(entity, action);
+                access[action] = new JsonArray([.. (rule.IsPublic ? [AccessRuleSettings.SignedIn] : (rule.All ?? []).Concat(rule.Own ?? [])).Select(r => (JsonNode)r)]);
+            }
+
+            access["history"] = new JsonArray([.. (Permissions.Effective(entity, AccessActions.Update).All ?? []).Select(r => (JsonNode)r)]);
+            model["access"] = access;
+        }
+
         if (entity.Lifecycle is { } lifecycle)
         {
             model["lifecycle"] = new JsonObject

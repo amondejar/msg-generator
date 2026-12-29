@@ -252,6 +252,7 @@ public static class ServicePlanner
             {
                 Properties = parsed,
                 Backoffice = entity.Backoffice?.Renamed(renamed),
+                Access = Permissions.Follow(entity.Access, renamed),
                 Lifecycle = entity.Lifecycle is { } lifecycle && renamed.TryGetValue(lifecycle.Property, out var renamedState) ? lifecycle with { Property = renamedState } : entity.Lifecycle,
             } : e)],
             PendingRenames = pending.Count == 0 ? null : pending,
@@ -438,6 +439,7 @@ public static class ServicePlanner
             Entities = [.. current.Entities.Select(e => e == entity ? e with
             {
                 Operations = operations is { Count: > 0 } ? operations : null,
+                Access = Permissions.Follow(e.Access, operations: names),
                 Lifecycle = e.Lifecycle is { } lifecycle ? lifecycle with { Transitions = [.. lifecycle.Transitions.Where(t => names.Contains(t.Operation))] } : null,
             } : e)],
         };
@@ -519,6 +521,7 @@ public static class ServicePlanner
             Entities = [.. current.Entities.Select(e => e == entity ? e with
             {
                 Operations = remaining.Count == 0 ? null : remaining,
+                Access = Permissions.Follow(e.Access, operations: remaining.Select(o => o.Name).ToHashSet(StringComparer.Ordinal)),
                 Lifecycle = e.Lifecycle is { } lifecycle ? lifecycle with { Transitions = [.. lifecycle.Transitions.Where(t => t.Operation != operation.Name)] } : null,
             } : e)],
         };
@@ -1196,6 +1199,14 @@ public static class ServicePlanner
         {
             var around = system ?? SystemAround(directory);
             warnings.AddRange(changed.SelectMany(p => Flows.Warnings(updated, p, around).Select(w => $"Proceso {p.Name}: {w}")));
+        }
+
+        // The roles the permissions name for the first time: the system's Keycloak gets them with the AppHost.
+        if (Permissions.Roles([updated]).Except(Permissions.Roles([current]), StringComparer.OrdinalIgnoreCase).ToList() is { Count: > 0 } roles)
+        {
+            warnings.Add(IdentityGenerator.UsedAround(directory)
+                ? $"Roles nuevos: {string.Join(", ", roles)}. Regenera el AppHost (stratum aspire, o en Ejecutar) para que el Keycloak local los tenga. En el que ya está desplegado los crea el despliegue desde GitHub; a tus usuarios se los das tú en su consola (Users → Role mapping)."
+                : $"Roles nuevos: {string.Join(", ", roles)}. Créalos en tu proveedor de identidad con ese nombre y dáselos a quien le toque.");
         }
 
         warnings.AddRange(CheckReferences(directory, current, updated));

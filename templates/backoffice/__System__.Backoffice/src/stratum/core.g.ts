@@ -19,6 +19,32 @@ export function findEntity(model: SystemModel, key: string): EntityContext | nul
 }
 
 /** The URL of an entity's pages: "/orders/orders". */
+/** The model as the user with these roles sees it: without the buttons of what the services would refuse them. */
+export function forRoles(model: SystemModel, roles: string[] | undefined): SystemModel {
+  if (!roles) return model;
+  const mine = new Set(roles.map((role) => role.toLowerCase()));
+  return {
+    ...model,
+    services: model.services.map((service) => ({
+      ...service,
+      entities: service.entities.map((entity) => {
+        const access = entity.access;
+        if (!access) return entity;
+        const can = (action: string) => (access[action] ?? []).some((role) => role === "*" || mine.has(role.toLowerCase()));
+        return {
+          ...entity,
+          can: { read: can("read"), create: can("create"), update: can("update"), delete: can("delete") },
+          operations: entity.operations.filter((operation) => can(operation.name)),
+          audit: entity.audit && can("history"),
+        };
+      }),
+    })),
+  };
+}
+
+/** The entities of a service the user can see (the rest are still in the model: others refer to them). */
+export const seenEntities = (service: ServiceModel): EntityModel[] => service.entities.filter((entity) => entity.can?.read !== false);
+
 export const entityPath = (service: ServiceModel, entity: EntityModel): string => `/${service.key}/${entity.route}`;
 
 export const field = (entity: EntityModel, name: string): FieldModel | undefined => entity.fields.find((f) => f.name === name);

@@ -3,7 +3,7 @@
 //   Your changes go in src/custom (title, pages of yours, pages of an entity, cells and fields).
 // </auto-generated>
 import { useEffect, useMemo, useState } from "react";
-import { entityPath } from "./core.g";
+import { entityPath, forRoles, seenEntities } from "./core.g";
 import { http, whenUnauthorized } from "./http.g";
 import { t } from "./i18n.g";
 import { DetailPage, FormPage, ListPage, type Ctx } from "./pages.g";
@@ -13,6 +13,7 @@ import type { Customizations, SystemModel } from "./types.g";
 
 interface User {
   name?: string | null;
+  roles?: string[];
 }
 
 type Session = { state: "checking" } | { state: "in"; user: User | null } | { state: "out" } | { state: "error"; message: string };
@@ -72,6 +73,8 @@ function useSession(login: boolean): Session {
 export function Backoffice({ model, custom }: { model: SystemModel; custom: Customizations }) {
   const [redirecting] = useState(throughTheGateway);
   const session = useSession(model.login && !redirecting);
+  const roles = session.state === "in" ? session.user?.roles : undefined;
+  const mine = useMemo(() => forRoles(model, roles), [model, roles]);
   const title = custom.title ?? `${model.system} · Backoffice`;
   useEffect(() => {
     document.title = title;
@@ -105,7 +108,7 @@ export function Backoffice({ model, custom }: { model: SystemModel; custom: Cust
 
   return (
     <Toasts>
-      <Shell model={model} custom={custom} title={title} user={session.user} />
+      <Shell model={mine} custom={custom} title={title} user={session.user} />
     </Toasts>
   );
 }
@@ -119,10 +122,10 @@ function Shell({ model, custom, title, user }: { model: SystemModel; custom: Cus
       <aside className={`bo-nav${menu ? " bo-open" : ""}`}>
         <Link className="bo-brand" to="/">{title}</Link>
         <nav>
-          {model.services.map((service) => (
+          {model.services.filter((service) => seenEntities(service).length > 0).map((service) => (
             <div key={service.key} className="bo-nav-group">
               <div className="bo-nav-title">{service.label}</div>
-              {service.entities.map((entity) => {
+              {seenEntities(service).map((entity) => {
                 const path = entityPath(service, entity);
                 const active = location.path === path || location.path.startsWith(`${path}/`);
                 return <Link key={entity.key} to={path} className={active ? "bo-active" : undefined} aria-current={active ? "page" : undefined}>{entity.label}</Link>;
@@ -207,11 +210,11 @@ function Home({ model }: { model: SystemModel }) {
       <header className="bo-page-head"><h1>{model.system}</h1></header>
       {model.services.length === 0 ? <p className="bo-empty">{t("El sistema no tiene entidades todavía.", "The system has no entities yet.")}</p> : null}
       <div className="bo-home">
-        {model.services.map((service) => (
+        {model.services.filter((service) => seenEntities(service).length > 0).map((service) => (
           <div key={service.key} className="bo-card">
             <h2>{service.label}</h2>
             <ul>
-              {service.entities.map((entity) => (
+              {seenEntities(service).map((entity) => (
                 <li key={entity.key}>
                   <Link to={entityPath(service, entity)}>{entity.label}</Link>
                   <Count api={entity.api} />

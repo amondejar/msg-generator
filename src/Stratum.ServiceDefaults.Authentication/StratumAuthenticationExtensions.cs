@@ -24,6 +24,12 @@ public sealed class StratumAuthOptions
     /// "stratum identity keycloak" in "aspire run" (the AppHost sets it).
     /// </summary>
     public bool RequireHttpsMetadata { get; init; } = true;
+
+    /// <summary>
+    /// The user's email counts although the token doesn't say it is verified (a provider without email_verified where nobody can
+    /// register with somebody else's address). By default, only with email_verified: true.
+    /// </summary>
+    public bool TrustEmail { get; init; }
 }
 
 public static class StratumAuthenticationExtensions
@@ -50,6 +56,7 @@ public static class StratumAuthenticationExtensions
                 jwt.MapInboundClaims = false;
             });
 
+        builder.Services.AddScoped<AccessScope>();   // what each request can see (Access.cs)
         builder.Services.AddAuthorizationBuilder()
             .SetFallbackPolicy(new AuthorizationPolicyBuilder().RequireAuthenticatedUser().Build());
 

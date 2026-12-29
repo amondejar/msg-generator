@@ -9,7 +9,7 @@ using ModelContextProtocol.Server;
 // @stratum:if publishEvents
 using Stratum.Messaging;
 // @stratum:end
-// @stratum:if entityCache
+// @stratum:if entityCacheOrAccess
 using Stratum.ServiceDefaults;
 // @stratum:end
 
@@ -29,15 +29,18 @@ public static partial class {{Entity}}Endpoints
         // @stratum:if cached
         EntityCache cache,
         // @stratum:end
+        // @stratum:if ownRows
+        AccessScope access,
+        // @stratum:end
         [Description("Page, from 1.")] int? page,
         [Description("Items per page.")] int? pageSize, {{McpListFilterParameters}}
         [Description("Sort by: {{SortFieldsText}}; \"-\" in front for descending (optional).")] string? sort,
         [Description("Text to look for in {{SearchFieldsText}}, ignoring case (optional).")] string? search,
         CancellationToken cancellationToken) =>
         // @stratum:if cached
-        McpResults.ToJson(await List(db, cache, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        McpResults.ToJson(await List(db, cache{{OwnCallArgument}}, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
         // @stratum:else
-        McpResults.ToJson(await List(db, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
+        McpResults.ToJson(await List(db{{OwnCallArgument}}, page, pageSize{{ListFilterArguments}}, sort, search, cancellationToken));
         // @stratum:end
 
     [McpServerTool(Name = "get_{{entity_snake}}", Title = "Get a {{Entity}}", ReadOnly = true, Idempotent = true, OpenWorld = false)]

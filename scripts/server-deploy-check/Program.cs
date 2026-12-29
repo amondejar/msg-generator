@@ -38,7 +38,7 @@ Check(passwords.Count > 0 && passwords.All(p => p.Value == server.Secret($"user-
 // The services that sign in to read others: their secrets are the server's, and clients.sh makes them in a Keycloak that had its realm already.
 var own = clients.Where(c => c.Key.StartsWith(realm["realm"]!.GetValue<string>() + "-service-", StringComparison.Ordinal)).ToList();
 var script = Path.Combine(appHost, ".deploy", "clients.sh");
-Check(own.All(c => c.Value["secret"]?.GetValue<string>() == server.Secret(c.Key) && File.Exists(Path.Combine(appHost, ".deploy", "clients", c.Key + ".json"))) && File.Exists(script) == own.Count > 0,
+Check(own.All(c => c.Value["secret"]?.GetValue<string>() == server.Secret(c.Key) && File.Exists(Path.Combine(appHost, ".deploy", "clients", c.Key + ".json"))) && (own.Count == 0 || File.Exists(script)),
     $"the clients of the services ({own.Count}) have the server's secrets, and the script that makes them");
 if (own.Count > 0)
 {
@@ -46,6 +46,14 @@ if (own.Count > 0)
     Check(text.StartsWith("#!/usr/bin/env bash\n", StringComparison.Ordinal) && !text.Contains('\r') && text.Contains($"-r {realm["realm"]!.GetValue<string>()} ", StringComparison.Ordinal)
           && own.All(c => !text.Contains(server.Secret(c.Key), StringComparison.Ordinal)), "the script is for this realm and has no secret in it");
 }
+
+// The roles of the permissions (stratum access), with the users that have each one in the realm: clients.sh makes the ones that aren't there.
+var roles = ((realm["roles"] as JsonObject)?["realm"] as JsonArray ?? []).OfType<JsonObject>().Select(r => r["name"]!.GetValue<string>()).ToList();
+var listed = File.ReadAllLines(Path.Combine(appHost, ".deploy", "roles.txt"));
+Check(listed.Select(l => l.Split(' ')[0]).SequenceEqual(roles) && (roles.Count == 0 || File.Exists(script))
+      && realm["users"]!.AsArray().OfType<JsonObject>().All(u => (u["realmRoles"] as JsonArray ?? []).Select(r => r!.GetValue<string>()).Where(roles.Contains)
+          .All(r => listed.Single(l => l.Split(' ')[0] == r).Split(' ').Skip(1).Contains(u["username"]!.GetValue<string>()))),
+    $"the roles of the permissions ({roles.Count}) and who has them, for a Keycloak that is already running");
 
 var admin = server.Secret("keycloak-admin");
 var again = new StratumServer(builder, "https://1-2-3-4.sslip.io");

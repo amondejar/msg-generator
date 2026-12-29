@@ -60,7 +60,7 @@ public static partial class EntityCodeGen
                 $"    public {PropertyTypes.EntityCSharp(p)} {p.Name} {{ get; set; }}{PropertyTypes.EntityInitializer(p, types)}")),
             ["PropertyConfigurations"] = string.Join("\n", props.Select(p => Configuration(p, entity, types, definition?.UsesMongo == true)).Where(l => l.Length > 0)
                 .Concat(props.Where(ValueRules.IsUnique).Select(p => $"        builder.HasIndex(e => e.{p.Name}).IsUnique(){(definition?.UsesMongo == true ? OnlyWithValue(p) : string.Empty)};   // no two rows with the same one"))),
-            ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}")),
+            ["RequestParameters"] = string.Join(",\n", props.Select(p => $"    {ValidationAttributes(PropertyTypes.Flat(p.Name == AccessCodeGen.OptionalOwner(entity) ? p with { Nullable = true } : p, types))}{PropertyTypes.ApiCSharp(p, types)} {p.Name}")),
             ["ResponseParameters"] = string.Join("\n", props.Select(p => $"    {PropertyTypes.ApiCSharp(p, types)} {p.Name},")),
             ["ResponseArguments"] = string.Join("\n", props.Select(p => $"            {PropertyTypes.ToApi(p, $"entity.{p.Name}", types)},")),
             ["SameDataAssertions"] = string.Join("\n", props.Select(p => $"        Assert.Equal(expected.{p.Name}, actual.{p.Name});")),
@@ -236,7 +236,7 @@ public static partial class EntityCodeGen
             ["LifecycleCreateGuard"] = LifecycleGuard(definition, entity, create: true),
             ["LifecycleUpdateGuard"] = LifecycleGuard(definition, entity, create: false),
             ["OperationMaps"] = string.Join("\n", operations.Select(o =>
-                $"        group.MapPost(\"/{{id:guid}}/{Kebab(o.Name)}\", {o.Name}).WithName(\"{o.Name}{entity.Name}\");")),
+                $"        group.MapPost(\"/{{id:guid}}/{Kebab(o.Name)}\", {o.Name}).WithName(\"{o.Name}{entity.Name}\"){AccessCodeGen.OfOperation(entity, o.Name)};")),
             ["OperationEndpoints"] = string.Join("\n\n", operations.Select(o =>
                 $"    private static async Task<Results<NoContent, NotFound>> {o.Name}(\n        Guid id,\n" +
                 (o.Parameters.Count > 0 ? $"        {o.Name}{entity.Name}Request request,\n" : string.Empty) +

@@ -207,7 +207,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "processes", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "processes", "access", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
@@ -625,14 +625,56 @@ try {
     check(!existsSync(file), "it's written before applying");
     await page.locator(".msg.ok a[href=apply]").click();
     await button("Aplicar al repositorio").click();
-    await until(() => existsSync(file), "its code isn't there");
-    check(read(join(sales, "stratum.json")).includes('"limit": "30m"') && read(file).includes('PerformCancel("No se ha pagado")'), "the model or the code don't say it");
+    await until(() => existsSync(file) && read(join(sales, "stratum.json")).includes('"limit": "30m"'), "its code isn't there, or the model doesn't say it");   // stratum.json is the last one
+    check(read(file).includes('PerformCancel("No se ha pagado")'), "the model or the code don't say it");
     await open("processes");
     await page.getByRole("tab", { name: "En marcha" }).click();
     await page.getByText("No está arrancado").waitFor();
     await page.getByRole("tab", { name: "Definidos" }).click();
     await button("Quitar").click();
     await page.getByText("OrderProcess se quita de Sales").waitFor();
+    await page.locator(".msg.ok a[href=apply]").click();
+    await button("Aplicar al repositorio").click();
+    await until(() => !existsSync(file), "its code is still there");
+  });
+
+  await step("permissions: a role with everything, another only with its own, and out again", async () => {
+    const sales = join(system, "sales");
+    const file = join(sales, "src", "Sales.Api", "Features", "Orders", "OrderAccess.g.cs");
+    await open("");
+    await open("access");
+    const card = page.locator("[data-access=Order]").first();
+    await card.getByRole("button", { name: "Dar permisos" }).click();
+    const dialog = page.locator(".modal").last();
+    const add = async (role) => {
+      await dialog.locator("#access-role").fill(role);
+      await dialog.getByRole("button", { name: "Añadir", exact: true }).click();
+      await dialog.locator(`tr[data-role=${role}]`).waitFor();
+    };
+    const level = (role, action) => dialog.locator(`tr[data-role=${role}] select[data-action=${action}]`);
+    await add("empleado");
+    check(await level("empleado", "delete").inputValue() === "all", "the first role doesn't get everything");
+    await add("cliente");
+    check(await level("cliente", "read").inputValue() === "", "the second role starts with something");
+    await level("cliente", "read").selectOption("own");
+    await dialog.locator("#access-owner").waitFor();
+    const field = await dialog.locator("#access-owner").evaluate((e) => [...e.options].map((o) => o.value).filter(Boolean)[0]);
+    check(field, "nothing can say whose an order is");
+    await dialog.locator("#access-owner").selectOption(field);
+    await until(async () => (await dialog.innerText()).includes("ver: empleado; cliente (solo lo suyo)"), "it doesn't say what it will do");
+    await dialog.locator(".btn-primary").click();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByText("Los permisos de Order están en el borrador de Sales").waitFor();
+    check(!existsSync(file), "it's written before applying");
+    await page.locator(".msg.ok a[href=apply]").click();
+    await button("Aplicar al repositorio").click();
+    await until(() => existsSync(file) && read(join(sales, "stratum.json")).includes('"auth": true'), "its code or the sign-in aren't there");   // stratum.json is the last one
+    check(read(file).includes('Read { get; } = new() { All = ["empleado"], Own = ["cliente"] }'), `the code doesn't say it: ${read(file)}`);
+    await open("access");
+    await card.getByRole("button", { name: "Cambiar" }).click();
+    check(await level("cliente", "read").inputValue() === "own", "it isn't read back");
+    await dialog.getByRole("button", { name: /^Quitar los permisos/ }).click();
+    await dialog.waitFor({ state: "detached" });
     await page.locator(".msg.ok a[href=apply]").click();
     await button("Aplicar al repositorio").click();
     await until(() => !existsSync(file), "its code is still there");

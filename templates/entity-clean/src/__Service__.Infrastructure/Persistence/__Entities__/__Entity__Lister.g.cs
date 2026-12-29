@@ -17,7 +17,7 @@ internal sealed class {{Entity}}Lister({{Service}}DbContext db) : I{{Entity}}Lis
     public async Task<(IReadOnlyList<{{Entity}}> Items, int Total)> ListAsync(List{{Entities}} query, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
-        IQueryable<{{Entity}}> rows = db.{{Entities}}{{ListQueryFilters}};
+        IQueryable<{{Entity}}> rows = db.{{Entities}}{{ListQueryFilters}};{{OwnQueryFilter}}
         // @stratum:if searchable
         if (!string.IsNullOrWhiteSpace(query.Search))
         {

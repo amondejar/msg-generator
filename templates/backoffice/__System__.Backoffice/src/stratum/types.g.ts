@@ -50,6 +50,10 @@ export interface EntityModel {
   operations: OperationModel[];
   /** Its changes are recorded ("stratum entity audit"): GET {api}/{id}/history. */
   audit?: boolean;
+  /** Who can do each thing ("stratum access"): its roles per action (read, create, update, delete, Confirm...); "*": whoever signs in. */
+  access?: Record<string, string[]>;
+  /** What the signed-in user can do, from their roles (forRoles). Nothing here: everything. The services check it anyway. */
+  can?: { read: boolean; create: boolean; update: boolean; delete: boolean };
   /** Its state machine (clean-ddd "lifecycle"): the field that is its state and what each operation needs and does. */
   lifecycle?: LifecycleModel;
 }

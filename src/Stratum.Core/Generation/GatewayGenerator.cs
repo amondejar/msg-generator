@@ -156,7 +156,7 @@ public static partial class GatewayGenerator
     /// <summary>Creates or updates the gateway project; returns the notes for the user (routes left out).</summary>
     internal static IReadOnlyList<string> Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, string mode, List<string> created, List<string> updated, MonolithLayout? layout = null,
-        bool backoffice = false)
+        bool backoffice = false, IReadOnlyList<string>? backofficeRoles = null)
     {
         var monolith = layout is not null;
         var modules = layout?.Modules(services) ?? [];
@@ -187,6 +187,7 @@ public static partial class GatewayGenerator
                 .Select(s => $"        [\"{s.ResourceName}\"] = \"https+http://{s.ResourceName}\",")),
             ["GatewayEntityRoutes"] = string.Join("\n", routes.Select(r => $"        (\"{r.Route}\", \"{r.Service.ResourceName}\"),")),
             ["GatewayInProcessEvents"] = layout?.InProcessEvents(services) != false ? "true" : "false",
+            ["BackofficeRoles"] = string.Join(", ", (backofficeRoles ?? []).Select(r => $"\"{r}\"")),
             ["GatewayModules"] = string.Join("\n", modules.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s =>
                 $"        new(\"{s.ResourceName}\", () => typeof(global::{s.Name}.Api.ServiceOptions).Assembly, " +
                 $"{ServiceName.DevPort(s.Name).ToString(CultureInfo.InvariantCulture)}, {(ModuleDatabase(appHostName, s) is { } database ? $"\"{database}\"" : "null")}),")),
@@ -198,6 +199,7 @@ public static partial class GatewayGenerator
                 "bff" => forMode == Bff,
                 "monolith" => monolith,
                 "backoffice" => backoffice,
+                "backofficeRoles" => backoffice && backofficeRoles is { Count: > 0 },
                 _ => throw new StratumException($"Condición desconocida '{feature}' en la plantilla gateway/{file.Path}."),
             }, $"gateway/{file.Path}");
 

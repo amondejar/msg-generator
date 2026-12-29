@@ -7,7 +7,7 @@ using {{Service}}.Application;
 using {{Service}}.Application.{{Entities}};
 using Microsoft.AspNetCore.Http.HttpResults;
 using Stratum.Ddd;
-// @stratum:if cached
+// @stratum:if cachedOrAccess
 using Stratum.ServiceDefaults;
 // @stratum:end
 // @stratum:if audited
@@ -30,27 +30,27 @@ public static partial class {{Entity}}Endpoints
         ArgumentNullException.ThrowIfNull(api);
 
         // ETag / If-Match: optimistic concurrency of every endpoint of the group (Concurrency.g.cs).
-        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}").AddEndpointFilter(Concurrency.Filter);
+        var group = api.MapGroup("/{{entities-kebab}}").WithTags("{{Entities}}").AddEndpointFilter(Concurrency.Filter){{AllowGroup}};
 
-        group.MapGet(string.Empty, List).WithName("List{{Entities}}")
+        group.MapGet(string.Empty, List).WithName("List{{Entities}}"){{AllowList}}
             .WithSummary("List {{Entities}}")
             .WithDescription("Pages of {{Entities}} (page from 1, pageSize up to 100). sort: {{SortFieldsText}} (\"-\" in front: descending; without it, oldest first). search: text in {{SearchFieldsText}}, ignoring case.");
-        group.MapGet("/{id:guid}", Get).WithName("Get{{Entity}}")
+        group.MapGet("/{id:guid}", Get).WithName("Get{{Entity}}"){{AllowGet}}
             .WithSummary("Get a {{Entity}}")
             .WithDescription("Returns the {{Entity}} with that id, or 404.");
-        group.MapPost(string.Empty, Create).WithName("Create{{Entity}}")
+        group.MapPost(string.Empty, Create).WithName("Create{{Entity}}"){{AllowCreate}}
             .WithSummary("Create a {{Entity}}")
             .WithDescription("Creates a {{Entity}}: 201 with its Location, or 400 with the validation errors.")
             .ProducesValidationProblem();
-        group.MapPut("/{id:guid}", Update).WithName("Update{{Entity}}")
+        group.MapPut("/{id:guid}", Update).WithName("Update{{Entity}}"){{AllowUpdate}}
             .WithSummary("Replace a {{Entity}}")
             .WithDescription("Replaces all the data of the {{Entity}} (lists included): 204, 400 or 404.")
             .ProducesValidationProblem();
-        group.MapDelete("/{id:guid}", Delete).WithName("Delete{{Entity}}")
+        group.MapDelete("/{id:guid}", Delete).WithName("Delete{{Entity}}"){{AllowDelete}}
             .WithSummary("Delete a {{Entity}}")
             .WithDescription("Deletes the {{Entity}}: 204, or 404 when it doesn't exist.");
         // @stratum:if audited
-        group.MapGet("/{id:guid}/history", History).WithName("Get{{Entity}}History")
+        group.MapGet("/{id:guid}/history", History).WithName("Get{{Entity}}History"){{AllowHistory}}
             .WithSummary("History of a {{Entity}}")
             .WithDescription("Who changed it and when, newest first (up to 200): Created, Updated with each field before and after, Deleted.");
         // @stratum:end
@@ -73,7 +73,7 @@ public static partial class {{Entity}}Endpoints
     // @stratum:if cached
     private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
         IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,
-        EntityCache cache,
+        EntityCache cache,{{OwnParameterLine}}
         int? page,
         int? pageSize,{{ListFilterParameterLines}}
         string? sort,
@@ -88,9 +88,9 @@ public static partial class {{Entity}}Endpoints
         var (p, size) = PagedResponse<{{Entity}}Response>.Normalize(page, pageSize);
 
         // Cached (stratum.json: cache) per page and query; forgotten when any {{Entity}} is saved.
-        return TypedResults.Ok(await cache.GetOrCreateAsync<{{Entity}}, PagedResponse<{{Entity}}Response>>($"list:{string.Join('|', new object?[] { p, size{{ListFilterArguments}}, sort, search })}", async ct =>
+        return TypedResults.Ok(await cache.GetOrCreateAsync<{{Entity}}, PagedResponse<{{Entity}}Response>>($"list:{string.Join('|', new object?[] { p, size{{ListFilterArguments}}, sort, search{{OwnCacheKey}} })}", async ct =>
         {
-            var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search), ct);
+            var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search{{OwnArgument}}), ct);
             return new PagedResponse<{{Entity}}Response>([.. result.Items.Select({{Entity}}Response.{{FromMethod}})], result.Page, result.PageSize, result.Total);
         }, cancellationToken));
     }
@@ -109,7 +109,7 @@ public static partial class {{Entity}}Endpoints
     }
     // @stratum:else
     private static async Task<Results<Ok<PagedResponse<{{Entity}}Response>>, ValidationProblem>> List(
-        IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,
+        IQueryHandler<List{{Entities}}, PagedResult<{{Entity}}Dto>> handler,{{OwnParameterLine}}
         int? page,
         int? pageSize,{{ListFilterParameterLines}}
         string? sort,
@@ -122,7 +122,7 @@ public static partial class {{Entity}}Endpoints
         }
 
         var (p, size) = PagedResponse<{{Entity}}Response>.Normalize(page, pageSize);
-        var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search), cancellationToken);
+        var result = await handler.HandleAsync(new List{{Entities}}(p, size{{ListFilterArguments}}, Sort: sort, Search: search{{OwnArgument}}), cancellationToken);
 
         return TypedResults.Ok(new PagedResponse<{{Entity}}Response>(
             [.. result.Items.Select({{Entity}}Response.{{FromMethod}})], result.Page, result.PageSize, result.Total));

@@ -1,0 +1,190 @@
+@page "/access"
+@implements IDisposable
+@inject StudioState State
+
+<PageTitle>@L("Permisos", "Permissions") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Permisos", "Permissions")</h1>
+        <p class="lead">@L("Quién puede hacer qué: un empleado, todo; un cliente, solo lo suyo; y lo que se ve sin iniciar sesión. Lo comprueba cada servicio, llame quien llame. Mientras una entidad no tiene permisos, quien inicia sesión puede todo.",
+                           "Who can do what: an employee, everything; a customer, only what's theirs; and what is seen without signing in. Each service checks it, whoever calls. While an entity has no permissions, whoever signs in can do everything.")</p>
+    </div>
+
+    @if (message is not null)
+    {
+        <div class="msg @(messageOk ? "ok" : "warn")" role="status">
+            <span>@message&nbsp;@if (messageOk && draft) { <a href="apply">@L("Revisar y aplicar", "Review and apply")</a> }</span>
+        </div>
+    }
+
+    @if (hasBackoffice)
+    {
+        <section class="card stack" style="gap: 10px" aria-label="Backoffice">
+            <div class="row" style="gap: 12px; align-items: end; flex-wrap: wrap">
+                <label class="field" style="flex: 1; min-width: 240px">@L("Quién entra en el backoffice", "Who enters the backoffice")
+                    <input id="backoffice-roles" type="text" placeholder="@L("cualquiera con sesión", "whoever signs in")" value="@backofficeRoles" @oninput="e => backofficeRoles = e.Value?.ToString() ?? string.Empty" />
+                </label>
+                <button type="button" class="btn" disabled="@(savingBackoffice || backofficeRoles.Trim() == savedRoles)" @onclick="SaveBackofficeAsync">@(savingBackoffice ? L("Guardando…", "Saving…") : L("Guardar", "Save"))</button>
+            </div>
+            <span class="hint">@L("Roles separados por comas. Se guarda al momento en el gateway; lo que cada uno puede hacer dentro es lo de abajo.", "Roles separated by commas. It's saved in the gateway right away; what each one can do inside is what is below.")</span>
+        </section>
+    }
+
+    @foreach (var service in Shown)
+    {
+        <section class="stack" style="gap: 10px" aria-label="@service.Definition.Service.Name">
+            <h2 class="section">@service.Definition.Service.Name</h2>
+            @if (!service.Definition.Features.Auth)
+            {
+                <span class="step-warning">⚠ @L("Sin Autenticación: cualquiera que llegue hasta él puede llamarlo. Se activa sola al dar el primer permiso.", "Without Authentication: anyone who reaches it can call it. It turns on by itself with the first permission.")</span>
+            }
+            @foreach (var entity in service.Definition.Entities)
+            {
+                <div class="card stack" style="gap: 8px" data-access="@entity.Name">
+                    <div class="row" style="gap: 10px; align-items: center">
+                        <b>@entity.Name</b>
+                        @if (entity.Access is null)
+                        {
+                            <span class="badge">@L("Cualquiera con sesión puede todo", "Whoever signs in can do everything")</span>
+                        }
+                        <button type="button" class="btn" style="margin-left: auto" @onclick="() => Edit(service, entity)">@(entity.Access is null ? L("Dar permisos", "Set permissions") : L("Cambiar", "Change"))</button>
+                    </div>
+                    @if (entity.Access is not null)
+                    {
+                        <div>
+                            @foreach (var line in Permissions.Describe(service.Definition, entity))
+                            {
+                                <div>@line</div>
+                            }
+                        </div>
+                        @foreach (var warning in Permissions.Warnings(service.Definition, entity))
+                        {
+                            <span class="step-warning">⚠ @warning</span>
+                        }
+                    }
+                </div>
+            }
+        </section>
+    }
+    @if (Shown.Count == 0)
+    {
+        <div class="card"><span class="hint">@L("Todavía no hay entidades con API.", "There are no entities with an API yet.")</span></div>
+    }
+    @if (State.Services.Any(s => s.Definition.Entities.Any(e => e.Access is not null)))
+    {
+        <span class="hint">@L("Los roles los da el proveedor de identidad. En el Keycloak local, Stratum los crea al generar el AppHost: demo / demo recibe los que trabajan con todo, y cada rol que solo ve lo suyo, un usuario con su nombre (cliente / cliente).",
+                              "The roles come from the identity provider. In the local Keycloak, Stratum makes them when it generates the AppHost: demo / demo gets the ones that work with everything, and each role that only sees its own, a user with its name (customer / customer).")</span>
+    }
+</main>
+
+@if (editing is { } target)
+{
+    <AccessDialog Definition="target.Service.Definition" Entity="target.Entity" Around="[.. State.Services.Select(Now)]" Known="Permissions.Roles(State.Services.Select(Now))" OnSaved="Save" OnClose="() => editing = null" />
+}
+
+@code {
+    private string? message;
+    private bool messageOk;
+    private bool draft;
+    private bool hasBackoffice;
+    private bool savingBackoffice;
+    private string backofficeRoles = string.Empty;
+    private string savedRoles = string.Empty;
+    private (WorkspaceService Service, EntityDefinition Entity)? editing;
+
+    /// <summary>The services with an API and entities: the open one with its unapplied changes, first.</summary>
+    private IReadOnlyList<WorkspaceService> Shown =>
+        [.. State.Services.Select(s => s with { Definition = Now(s) }).Where(s => !s.Definition.IsWorker && s.Definition.Entities.Count > 0).OrderByDescending(s => s.Directory == State.Current?.Directory)];
+
+    private ServiceDefinition Now(WorkspaceService service) =>
+        State.Current is { } open && open.Directory == service.Directory && State.Model is { } model ? model : service.Definition;
+
+    protected override void OnInitialized()
+    {
+        State.Initialize();
+        State.Changed += OnChanged;
+        ReadBackoffice();
+    }
+
+    private void ReadBackoffice()
+    {
+        try
+        {
+            hasBackoffice = BackofficeGenerator.Enabled(State.Workspace, AspireGenerator.DefaultSystemName(State.Workspace));
+            backofficeRoles = savedRoles = string.Join(", ", WorkspaceFile.Load(State.Workspace).BackofficeRoles ?? []);
+        }
+        catch (Exception e) when (e is StratumException or IOException)
+        {
+            hasBackoffice = false;
+        }
+    }
+
+    private async Task SaveBackofficeAsync()
+    {
+        savingBackoffice = true;
+        draft = false;
+        try
+        {
+            var roles = Permissions.ParseRoles(backofficeRoles).Where(r => r != AccessRuleSettings.SignedIn).ToList();
+            await Task.Run(() => Permissions.SetBackoffice(State.Workspace, AspireGenerator.DefaultSystemName(State.Workspace), roles));
+            ReadBackoffice();
+            (message, messageOk) = (roles.Count == 0 ? L("En el backoffice entra cualquiera con sesión.", "Whoever signs in enters the backoffice.") : L($"En el backoffice entra solo: {savedRoles}.", $"Only these enter the backoffice: {savedRoles}."), true);
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            (message, messageOk) = (e.Message, false);
+        }
+        finally
+        {
+            savingBackoffice = false;
+        }
+    }
+
+    // Permissions are saved in the draft of their service: it's opened if it isn't.
+    private void Edit(WorkspaceService service, EntityDefinition entity)
+    {
+        message = null;
+        if (State.Current?.Directory != service.Directory)
+        {
+            if (State.Current is { } other && State.Dirty)
+            {
+                (message, messageOk) = (L($"{other.Name} tiene cambios sin aplicar: aplícalos o descártalos antes.", $"{other.Name} has unapplied changes: apply or discard them first."), false);
+                return;
+            }
+
+            State.Open(State.Services.First(s => s.Directory == service.Directory));
+        }
+
+        editing = (service, entity);
+    }
+
+    private void Save(ServiceDefinition updated)
+    {
+        var (service, entity) = editing!.Value;
+        editing = null;
+        draft = true;
+        var open = State.Current!;
+        if (open.Entities.FirstOrDefault(e => !e.Removed && (e.Name == entity.Name || e.EffectivePlural == entity.Plural)) is not { } edited)
+        {
+            return;
+        }
+
+        edited.Access = ServicePlanner.FindEntity(updated, entity.Name).Access;
+        open.Features = open.Features with { Auth = updated.Features.Auth };
+        State.FollowCopies(open, service.Definition, updated);
+
+        State.Recompute();
+        (message, messageOk) = State.Errors.Count == 0
+            ? (L($"Los permisos de {entity.Name} están en el borrador de {open.Name}.", $"{entity.Name}'s permissions are in {open.Name}'s draft."), true)
+            : (string.Join(" ", State.Errors), false);
+    }
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        GC.SuppressFinalize(this);
+    }
+}

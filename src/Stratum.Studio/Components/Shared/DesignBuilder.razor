@@ -695,6 +695,7 @@
         "listen" => L("escucha", "listens"),
         "replica" => L("copia", "copy"),
         "process" => L("proceso", "process"),
+        "access" => L("permisos", "permissions"),
         "model" => L("modelo", "model"),
         "rule" => L("regla", "rule"),
         "raw" => L("comando", "command"),
@@ -828,7 +829,7 @@
             return;
         }
 
-        kind = step.Kind == "process" ? "raw" : step.Kind;
+        kind = step.Kind is "process" or "access" ? "raw" : step.Kind;
         service = Services.FirstOrDefault(s => string.Equals(s.Name, step.Service, StringComparison.OrdinalIgnoreCase))?.Name ?? step.Service ?? string.Empty;
         var w = ChangeDesign.Tokens(step.Command);
         string? Option(string option) => Enumerable.Range(0, Math.Max(0, w.Count - 1)).Where(i => w[i] == option).Select(i => w[i + 1]).FirstOrDefault();

@@ -656,13 +656,14 @@ public static class AspireGenerator
             }
         }
 
-        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout, withBackoffice);
+        var backofficeRoles = withBackoffice ? WorkspaceFile.Load(root).BackofficeRoles : null;
+        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout, withBackoffice, backofficeRoles);
         if (withBackoffice)
         {
             BackofficeGenerator.Generate(root, appHostName, services, gateway!, created, updated);
         }
 
-        var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated);
+        var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated, backofficeRoles);
         CreateOnce(".gitattributes", GitAttributes);
         if (publicUrl is not null)
         {

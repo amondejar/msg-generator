@@ -34,6 +34,7 @@ the architecture rules, made by a short script of `stratum` commands. The smoke 
 | **Services** | Vertical slices, or Clean Architecture with DDD: aggregates, operations, lifecycles, value objects. EF Core on PostgreSQL or SQL Server, with migrations, or on MongoDB; each service has its own |
 | **API** | REST with validation, ProblemDetails, paging, search, ETag / `If-Match`, idempotency keys, OpenAPI |
 | **Events** | Kafka or Azure Service Bus, with outbox, inbox, retries and dead-letter. Local copies of another service's data. Processes with several steps, time limits and what is undone (`stratum process`), and a page with the ones that are stuck |
+| **Permissions** | Who can do what, per role; customers only with their own rows; what anyone can read (`stratum access`). Checked by each service, with its tests |
 | **System** | Aspire AppHost, gateway (YARP, optional BFF with sign-in), a React back office, or everything in one process as a modular monolith |
 | **Tests** | Integration tests for every endpoint, domain tests, end-to-end scenarios against the running system |
 | **Delivery** | GitHub Actions, the plan of each change as a comment in its pull request, deployment to Azure or to your own Linux server with Docker, with tested backups |

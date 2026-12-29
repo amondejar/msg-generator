@@ -972,6 +972,38 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The copies of other services that <paramref name="updated"/> changed (a permission needs one more field of them), in the draft.</summary>
+    public void FollowCopies(ServiceDraft draft, ServiceDefinition before, ServiceDefinition updated)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(updated);
+        foreach (var copy in updated.Replicas ?? [])
+        {
+            var at = draft.Replicas.FindIndex(r => r.Service == copy.Service && r.Entity == copy.Entity);
+            if (at < 0 || (before.Replicas ?? []).Any(r => r.Service == copy.Service && r.Entity == copy.Entity && r.Properties.Count == copy.Properties.Count))
+            {
+                continue;
+            }
+
+            draft.Replicas[at] = copy;
+            foreach (var subscription in (updated.Subscriptions ?? []).Where(s => s.Service == copy.Service && s.Entity == copy.Entity))
+            {
+                var mine = draft.ReplicaSubscriptions.FindIndex(s => s.Topic == subscription.Topic);
+                if (mine >= 0)
+                {
+                    draft.ReplicaSubscriptions[mine] = subscription;
+                }
+            }
+        }
+    }
+
+    /// <summary>The permissions as the draft has them: the owner's field follows a rename of this same edit; an operation that goes takes its own with it.</summary>
+    private static ServiceDefinition WithAccess(ServiceDefinition definition, string name, EntityDraft draft) =>
+        Permissions.Set(definition, name, Permissions.Follow(draft.Access,
+            draft.Properties.Where(p => p.IsRenamed).ToDictionary(p => p.OriginalName!, p => p.Name.Trim(), StringComparer.Ordinal),
+            (ServicePlanner.FindEntity(definition, name).Operations ?? []).Select(o => o.Name).ToHashSet(StringComparer.Ordinal)));
+
     /// <summary>The lifecycle as the draft has it (when it changed): following this edit's renames, checked like the CLI.</summary>
     private static ServiceDefinition WithLifecycle(ServiceDefinition definition, string entity, EntityDraft draft)
     {
@@ -1211,6 +1243,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 definition = WithBackoffice(definition, entity.Name, entity);
                 definition = WithLifecycle(definition, entity.Name, entity);
                 definition = entity.Audit == entity.OriginalAudit ? definition : ServicePlanner.SetAudit(definition, entity.Name, entity.Audit);
+                definition = entity.AccessChanged ? WithAccess(definition, entity.Name, entity) : definition;
             }
             catch (StratumException ex)
             {
@@ -1234,6 +1267,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
                 definition = WithBackoffice(definition, accepted.Name, entity);
                 definition = WithLifecycle(definition, accepted.Name, entity);
                 definition = entity.Audit ? ServicePlanner.SetAudit(definition, accepted.Name, audit: true) : definition;
+                definition = entity.Access is not null ? WithAccess(definition, accepted.Name, entity) : definition;
             }
             catch (StratumException ex)
             {

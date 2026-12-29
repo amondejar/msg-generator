@@ -30,6 +30,11 @@ public sealed class WorkspaceFile
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? Owners { get; set; }
 
+    /// <summary>The roles that can enter the backoffice ("stratum access backoffice"); null: whoever signs in.</summary>
+    [JsonPropertyName("backofficeRoles")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? BackofficeRoles { get; set; }
+
     public static WorkspaceFile Load(string root)
     {
         var path = Path.Combine(root, FileName);
@@ -131,6 +136,16 @@ public sealed class WorkspaceFile
         var rootFull = Path.GetFullPath(root);
         var file = Load(rootFull);
         file.Owners = owners.Count == 0 ? null : [.. owners];
+        Save(rootFull, file);
+    }
+
+    /// <summary>Sets who can enter the backoffice (empty: whoever signs in).</summary>
+    public static void SaveBackofficeRoles(string root, IReadOnlyList<string> roles)
+    {
+        ArgumentNullException.ThrowIfNull(roles);
+        var rootFull = Path.GetFullPath(root);
+        var file = Load(rootFull);
+        file.BackofficeRoles = roles.Count == 0 ? null : [.. roles];
         Save(rootFull, file);
     }
 

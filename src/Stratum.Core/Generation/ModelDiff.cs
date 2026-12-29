@@ -380,6 +380,12 @@ public static class ModelDiff
                 changes.Add(new($"{(now.IsAudited ? "guarda" : "deja de guardar")} el historial de cambios de {old.Name}", Database: now.IsAudited));
             }
 
+            if (Permissions.Signature(old.Access) != Permissions.Signature(now.Access))
+            {
+                changes.Add(new(now.Access is null ? $"quita los permisos de {old.Name}: cualquiera con sesión puede todo"
+                    : $"permisos de {old.Name}: {string.Join("; ", Permissions.Describe(after, now).Except(old.Access is null ? [] : Permissions.Describe(before, old)).Select(l => l.TrimEnd('.')))}", Breaking: true));
+            }
+
             if ((old.PublishEvents ?? false) != (now.PublishEvents ?? false))
             {
                 changes.Add(new($"{(now.PublishEvents == true ? "publica" : "deja de publicar")} los eventos de {old.Name}", Breaking: now.PublishEvents != true));

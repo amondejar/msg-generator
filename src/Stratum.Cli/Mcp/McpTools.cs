@@ -491,6 +491,27 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["moves"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Qué lo mueve: \"Payment: Confirm -> completed\", o con el evento que lo hace \"Payment: Payments.PaymentFailed / Cancel(Reason=Pago fallido: {Reason}) -> cancelled\". El destino es completed, cancelled u otro paso." },
                 ["apply"] = Apply(),
             }, ["service", "name", "entity", "steps"], ReadOnly: false),
+        new("list_access", "Permisos",
+            "Quién puede hacer qué con cada entidad: roles, quién solo con lo suyo (y qué campo dice de quién es) y qué se ve sin iniciar sesión. También quién entra en el backoffice.",
+            new JsonObject { ["service"] = Service("Un servicio; sin él, todo el sistema.") }, [], ReadOnly: true),
+        new("set_access", "Permisos de una entidad",
+            "Dice quién puede hacer una o varias acciones de una entidad; las demás se quedan como estén (la primera vez, cualquiera con sesión). El servicio lo comprueba antes de su código: 401, 403, y 404 para lo que es de otro. "
+            + "Para que un rol pueda solo con lo suyo hay que decir de quién es cada una (owner). Activa la Autenticación si no estaba. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["entity"] = Text("Entidad, p. ej. Booking."),
+                ["actions"] = Text("read, create, update, delete, una operación (Cancel) o all; varias separadas por comas. Vacío: solo cambia de quién es."),
+                ["roles"] = Text("Roles que pueden con todas, separados por comas (employee); signed-in: cualquiera con sesión."),
+                ["own"] = Text("Roles que pueden solo con las suyas (customer)."),
+                ["public"] = new JsonObject { ["type"] = "boolean", ["description"] = "Sin iniciar sesión (solo read)." },
+                ["owner"] = Text("El campo que dice de quién es: PlayerId.Email (el correo de su jugador), CustomerEmail o UserId."),
+                ["off"] = new JsonObject { ["type"] = "boolean", ["description"] = "Quita los permisos de la entidad: cualquiera con sesión puede todo." },
+                ["apply"] = Apply(),
+            }, ["service", "entity"], ReadOnly: false),
+        new("set_backoffice_roles", "Quién entra en el backoffice",
+            "Los roles que entran en /backoffice/ (vacío: cualquiera con sesión). Necesita el gateway en modo BFF. " + PlanNote,
+            new JsonObject { ["roles"] = Text("Roles separados por comas; vacío: cualquiera con sesión."), ["apply"] = Apply() }, [], ReadOnly: false),
         new("remove_process", "Quitar un proceso",
             "Quita el proceso, su código generado y las suscripciones que solo él usaba. Los que estén en marcha se quedan como estén. " + PlanNote,
             new JsonObject
@@ -779,6 +800,11 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_job" => Cli(apply, ["job", "add", Str(args, "name"), "--every", Str(args, "every"), "--path", Folder(args, "service")]),
             "set_process" => Cli(apply, ["process", "set", Str(args, "name"), "--entity", Str(args, "entity"), "--path", Folder(args, "service"), .. Optional(args, "starts", "--starts"),
                 .. Each(args, "steps", "--step"), .. Each(args, "moves", "--on")]),
+            "list_access" => Run(["access", "list", "--path", args["service"] is null ? root : Folder(args, "service")]),
+            "set_access" => SetAccess(args, apply),
+            "set_backoffice_roles" => apply
+                ? Run(["access", "backoffice", args["roles"]?.GetValue<string>() is { Length: > 0 } entering ? entering : "off", "--path", root])
+                : new ToolOutcome($"(Plan: no se ha escrito nada. En el backoffice entraría {(args["roles"]?.GetValue<string>() is { Length: > 0 } wanted ? "solo " + wanted : "cualquiera con sesión")}. Repite con \"apply\": true.)"),
             "remove_process" => Cli(apply, ["process", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
             "running_processes" => Run(["process", "running", "--path", root, .. Optional(args, "service", "--service"), .. Optional(args, "id", "--id"), .. Flag(args, "stuck", "--stuck")]),
             "remove_job" => Cli(apply, ["job", "remove", Str(args, "name"), "--path", Folder(args, "service"), .. args["delete_own_files"]?.GetValue<bool>() == true ? new[] { "--delete-own-files" } : []]),
@@ -1275,6 +1301,24 @@ internal sealed class McpTools(string root, string? packageSource)
         }
 
         return new(text.ToString().TrimEnd());
+    }
+
+    private ToolOutcome SetAccess(JsonObject args, bool apply)
+    {
+        string[] path = ["--path", Folder(args, "service")];
+        var entity = Str(args, "entity");
+        if (args["off"]?.GetValue<bool>() == true)
+        {
+            return Cli(apply, ["access", "off", entity, .. path]);
+        }
+
+        if (args["actions"]?.GetValue<string>() is not { Length: > 0 } actions)
+        {
+            return Cli(apply, ["access", "owner", entity, Str(args, "owner"), .. path]);
+        }
+
+        return Cli(apply, ["access", "set", entity, actions, .. Optional(args, "roles", "--roles"), .. Optional(args, "own", "--own"), .. Optional(args, "owner", "--owner"),
+            .. Flag(args, "public", "--public"), .. path]);
     }
 
     private ToolOutcome SetGateway(JsonObject args, bool apply)

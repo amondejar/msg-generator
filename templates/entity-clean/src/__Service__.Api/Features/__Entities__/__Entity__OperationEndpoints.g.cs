@@ -7,6 +7,9 @@ using System.ComponentModel.DataAnnotations;
 using {{Service}}.Application.{{Entities}};
 using Microsoft.AspNetCore.Http.HttpResults;
 using Stratum.Ddd;
+// @stratum:if access
+using Stratum.ServiceDefaults;
+// @stratum:end
 
 namespace {{Service}}.Api.Features.{{Entities}};
 

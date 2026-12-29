@@ -226,6 +226,16 @@ public sealed class EntityDraft
     /// <summary>Whether it was audited when opened.</summary>
     public bool OriginalAudit { get; init; }
 
+    /// <summary>Who can do what with it ("stratum access"); null: whoever signs in, everything.</summary>
+    public AccessSettings? Access { get; set; }
+
+    /// <summary>The permissions it had when opened.</summary>
+    public AccessSettings? OriginalAccess { get; init; }
+
+    /// <summary>The permissions were changed in this edit (only then they're written).</summary>
+    public bool AccessChanged =>
+        System.Text.Json.JsonSerializer.Serialize(Access) != System.Text.Json.JsonSerializer.Serialize(OriginalAccess);
+
     /// <summary>Its lifecycle (clean-ddd: the state and which operation takes it from which states to which); null: none.</summary>
     public LifecycleDefinition? Lifecycle { get; set; }
 
@@ -270,6 +280,7 @@ public sealed class EntityDraft
             Backoffice = entity.Backoffice, OriginalBackoffice = isNew ? null : entity.Backoffice,
             Lifecycle = entity.Lifecycle, OriginalLifecycle = isNew ? null : entity.Lifecycle,
             Audit = entity.IsAudited, OriginalAudit = !isNew && entity.IsAudited,
+            Access = entity.Access, OriginalAccess = isNew ? null : entity.Access,
         };
         draft.Properties.AddRange(entity.Properties.Select(PropertyDraft.From));
         draft.Operations.AddRange((entity.Operations ?? []).Select(o => OperationDraft.From(entity.Name, o)));

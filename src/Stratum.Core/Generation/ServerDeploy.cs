@@ -281,12 +281,32 @@ public static class ServerDeploy
     /// </summary>
     internal const string ClientsScript = """
         #!/usr/bin/env bash
-        # Written by Stratum's AppHost when it deploys. The clients the services sign in with on their own account, in the Keycloak
-        # that is already running (it imports its realm only the first time). It can be run as many times as you like.
+        # Written by Stratum's AppHost when it deploys. The clients the services sign in with on their own account and the roles of the
+        # permissions, in the Keycloak that is already running (it imports its realm only the first time). It can be run as many times as you like.
         set -euo pipefail
         here="$(cd "$(dirname "$0")" && pwd)"
         keycloak="$(docker ps --filter label=com.docker.compose.service=keycloak --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' | awk -F'|' -v app="$(dirname "$(dirname "$here")")" 'index($2, app) == 1 { print $1; exit }')"
         [[ -n "$keycloak" ]] || { echo "Keycloak no está en marcha." >&2; exit 1; }
+        # The roles of the permissions (stratum access) it doesn't have yet. The first time, each one goes to the users that have it in
+        # the system's realm; to the rest you give them yourself (Users → Role mapping).
+        if [[ -s "$here/roles.txt" ]]; then
+          docker exec -i "$keycloak" bash -c '
+            set -e
+            admin=/opt/keycloak/bin/kcadm.sh; session=/tmp/stratum-$$
+            trap "rm -f $session" EXIT
+            KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$admin" config credentials --config "$session" --server "http://localhost:8080${KC_HTTP_RELATIVE_PATH:-}" --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" 2>/dev/null </dev/null \
+              || { echo "Keycloak no deja entrar a su administrador (¿le has cambiado la contraseña?)." >&2; exit 1; }
+            while IFS=" " read -r role users; do
+              if "$admin" get "roles/$role" --config "$session" -r REALM >/dev/null 2>&1 </dev/null; then continue; fi
+              "$admin" create roles --config "$session" -r REALM -s "name=$role" >/dev/null 2>&1 </dev/null
+              given=""
+              for user in $users; do
+                if "$admin" add-roles --config "$session" -r REALM --uusername "$user" --rolename "$role" >/dev/null 2>&1 </dev/null; then given="$given $user"; fi
+              done
+              echo "Keycloak: rol $role creado${given:+ y dado a$given}. Dáselo a quien le toque: /auth/admin, Users, Role mapping."
+            done' < "$here/roles.txt"
+        fi
+        shopt -s nullglob
         for file in "$here"/clients/*.json; do
           docker exec -i "$keycloak" bash -c '
             set -e
@@ -429,7 +449,7 @@ public static class ServerDeploy
                     }
                 }
 
-                ServiceClients(realm["realm"]!.GetValue<string>(), services);
+                ServiceClients(realm["realm"]!.GetValue<string>(), services, Roles(realm));
                 var folder = Path.Combine(state, "realm");
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(Path.Combine(folder, Path.GetFileName(realmFile)),
@@ -437,11 +457,23 @@ public static class ServerDeploy
                 return Path.Combine("{{StateFolder}}", "realm");
             }
 
+            /// <summary>"employee demo ana": each role of the realm and the users that have it there.</summary>
+            private static global::System.Collections.Generic.List<string> Roles(global::System.Text.Json.Nodes.JsonObject realm)
+            {
+                var users = (realm["users"] as global::System.Text.Json.Nodes.JsonArray ?? []).OfType<global::System.Text.Json.Nodes.JsonObject>().ToList();
+                return [.. ((realm["roles"] as global::System.Text.Json.Nodes.JsonObject)?["realm"] as global::System.Text.Json.Nodes.JsonArray ?? [])
+                    .OfType<global::System.Text.Json.Nodes.JsonObject>().Select(r => r["name"]?.GetValue<string>()).OfType<string>()
+                    .Where(role => role.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                    .Select(role => string.Join(' ', users
+                        .Where(u => (u["realmRoles"] as global::System.Text.Json.Nodes.JsonArray ?? []).Any(r => r?.GetValue<string>() == role))
+                        .Select(u => u["username"]?.GetValue<string>()).OfType<string>().Prepend(role)))];
+            }
+
             /// <summary>
             /// Keycloak imports the realm only the first time: the clients of the services it doesn't have yet are made by clients.sh, that the
             /// deployment from GitHub runs (by hand: bash .deploy/clients.sh, next to the AppHost, once the system is up).
             /// </summary>
-            private void ServiceClients(string realm, global::System.Collections.Generic.List<global::System.Text.Json.Nodes.JsonObject> clients)
+            private void ServiceClients(string realm, global::System.Collections.Generic.List<global::System.Text.Json.Nodes.JsonObject> clients, global::System.Collections.Generic.List<string> roles)
             {
                 var folder = Path.Combine(state, "clients");
                 if (Directory.Exists(folder))
@@ -451,7 +483,8 @@ public static class ServerDeploy
 
                 var script = Path.Combine(state, "clients.sh");
                 File.Delete(script);
-                if (clients.Count == 0)
+                File.WriteAllText(Path.Combine(state, "roles.txt"), string.Concat(roles.Select(r => r + "\n")));
+                if (clients.Count == 0 && roles.Count == 0)
                 {
                     return;
                 }

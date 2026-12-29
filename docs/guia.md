@@ -655,6 +655,9 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
   - entra con `<a href="/bff/login?returnUrl=/pedidos">`, sale con `/bff/logout` y pregunta quién es con `/bff/user`;
   - manda `X-CSRF: 1` en cada llamada a `/api` (y en los POST/PUT/DELETE de `/services`): otra web no puede añadir esa
     cabecera, así que la cookie sola no basta para llamar a la API.
+  - `/bff/user` da también los roles (1.7), para enseñar a cada uno lo suyo. Lo que puede hacer lo comprueban los servicios.
+  - Al frontend le llegan sus propias cookies y no las del gateway (1.7): una web hecha en el servidor (Blazor, Razor Pages) necesita la suya para que sus
+    formularios funcionen. A los servicios no les llega ninguna.
   - Las sesiones van en memoria (`IDistributedCache`): al reiniciar el gateway hay que volver a entrar. Con varias
     réplicas, un caché compartido (`AddStackExchangeRedisCache`) y las claves de Data Protection compartidas.
   - Las cookies llevan el nombre del sistema (`padel-stratum.session`, `padel-stratum.correlation.…`): en `localhost`
@@ -826,6 +829,45 @@ stratum identity none           # lo quita (el realm se queda)
   que quieras conservar.
 - En el Studio: **Ejecutar → Gateway (BFF) → Proveedor de identidad local**, y el realm en **Código del sistema**.
   Asistentes de IA: `set_identity`.
+
+### Permisos: quién puede hacer qué (`stratum access`) (1.7)
+
+Sin permisos, quien inicia sesión puede hacerlo todo: vale para un backoffice de tu equipo, no para una web en la que entran clientes. Con ellos dices, por
+entidad y por acción, qué roles pueden con todo, cuáles solo con lo suyo y qué se ve sin iniciar sesión:
+
+```bash
+stratum access owner Booking PlayerId.Email                                  # de quién es cada reserva: de quien tenga el correo de su jugador
+stratum access set Booking all --roles empleado
+stratum access set Booking read,create,Cancel --roles empleado --own cliente
+stratum access set Court read --public                                       # las pistas, sin iniciar sesión
+stratum access backoffice empleado                                           # en la carpeta del sistema: quién entra en /backoffice/
+stratum access                                                               # cómo queda todo
+```
+
+En el Studio: **Permisos**, con una fila por rol y una columna por acción. Asistentes: `list_access`, `set_access` y `set_backoffice_roles`.
+
+- **Acciones**: `read`, `create`, `update`, `delete` y cada operación (`Cancel`); `all`, todas. `signed-in` en lugar de un rol: cualquiera con sesión.
+  La primera vez, lo que no digas sigue abierto a cualquiera con sesión (y se avisa). Una operación nueva sin permiso propio es de quien puede modificar.
+- **Lo comprueba el servicio** antes de su código, llame quien llame (la web, el backoffice, `/services/...`): 401 sin sesión y 403 sin permiso. Para quien solo
+  ve lo suyo, lo de otro no existe: 404, y no sale en las listas ni en sus totales.
+- **De quién es cada uno**: un texto de la entidad (`CustomerEmail`), un identificador (`UserId`) o un dato de lo que referencia (`PlayerId.Email`). Se compara con el
+  token: el correo (`email`), el identificador (`sub`) o el usuario (`preferred_username`); otro, con `--claim`. Si el correo está en otro servicio y su copia no lo
+  trae, Stratum lo añade a la copia: hará falta su migración, y lo que ya había se rellena al arrancar.
+- **El correo cuenta solo si está verificado** (`email_verified`): si no, cualquiera podría registrarse con el de otro. Con un proveedor que no lo dice y en el que nadie
+  puede registrarse solo, `Auth__TrustEmail=true`.
+- **Al crear**, quien solo ve lo suyo puede dejar vacío de quién es (es suyo) y no puede ponerlo a nombre de otro (403). Lo demás lo manda él: **un precio o un estado que
+  no deba elegir, compruébalo o calcúlalo en tu código** (Stratum lo avisa al dar el permiso).
+- **Tus endpoints** (`<Entidad>Endpoints.cs`) quedan para quien puede modificarlos todos. Para otros: `group.MapGet("/hoy", Hoy).Allow(BookingAccess.Read)`.
+  El historial de cambios y el MCP del servicio, igual: solo para quien puede con todo.
+- **Las reglas de tu código ven todos los datos**: «no hay otra reserva a esa hora» sigue mirando las de los demás. El permiso limita lo que se pide desde fuera, no lo que
+  consulta el servicio.
+- **Los servicios del sistema** (sus clientes `<sistema>-service-…` de Keycloak) pueden con todo: leen de los demás para sus copias.
+- **Roles**: los da tu proveedor (`realm_access.roles` en Keycloak, `roles` en Entra ID y otros). En el Keycloak local los crea `stratum aspire`: `demo` recibe los que trabajan con
+  todo, y cada rol que solo ve lo suyo tiene un usuario para probarlo (`cliente` / `cliente`). En el servidor los crea el despliegue desde GitHub en el Keycloak que ya
+  está en marcha, con los usuarios que los tengan en tu realm; a los demás se los das tú en `/auth/admin` → Users → Role mapping.
+  **Hazlo antes de contar con ellos: un empleado sin su rol deja de poder entrar.**
+- **El backoffice** solo deja entrar a sus roles (necesita el gateway en modo BFF) y no enseña los botones de lo que el usuario no puede hacer.
+- **Tests**: cada entidad trae los de sus permisos. `CreateAuthenticatedClient()` puede con todo, como hasta ahora (y cualquier cliente de prueba tuyo que no diga roles); `CreateClientAs("ana@example.test", "cliente")`, solo lo de ese rol.
 
 ### Bases de datos del sistema (`stratum database`)
 
@@ -2722,7 +2764,7 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 62. ⏳ Escenarios, fase B: en CI (arrancar el sistema en el workflow), contra un entorno compartido y de resiliencia (parar un servicio y comprobar que el evento llega al volver).
 63. ✅ Value objects: `stratum valueobject` (records iguales por valor y válidos desde su constructor, con un archivo tuyo para su comportamiento), guardados como *complex types* de EF Core 10 (columnas de la entidad, opcionales, listas en JSON) y los de un solo campo como una columna con conversión; en el Studio y en MCP.
 64. ✅ Backoffice, fase A: `stratum backoffice`, React + TypeScript + Vite generado de los servicios y servido por el gateway (listados, detalle con lo relacionado, formularios con las reglas de la API, operaciones), cliente tipado de la API, ajustes por entidad y `src/custom` para lo tuyo.
-65. ⏳ Backoffice, fase B: permisos por rol del realm y tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: exportar a CSV y acciones en lote (el historial de cambios ya está, 0.76).
+65. ⏳ Backoffice, fase B: tests de pantalla generados (activarlo y ajustar cada entidad desde el Studio ya está, 0.69). Fase C: exportar a CSV y acciones en lote (el historial de cambios ya está, 0.76).
 66. ✅ Contratos de eventos: un cambio que rompe un evento que escucha otro servicio se avisa primero, con los archivos del consumidor que lo usan (CLI, Studio mientras editas y al aplicar con confirmación, diseñador, MCP), y `stratum events check` revisa el sistema entero (código 1 para CI).
 67. ✅ El código en una ventana aparte (como las trazas): el explorador y el editor a todo el tamaño de la ventana, con cualquier carpeta del sistema.
 68. ✅ Value objects dentro de los tipos de elemento (`OrderLine.UnitPrice:Money`): en la base de datos como columna (JSON o su valor), en la API, los eventos, AsyncAPI, el backoffice (una tarjeta por elemento) y el Studio.
@@ -2762,5 +2804,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 102. ✅ Menos tropiezos y copias de seguridad (1.3): copias de seguridad en el servidor, probadas restaurándolas, antes de cada despliegue y también fuera de él (`stratum deploy backups`); qué tiene que cumplir lo que se elige de otro servicio (`--requires "Status = Active"`), sin código; cambiar en el Diseño los datos de una copia; un mapa de eventos que no alarma si lo que viaja es igual; y el editor de código restaura solo los paquetes que faltan.
 103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce.
 104. ✅ Copiar a Stratum un servicio que ya existe (1.5): `stratum adopt copy` y **Sistema existente › Copiar**: el plan antes de crear nada, el servicio, las tareas con su código original para lo que va a mano, y la comparación de lo que responden el original y la copia. Probado con los servicios de seis sistemas públicos. Un dato puede llamarse `From`. ⏳ Siguiente: pasar los datos y que los dos convivan mientras se cambia.
-105. ✅ Procesos entre servicios (1.6): `stratum process` y **Procesos** en el Studio: qué espera cada paso, cuánto tiempo y qué se deshace si no llega; guardados con la entidad, vigilados por el propio servicio, y a la vista los que están en marcha y los atascados. Los servicios se identifican entre ellos con el Keycloak del sistema (cada uno con su cliente), y las copias traen lo que ya existía aunque el otro pida iniciar sesión. ⏳ Siguiente: que un servicio original y su copia convivan mientras se cambia (I28).
+105. ✅ Procesos entre servicios (1.6): `stratum process` y **Procesos** en el Studio: qué espera cada paso, cuánto tiempo y qué se deshace si no llega; guardados con la entidad, vigilados por el propio servicio, y a la vista los que están en marcha y los atascados. Los servicios se identifican entre ellos con el Keycloak del sistema (cada uno con su cliente), y las copias traen lo que ya existía aunque el otro pida iniciar sesión.
+106. ✅ Permisos (1.7): `stratum access` y **Permisos** en el Studio: roles por acción, quién solo con lo suyo y qué se ve sin iniciar sesión, comprobado en el servicio y con sus tests; el backoffice, solo para sus roles; los roles, en el Keycloak local y en el del servidor. El gateway deja pasar las cookies del frontend, y el backoffice desplegado se sirve también cuando hay una web. ⏳ Siguiente: una web pública con Lienzo (`stratum web`, I30).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

@@ -128,6 +128,9 @@ internal static class GatewayWiring
 
         app.UseAuthentication();
         app.Use(RequireCsrfHeader);
+        // @stratum:if backofficeRoles
+        app.Use(BackofficeRole);
+        // @stratum:end
         // @stratum:end
 
         // @stratum:if backoffice
@@ -137,11 +140,36 @@ internal static class GatewayWiring
 
         // With its dev server ("aspire run"), /backoffice/ is the server's: never an old build left in wwwroot/backoffice.
         var backofficeServer = !string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]);
-        app.UseWhen(context => !backofficeServer || !context.Request.Path.StartsWithSegments(BackofficePrefix), files =>
+        app.UseWhen(context => !context.Request.Path.StartsWithSegments(BackofficePrefix), files =>
         {
             files.UseDefaultFiles();
-            files.UseStaticFiles();                     // the frontend's build, in wwwroot (and the backoffice's, in wwwroot/backoffice)
+            files.UseStaticFiles();                     // the frontend's build, in wwwroot
         });
+        if (!backofficeServer)
+        {
+            // The backoffice's build, in wwwroot/backoffice, whatever the frontend's route says (it takes everything nobody else has).
+            // Its own routes (/backoffice/orders/42) load its index.html; a file that isn't there is a 404.
+            app.UseWhen(context => context.Request.Path.StartsWithSegments(BackofficePrefix), files =>
+            {
+                files.Use((context, next) =>
+                {
+                    context.SetEndpoint(null);
+                    return next(context);
+                });
+                files.UseStaticFiles();
+                files.Use((context, next) =>
+                {
+                    if (!Path.HasExtension(context.Request.Path.Value))
+                    {
+                        context.Request.Path = BackofficePrefix + "/index.html";
+                    }
+
+                    return next(context);
+                });
+                files.UseStaticFiles();
+            });
+        }
+
         // @stratum:else
         app.UseDefaultFiles();
         app.UseStaticFiles();                           // the frontend's build, in wwwroot
@@ -164,15 +192,6 @@ internal static class GatewayWiring
             app.MapGet("/gateway/routes", () => Results.Ok(Describe(app.Configuration))).ExcludeFromDescription();
         }
 
-        // @stratum:if backoffice
-        if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Backoffice:Url"]))
-        {
-            // Its build (npm run build): its routes (/backoffice/orders/42) load its index.html; its files (/backoffice/assets/x.js,
-            // nonfile) don't: routing runs first, and a request with an endpoint is one the static files leave alone.
-            app.MapFallbackToFile(BackofficePrefix + "/{**rest:nonfile}", "backoffice/index.html");
-        }
-
-        // @stratum:end
         if (string.IsNullOrWhiteSpace(app.Configuration["Gateway:Frontend:Url"]))
         {
             app.MapFallbackToFile("index.html");        // a single-page app: its own routes (/orders/42) load index.html
@@ -299,12 +318,116 @@ internal static class GatewayWiring
     {
         AddCorrelationId(context);
 
-        // The session cookie stays in the gateway: the services get the user's access token instead.
+        // The gateway's cookies stay here: the services get the user's access token instead. The frontend gets its own ones (a page
+        // made on the server needs them: without its anti-forgery cookie, its forms are refused); the services, none.
         context.ProxyRequest.Headers.Remove("Cookie");
+        if (context.HttpContext.GetReverseProxyFeature().Route.Config.ClusterId == FrontendCluster
+            && FrontendCookies(context.HttpContext.Request.Headers.Cookie) is { Length: > 0 } cookies)
+        {
+            context.ProxyRequest.Headers.TryAddWithoutValidation("Cookie", cookies);
+        }
+
         if (context.HttpContext.User.Identity?.IsAuthenticated == true
             && await context.HttpContext.GetTokenAsync("access_token") is { Length: > 0 } token)
         {
             context.ProxyRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        }
+    }
+
+    /// <summary>The cookies that aren't the gateway's: its session and those of a sign-in under way start with its prefix.</summary>
+    private static string FrontendCookies(Microsoft.Extensions.Primitives.StringValues header) => string.Join("; ", header
+        .SelectMany(line => (line ?? string.Empty).Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        .Where(cookie => !cookie.StartsWith(CookiePrefix + ".", StringComparison.Ordinal)));
+    // @stratum:if backofficeRoles
+
+    /// <summary>
+    /// The backoffice is for these roles ("stratum access backoffice"). What each one can do there is up to the services: this only
+    /// keeps the others from a door that isn't theirs.
+    /// </summary>
+    private static readonly string[] BackofficeRoles = [{{BackofficeRoles}}];
+
+    private static async Task BackofficeRole(HttpContext context, RequestDelegate next)
+    {
+        if (!context.Request.Path.StartsWithSegments(BackofficePrefix))
+        {
+            await next(context);
+            return;
+        }
+
+        var page = HttpMethods.IsGet(context.Request.Method) && context.Request.Headers.Accept.ToString().Contains("text/html", StringComparison.OrdinalIgnoreCase);
+        if (context.User.Identity?.IsAuthenticated != true)
+        {
+            if (page)
+            {
+                context.Response.Redirect($"{BffPrefix}/login?returnUrl={Uri.EscapeDataString(context.Request.Path + context.Request.QueryString)}");
+            }
+            else
+            {
+                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            }
+
+            return;
+        }
+
+        if (RolesOf(await context.GetTokenAsync("access_token")).Overlaps(BackofficeRoles))
+        {
+            await next(context);
+            return;
+        }
+
+        context.Response.StatusCode = StatusCodes.Status403Forbidden;
+        if (page)
+        {
+            var spanish = context.Request.Headers.AcceptLanguage.ToString().StartsWith("es", StringComparison.OrdinalIgnoreCase);
+            context.Response.ContentType = "text/html; charset=utf-8";
+            await context.Response.WriteAsync(
+                $"<!doctype html><html lang=\"{(spanish ? "es" : "en")}\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>403</title>" +
+                "<body style=\"font: 16px system-ui; max-width: 34rem; margin: 15vh auto; padding: 0 1rem\">" +
+                (spanish
+                    ? $"<h1>Tu usuario no puede entrar aquí</h1><p>Esta parte es para quien lleva el negocio.</p><p><a href=\"/\">Volver al inicio</a> · <a href=\"{BffPrefix}/logout?returnUrl=/\">Entrar con otro usuario</a></p>"
+                    : $"<h1>Your user can't come in here</h1><p>This part is for the people who run the business.</p><p><a href=\"/\">Back to the start</a> · <a href=\"{BffPrefix}/logout?returnUrl=/\">Sign in as somebody else</a></p>"));
+        }
+    }
+    // @stratum:end
+
+    /// <summary>
+    /// The roles in the access token: realm_access.roles (Keycloak) and roles. It isn't validated again: it came straight from the
+    /// provider and has been here since.
+    /// </summary>
+    private static HashSet<string> RolesOf(string? token)
+    {
+        var roles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (token?.Split('.') is not [_, var payload, _])
+        {
+            return roles;
+        }
+
+        try
+        {
+            using var json = JsonDocument.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(payload));
+            if (json.RootElement.TryGetProperty("realm_access", out var realm) && realm.ValueKind == JsonValueKind.Object && realm.TryGetProperty("roles", out var realmRoles))
+            {
+                Add(realmRoles);
+            }
+
+            if (json.RootElement.TryGetProperty("roles", out var ownRoles))
+            {
+                Add(ownRoles);
+            }
+        }
+        catch (Exception e) when (e is JsonException or FormatException)
+        {
+            // Not a JWT (an opaque token): its roles aren't in it.
+        }
+
+        return roles;
+
+        void Add(JsonElement list)
+        {
+            foreach (var role in list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.String).ToList() : [])
+            {
+                roles.Add(role.GetString()!);
+            }
         }
     }
 
@@ -425,11 +548,12 @@ internal static class GatewayWiring
                 : Results.SignOut(properties, [CookieAuthenticationDefaults.AuthenticationScheme, OpenIdConnectDefaults.AuthenticationScheme]);
         });
 
-        // fetch("/bff/user", { headers: { "X-CSRF": "1" } }): who is signed in (401: nobody).
-        bff.MapGet("/user", (HttpContext context) => context.User.Identity?.IsAuthenticated == true
+        // fetch("/bff/user", { headers: { "X-CSRF": "1" } }): who is signed in (401: nobody), and their roles, to show each one what's theirs.
+        bff.MapGet("/user", async (HttpContext context) => context.User.Identity?.IsAuthenticated == true
             ? Results.Ok(new
             {
                 name = context.User.Identity.Name,
+                roles = RolesOf(await context.GetTokenAsync("access_token")).Order(StringComparer.OrdinalIgnoreCase),
                 claims = context.User.Claims.Select(c => new { type = c.Type, value = c.Value }),
             })
             : Results.Unauthorized());

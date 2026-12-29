@@ -524,6 +524,9 @@ public static partial class ChangeDesign
             ("replica", "fields") => ("replica", $"La copia de {Arg(3)} de {Arg(2)} pasa a guardar: {Option("--fields") ?? "todo"}"),
             ("process", "set") => ("process", ProcessText(w)),
             ("process", "remove") => ("process", $"Quita el proceso {Arg(2)}"),
+            ("access", "set") => ("access", $"Permisos de {Arg(2)}: {Arg(3).Replace(",", ", ", StringComparison.Ordinal)}: {(w.Contains("--public") ? "cualquiera, sin iniciar sesión" : w.Contains("--nobody") ? "nadie" : string.Join("; ", new[] { Option("--roles"), Option("--own") is { } mine ? $"{mine} (solo lo suyo)" : null }.OfType<string>()))}"),
+            ("access", "owner") => ("access", $"Cada {Arg(2)} es de quien diga su {Arg(3)}"),
+            ("access", "off") => ("access", $"Quita los permisos de {Arg(2)}: cualquiera con sesión puede todo"),
             ("rule", "set") => ("rule", $"Regla de {Arg(2)}: {RuleText(w)}"),
             _ => ("other", command),
         };

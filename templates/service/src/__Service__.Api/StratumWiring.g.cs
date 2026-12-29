@@ -140,7 +140,12 @@ internal static class StratumWiring
         // @stratum:end
         app.MapStratumDefaultEndpoints();
         // @stratum:if mcp
+        // @stratum:if accessRules
+        app.MapMcp("/mcp")                  // MCP (Streamable HTTP): its tools do everything, so it's for who can do everything
+            .AllowOnlyAll({{McpAccessRules}});
+        // @stratum:else
         app.MapMcp("/mcp");                 // MCP (Streamable HTTP)
+        // @stratum:end
         // @stratum:if auth
         // Protected like the API by the "authenticated by default" policy: MCP clients send the same bearer token.
         // @stratum:end

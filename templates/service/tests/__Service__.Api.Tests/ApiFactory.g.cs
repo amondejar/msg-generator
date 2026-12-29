@@ -22,6 +22,11 @@ using Stratum.Messaging;
 // @stratum:if auth
 using Microsoft.AspNetCore.Authentication;
 // @stratum:end
+// @stratum:if accessRules
+using System.Security.Claims;
+using Microsoft.AspNetCore.Http;
+using Stratum.ServiceDefaults;
+// @stratum:end
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -50,6 +55,12 @@ public sealed partial class ApiFactory
                 options.DefaultChallengeScheme = TestAuthHandler.SchemeName;
             });
         }
+        // @stratum:if accessRules
+
+        // What the token of each test user says of them: their roles and their address (CreateClientAs).
+        services.AddHttpContextAccessor();
+        services.AddTransient<IClaimsTransformation, TestClaims>();
+        // @stratum:end
 
         // @stratum:end
         // @stratum:if persistence
@@ -120,15 +131,62 @@ public sealed partial class ApiFactory
 
 internal static class AuthenticatedClients
 {
+    // @stratum:if accessRules
+    /// <summary>A client that can do everything, whatever stratum access says (as one of the system's services).</summary>
+    // @stratum:else
     /// <summary>A client that is authenticated as a test user (see <see cref="TestAuthHandler"/>).</summary>
+    // @stratum:end
     public static HttpClient CreateAuthenticatedClient(this ApiFactory factory, string user = "test-user")
     {
         ArgumentNullException.ThrowIfNull(factory);
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, user);
+        // @stratum:if accessRules
+        // @stratum:end
         return client;
     }
+    // @stratum:if accessRules
+
+    /// <summary>A client signed in as <paramref name="who"/> (their id, their address and their user name) with these roles.</summary>
+    public static HttpClient CreateClientAs(this ApiFactory factory, string who, params string[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(factory);
+        var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, who);
+        client.DefaultRequestHeaders.Add(TestClaims.Roles, string.Join(',', roles) + ",");   // never empty: without the header they could do everything
+        return client;
+    }
+    // @stratum:end
 }
+// @stratum:if accessRules
+
+/// <summary>Adds to a test user what a token would say of them.</summary>
+internal sealed class TestClaims(IHttpContextAccessor http) : IClaimsTransformation
+{
+    public const string Roles = "X-Test-Roles";
+
+    public Task<ClaimsPrincipal> TransformAsync(ClaimsPrincipal principal)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        if (principal.HasClaim(c => c.Type == "email_verified") || principal.FindFirst("sub")?.Value is not { } who || http.HttpContext?.Request.Headers is not { } headers)
+        {
+            return Task.FromResult(principal);
+        }
+
+        var identity = new ClaimsIdentity([new Claim("email", who), new Claim("email_verified", "true"), new Claim("preferred_username", who)]);
+        identity.AddClaims(headers[Roles].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries).Select(role => new Claim("roles", role)));
+        // Nobody said its roles (any client but CreateClientAs, one of yours included): it can do everything.
+        if (!headers.ContainsKey(Roles))
+        {
+            identity.AddClaim(new Claim(AccessRoles.ServiceClaim, "true"));
+        }
+
+        var known = principal.Clone();
+        known.AddIdentity(identity);
+        return Task.FromResult(known);
+    }
+}
+// @stratum:end
 // @stratum:end
 // @stratum:if persistence
 

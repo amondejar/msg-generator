@@ -178,7 +178,7 @@ public sealed partial class {{Entity}}EndpointsTests(ApiFactory factory) : IClas
         // @stratum:end
     }
     // @stratum:end
-    // @stratum:if auth
+    // @stratum:if anonymousRejected
 
     [Fact]
     public async Task AnonymousCallerIsRejected()

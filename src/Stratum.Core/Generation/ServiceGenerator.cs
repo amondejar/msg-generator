@@ -222,6 +222,11 @@ public static class ServiceGenerator
             entityTokens[key] = value;
         }
 
+        foreach (var (key, value) in AccessCodeGen.Tokens(definition, entity))
+        {
+            entityTokens[key] = value;
+        }
+
         var hasReferences = entity.References.Any() || entity.Links.Any() || EntityCodeGen.ReplicaChecks(definition, entity).Count > 0;
         var referenced = ModelRules.Dependents(definition, entity.Name, includeSelf: true, blockingOnly: true).Count > 0;
         var unlinks = EntityCodeGen.Unlinks(definition, entity.Name).Count > 0;
@@ -252,6 +257,18 @@ public static class ServiceGenerator
             "searchable" => ListingCodeGen.Searchable(entity).Count > 0,
             "cached" => EntityCodeGen.IsCached(definition, entity),
             "audited" => entity.IsAudited && definition.Persistence is not null,
+            "access" => entity.Access is not null,
+            "owned" => Permissions.Owned(entity),
+            "ownerLookup" => Permissions.Owned(entity) && entity.Access!.Owner!.Match is not null,
+            "ownRows" => Permissions.Owned(entity) && AccessCodeGen.HasOwn(entity, AccessActions.Read),
+            "anonymousRejected" => definition.Features.Auth && !AccessCodeGen.PublicRead(entity),
+            "publicRead" => AccessCodeGen.PublicRead(entity),
+            "accessRefusals" => AccessCodeGen.Refuses(definition, entity),
+            "ownTest" => AccessCodeGen.OwnTest(entity),
+            "ownCreates" => entityTokens.GetValueOrDefault("OwnCreates") is { Length: > 0 },
+            "ownerFromDatabase" => AccessCodeGen.OwnTest(entity) && entityTokens.GetValueOrDefault("OwnerOfRequest")?.StartsWith("db.", StringComparison.Ordinal) == true,
+            "cachedOrAccess" => EntityCodeGen.IsCached(definition, entity) || entity.Access is not null,
+            "entityCacheOrAccess" => definition.Features.Cache && definition.Persistence is not null || entity.Access is not null,
             _ => isEnabled(feature),
         };
 
@@ -356,6 +373,7 @@ public static class ServiceGenerator
             .. BuildTokens(sample).Keys,
             .. EntityCodeGen.Tokens(entity, new FeatureSet()).Keys,
             .. EntityCodeGen.RelationTokens(sample with { Entities = [entity] }, entity).Keys,
+            .. AccessCodeGen.Tokens(sample with { Entities = [entity] }, entity).Keys,
             .. EntityCodeGen.OperationTokens(entity, new EntityOperation { Name = "Do", Event = "ItemDone" }).Keys,
         ];
     }
@@ -373,6 +391,8 @@ public static class ServiceGenerator
             ["StratumVersion"] = StratumInfo.Version,
             ["JobRegistrations"] = Jobs.Registrations(definition),
             ["Schema"] = definition.Persistence?.Schema ?? string.Empty,
+            ["McpAccessRules"] = string.Join(",", definition.Entities.Where(e => e.Access is not null).SelectMany(e =>
+                Permissions.Actions(definition, e).Where(a => !Permissions.Effective(e, a).IsPublic).Select(a => $"\n                global::{name}.Api.Features.{e.Plural}.{e.Name}Access.{AccessCodeGen.Rule(a)}"))),
             ["AuditedEntities"] = string.Join(", ", definition.Entities.Where(e => e.IsAudited).Select(e => $"\"{e.Name}\"")),
         };
 
@@ -421,6 +441,7 @@ public static class ServiceGenerator
             "schema" => definition.Persistence?.Schema is not null,
             "entityCache" => definition.Features.Cache && provider is not null,
             "audit" => provider is not null && definition.Entities.Any(e => e.IsAudited),
+            "accessRules" => definition.Entities.Any(e => e.Access is not null),
             _ when !FeatureSet.Names.Contains(feature, StringComparer.OrdinalIgnoreCase) => throw new StratumException(
                 $"condición desconocida '{feature}'. Válidas: {string.Join(", ", FeatureSet.Names)}, " +
                 "persistence, postgres, sqlserver, mongodb, migrations, cleanDdd, verticalSlice, messaging, kafka, azureServiceBus, brokerConnection, publishesEvents, hasEnums, hasTypes, hasModelTypes, replicas, testEvents, worker, api, jobs, schema, entityCache, audit " +

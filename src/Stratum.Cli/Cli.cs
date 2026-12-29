@@ -160,6 +160,9 @@ internal static partial class Cli
           stratum process list | show <Proceso> | set <Proceso> --entity <Entidad> --step "Payment: 15m -> Cancel" --on "Payment: Confirm -> completed"
                         | remove <Proceso>  [--path] [--dry-run]   | running [--stuck] | retry <Servicio> <id>
                                                  Procesos de varios pasos entre servicios: qué espera cada uno, cuánto, y qué se deshace
+          stratum access list | set <Entidad> <acciones> --roles employee [--own customer] | set <Entidad> read --public | owner <Entidad> PlayerId.Email
+                       | off <Entidad>  [--path] [--dry-run]   | backoffice <roles> | off
+                                                 Permisos: quién puede hacer qué, quién solo con lo suyo y qué se ve sin iniciar sesión
           stratum spec [--path <servicio o sistema>] [--dry-run]
                                                  Especificación e historias de usuario en docs/ (para personas y modelos)
           stratum story list | show <ID> | new "<título>" [--as <rol>] [--want <qué>] [--so <beneficio>]
@@ -306,6 +309,7 @@ internal static partial class Cli
             "replica" => ReplicaCommand(args[1..], output),
             "job" => JobCommand(args[1..], output),
             "process" or "processes" => ProcessCommand(args[1..], output),
+            "access" or "permissions" => AccessCommand(args[1..], output),
             _ => throw new StratumException($"Comando desconocido '{args[0]}'. Usa 'stratum --help'."),
         };
     }

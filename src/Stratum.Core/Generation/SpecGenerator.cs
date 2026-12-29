@@ -380,6 +380,27 @@ public static partial class SpecGenerator
             s.AppendLine();
         }
 
+        if (entity.Access is not null)
+        {
+            s.AppendLine("### Permisos");
+            s.AppendLine();
+            s.AppendLine("Los comprueba el servicio antes de su código: sin sesión, 401; sin permiso, 403; lo que es de otro no existe para quien solo ve lo suyo (404).");
+            s.AppendLine();
+            s.AppendLine("| Acción | Quién |");
+            s.AppendLine("|---|---|");
+            foreach (var action in Permissions.Actions(d, entity))
+            {
+                s.AppendLine($"| {Permissions.ActionText(action)} | {Permissions.Who(Permissions.Effective(entity, action))} |");
+            }
+
+            s.AppendLine();
+            if (Permissions.OwnerText(d, entity) is { } whose)
+            {
+                s.AppendLine(whose);
+                s.AppendLine();
+            }
+        }
+
         if (d.Architecture == Architectures.CleanDdd && entity.Lifecycle is { } lifecycle && LifecycleDiagram.Rows(d, entity) is { Count: > 0 } states)
         {
             s.AppendLine("### Ciclo de vida");

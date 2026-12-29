@@ -34,7 +34,7 @@ public sealed record {{Entity}}Dto(Guid Id, {{CommandParameters}}, DateTimeOffse
 public sealed record Get{{Entity}}(Guid Id) : IQuery<{{Entity}}Dto?>;
 
 /// <summary>A page of {{Entities}}: optionally of one parent, sorted (<see cref="{{Entity}}ListOptions"/>) and searched.</summary>
-public sealed record List{{Entities}}(int Page, int PageSize{{ListFilterRecordParameters}}, string? Sort = null, string? Search = null) : IQuery<PagedResult<{{Entity}}Dto>>;
+public sealed record List{{Entities}}(int Page, int PageSize{{ListFilterRecordParameters}}, string? Sort = null, string? Search = null{{OwnRecordParameter}}) : IQuery<PagedResult<{{Entity}}Dto>>;
 
 public sealed partial class Get{{Entity}}Handler(I{{Entity}}Repository repository) : IQueryHandler<Get{{Entity}}, {{Entity}}Dto?>
 {

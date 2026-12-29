@@ -96,7 +96,7 @@ export function ListPage({ ctx, fixed }: { ctx: Ctx; fixed?: { filter: string; v
       {fixed ? null : (
         <header className="bo-page-head">
           <h1>{entity.label}</h1>
-          <Link className="bo-button bo-primary" to={newLink}>+ {t("Nuevo", "New")}</Link>
+          {entity.can?.create === false ? null : <Link className="bo-button bo-primary" to={newLink}>+ {t("Nuevo", "New")}</Link>}
         </header>
       )}
       <div className="bo-toolbar">
@@ -110,7 +110,7 @@ export function ListPage({ ctx, fixed }: { ctx: Ctx; fixed?: { filter: string; v
             <button type="button" aria-label={t("Quitar filtro", "Remove filter")} onClick={() => write({ [f.name]: null, page: null })}>×</button>
           </span>
         ))}
-        {fixed ? <Link className="bo-button bo-small" to={newLink}>+ {t("Nuevo", "New")}</Link> : null}
+        {fixed && entity.can?.create !== false ? <Link className="bo-button bo-small" to={newLink}>+ {t("Nuevo", "New")}</Link> : null}
       </div>
       <Banner error={error} />
       {!data && !error ? <Spinner /> : null}
@@ -220,7 +220,7 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
   const path = entityPath(service, entity);
   const children = useMemo(() => entity.children
     .map((c) => ({ ...c, target: findEntity(model, c.entity) }))
-    .filter((c) => c.target), [entity.children, model]);
+    .filter((c) => c.target && c.target.entity.can?.read !== false), [entity.children, model]);
 
   if (error) {
     return <section><Back to={path} label={entity.label} /><Banner error={error} /></section>;
@@ -260,8 +260,10 @@ export function DetailPage({ ctx, id }: { ctx: Ctx; id: string }) {
                 title={needs ? t(`Solo desde ${needs.join(" o ")}`, `Only from ${needs.join(" or ")}`) : undefined}>{op.label}</button>
             );
           })}
-          <Link className="bo-button bo-primary" to={`${path}/${id}/edit`}>{t("Editar", "Edit")}</Link>
-          <button type="button" className="bo-button bo-danger" onClick={() => setDeleting(true)}>{t("Borrar", "Delete")}</button>
+          {entity.can?.update === false ? null : <Link className="bo-button bo-primary" to={`${path}/${id}/edit`}>{t("Editar", "Edit")}</Link>}
+          {entity.can?.delete === false ? null : (
+            <button type="button" className="bo-button bo-danger" onClick={() => setDeleting(true)}>{t("Borrar", "Delete")}</button>
+          )}
         </div>
       </header>
 

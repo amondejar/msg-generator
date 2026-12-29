@@ -5,6 +5,8 @@
 //   node scripts/mongodb-test.mjs                                          builds and packs Stratum first
 //   node scripts/mongodb-test.mjs --stratum <stratum.dll> --packages <folder>     (what the smoke tests pass)
 import { spawn, spawnSync } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
+import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, openSync, closeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -87,6 +89,27 @@ async function stop(service) {
   for (let i = 0; i < 50 && !service.ended; i++) await new Promise((r) => setTimeout(r, 200));
   if (!service.ended) service.app.kill("SIGKILL");
 }
+// An identity provider for the test: its public key, and tokens for whoever is asked, signed with the other half.
+function provider(port, audience) {
+  const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const issuer = `http://127.0.0.1:${port}/realms/test`;
+  const encode = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const server = createServer((request, response) => {
+    response.setHeader("Content-Type", "application/json");
+    response.end(JSON.stringify(request.url.endsWith("/openid-configuration") ? { issuer, jwks_uri: `${issuer}/certs`, id_token_signing_alg_values_supported: ["RS256"] }
+      : { keys: [{ ...publicKey.export({ format: "jwk" }), kid: "test", use: "sig", alg: "RS256" }] }));
+  });
+  server.listen(port, "127.0.0.1");
+  server.unref();
+  return {
+    settings: { Auth__Authority: issuer, Auth__Audience: audience, Auth__RequireHttpsMetadata: "false" },
+    as: (email, ...roles) => {
+      const now = Math.floor(Date.now() / 1000);
+      const token = `${encode({ alg: "RS256", kid: "test", typ: "JWT" })}.${encode({ iss: issuer, aud: audience, sub: email, email, email_verified: true, realm_access: { roles }, iat: now, nbf: now - 5, exp: now + 600 })}`;
+      return { Authorization: `Bearer ${token}.${sign("sha256", Buffer.from(token), privateKey).toString("base64url")}` };
+    },
+  };
+}
 const compose = (...args) => run("docker", ["compose", "-p", project, "-f", join(system, "orders", "compose.yaml"), ...args]);
 const mongo = (database, script) => {
   const done = compose("exec", "-T", "db", "mongosh", "--quiet", database, "--eval", script);
@@ -138,12 +161,18 @@ try {
   s("messaging", "on", "--broker", "kafka", "--path", "shipping");
   s("subscribe", "orders", "Order.Confirmed", "--path", "shipping");
   s("replica", "add", "orders", "Customer", "--fields", "Name", "--path", "shipping");
+  s("new", "Reviews", "-o", "reviews", "--architecture", "clean-ddd", "--auth", "--package-source", packages);
+  s("add", "entity", "Person", "--props", "Name:string, Mail:string", "--db", "mongodb", "--path", "reviews");
+  s("add", "entity", "Note", "--props", "Text:string, Mail:string", "--path", "reviews");
+  s("add", "entity", "Review", "--props", "Text:string, PersonId:Person", "--path", "reviews");
+  s("access", "set", "Note", "all", "--roles", "staff", "--own", "customer", "--owner", "Mail", "--path", "reviews");
+  s("access", "set", "Review", "all", "--roles", "staff", "--own", "customer", "--owner", "PersonId.Mail", "--path", "reviews");
   s("aspire", "--name", "Shop");
 
-  for (const [what, folder] of [["Orders (Clean + DDD)", "orders"], ["Shipping (vertical, con réplica)", "shipping"], ["El AppHost de Aspire", "Shop.AppHost"]]) {
+  for (const [what, folder] of [["Orders (Clean + DDD)", "orders"], ["Shipping (vertical, con réplica)", "shipping"], ["Reviews (con permisos)", "reviews"], ["El AppHost de Aspire", "Shop.AppHost"]]) {
     await check(`${what}: compila`, () => { must("dotnet", ["build", join(system, folder), "-c", "Release", "-v", "q", "-nologo"]); });
   }
-  for (const folder of ["orders", "shipping"]) {
+  for (const folder of ["orders", "shipping", "reviews"]) {
     await check(`Los tests de ${folder} pasan`, () => {
       const reports = join(work, `tests-${folder}`);
       const done = run("dotnet", ["test", join(system, folder), "-c", "Release", "--no-build", "-v", "q", "-nologo", "--logger", "trx", "--results-directory", reports]);
@@ -257,6 +286,32 @@ try {
     expect(await ship("PUT", `/${created.id}`, { orderId: created.orderId, label: "y" }, { "If-Match": `"${created.rowVersion}"` }), 412, "con la versión antigua");
     equal("x", expect(await ship("GET", `/${created.id}`), 200, "leer").label, "label");
     expect(await ship("DELETE", `/${created.id}`), 204, "borrar");
+  });
+  await check("Permisos: cada cliente ve y cambia solo lo suyo; un empleado, todo", async () => {
+    const identity = provider(5465, "reviews");
+    const reviews = start("reviews", "reviews-db", 5464, identity.settings);
+    await ready(reviews);
+    const [staff, ana, luis] = [identity.as("jefa@example.com", "staff"), identity.as("Ana@example.com", "customer"), identity.as("luis@example.com", "customer")];
+    const as = (who, method, path, body) => call(reviews.base, method, `/api/v1${path}`, body, who);
+    expect(await as({}, "GET", "/notes"), 401, "sin sesión");
+    expect(await as(identity.as("x@example.com", "otro"), "GET", "/notes"), 403, "sin el rol");
+    const mine = expect(await as(ana, "POST", "/notes", { text: "de Ana" }), 201, "Ana crea sin decir de quién");
+    equal("ana@example.com", mine.mail, "de quién es");
+    expect(await as(staff, "POST", "/notes", { text: "de Ana, en mayúsculas", mail: "ANA@example.com" }), 201, "una empleada, para Ana");
+    expect(await as(luis, "POST", "/notes", { text: "de Luis" }), 201, "Luis");
+    expect(await as(luis, "POST", "/notes", { text: "para Ana", mail: "ana@example.com" }), 403, "Luis, para Ana");
+    const texts = async (who, path) => expect(await as(who, "GET", `${path}?sort=text`), 200, path).items.map((x) => x.text);
+    equal(["de Ana", "de Ana, en mayúsculas"], await texts(ana, "/notes"), "las de Ana");
+    equal(["de Luis"], await texts(luis, "/notes"), "las de Luis");
+    equal(3, (await texts(staff, "/notes")).length, "las que ve una empleada");
+    expect(await as(luis, "GET", `/notes/${mine.id}`), 404, "la de otro");
+    expect(await as(luis, "DELETE", `/notes/${mine.id}`), 404, "borrar la de otro");
+    const [person, other] = [expect(await as(staff, "POST", "/persons", { name: "Ana", mail: "Ana@Example.com" }), 201, "Ana").id, expect(await as(staff, "POST", "/persons", { name: "Luis", mail: "luis@example.com" }), 201, "Luis").id];
+    expect(await as(ana, "POST", "/reviews", { text: "muy bien" }), 201, "su reseña, sin decir de quién");
+    expect(await as(staff, "POST", "/reviews", { text: "regular", personId: other }), 201, "otra");
+    equal(["muy bien"], await texts(ana, "/reviews"), "las reseñas de Ana");
+    equal(person, expect(await as(ana, "GET", "/reviews"), 200, "leer").items[0].personId, "su persona");
+    equal([], await texts(identity.as("nadie@example.com", "customer"), "/reviews"), "las de quien no tiene ninguna");
   });
 } catch (error) {
   failed = true;

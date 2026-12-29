@@ -52,6 +52,7 @@ public sealed class McpServer(string root, string? packageSource)
         subscribe to the other service's events instead. Business actions of an aggregate (clean-ddd) are
         operations (add_operation), not properties. What takes several steps or services and may not finish
         (book, pay, confirm) is a process (set_process): what each step waits for, its time limit and what is undone.
+        Who can do what (roles, customers only with their own rows, what is public) is set_access, never code in the endpoints.
         """;
 
     public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default)

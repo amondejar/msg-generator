@@ -2222,6 +2222,79 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         Pass 'on the server: the services'' clients with its secrets, and the script that makes them in a Keycloak already running'
     } else { Write-Host $flOut; Fail 'on the server: the services'' clients' }
 
+    Step 'stratum access (who can do what: by roles, only with their own, without signing in)'
+    $ac = Join-Path $Work 'access'; New-Item -ItemType Directory -Force $ac | Out-Null
+    $acP = Join-Path $ac 'players'; $acB = Join-Path $ac 'bookings'
+    Invoke-Dotnet $StratumDll new Players -o $acP --architecture vertical-slice --auth --package-source $Pkgs
+    Invoke-Dotnet $StratumDll new Bookings -o $acB --architecture clean-ddd --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Player --props 'Name:string, Email:string, Level:int?' --path $acP
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path $acP
+    Invoke-Dotnet $StratumDll events on Player --path $acP
+    Invoke-Dotnet $StratumDll add entity Court --props 'Name:string' --path $acB
+    Invoke-Dotnet $StratumDll replica add $acP Player --fields Name --path $acB
+    Invoke-Dotnet $StratumDll add entity Booking --props 'Reference:string, Price:decimal, CourtId:Court, PlayerId:Player' --path $acB
+    foreach ($o in 'Cancel', 'Refund') { Invoke-Dotnet $StratumDll entity operation add Booking $o --path $acB }
+    # Like a service from before 1.2: a CreateAuthenticatedClient of its own in ApiFactory.cs, that has to keep doing everything.
+    $acFactory = Join-Path $acB 'tests\Bookings.Api.Tests\ApiFactory.cs'
+    $acOwn = '    public HttpClient CreateAuthenticatedClient(string user = "test-user") { var client = CreateClient(); client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, user); return client; }' + "`n`n"
+    [System.IO.File]::WriteAllText($acFactory, [System.IO.File]::ReadAllText($acFactory).Replace('    protected override void ConfigureWebHost', $acOwn + '    protected override void ConfigureWebHost'))
+    Invoke-Dotnet $StratumDll aspire --name Padel --path $ac
+    Invoke-Dotnet $StratumDll gateway on bff --path $ac
+    Invoke-Dotnet $StratumDll identity keycloak --path $ac
+    Invoke-Dotnet $StratumDll backoffice on --path $ac
+    $acNo = Get-DotnetOutput $StratumDll access set Booking read --own customer --path $acB
+    $acNo2 = Get-DotnetOutput $StratumDll access set Booking create --public --path $acB
+    $acNo3 = Get-DotnetOutput $StratumDll access owner Booking CourtId --path $acB
+    $acOwner = Get-DotnetOutput $StratumDll access owner Booking --path $acB
+    Invoke-Dotnet $StratumDll access set Booking all --roles employee --path $acB
+    $acSet = Get-DotnetOutput $StratumDll access set Booking 'read,create,Cancel' --roles employee --own customer --owner PlayerId.Email --path $acB
+    $acAgain = Get-DotnetOutput $StratumDll access set Booking 'read,create,Cancel' --roles employee --own customer --path $acB
+    Invoke-Dotnet $StratumDll access set Court read --public --path $acB
+    Invoke-Dotnet $StratumDll access set Court 'create,update,delete' --roles employee --path $acB
+    Invoke-Dotnet $StratumDll access owner Player Email --path $acP
+    Invoke-Dotnet $StratumDll access set Player all --roles employee --path $acP
+    Invoke-Dotnet $StratumDll access set Player 'read,create,update' --roles employee --own customer --path $acP
+    if ($acNo -like '*falta decir de qui*es cada Booking*' -and $acNo2 -like '*solo se puede leer*' -and $acNo3 -like '*no puede decir de qui*' -and $acOwner.Contains('PlayerId.Email (email)') `
+        -and $acSet.Contains('La copia de Player (Players) trae ahora') -and $acSet.Contains('customer (solo lo suyo)') -and $acSet -like '*Price: lo que no deba elegir*' -and $acAgain -like '*Nada que cambiar*') {
+        Pass 'access set: what''s missing is said before writing, and the copy of another service brings the address of its person'
+    } else { $acNo; $acNo2; $acNo3; $acOwner; $acSet; $acAgain; Fail 'access set' }
+    $acF = Join-Path $acB 'src\Bookings.Api\Features'
+    $acRules = Get-Content (Join-Path $acF 'Bookings\BookingAccess.g.cs') -Raw
+    $acEnd = Get-Content (Join-Path $acF 'Bookings\BookingEndpoints.g.cs') -Raw
+    if ($acRules.Contains('CanCancel { get; } = new() { All = ["employee"], Own = ["customer"] };') -and $acRules.Contains('PlayerReplicas.Where(r => r.Email.ToLower() == value)') `
+        -and $acEnd.Contains('.AllowList(BookingAccess.Read, BookingAccess.Owner)') -and $acEnd.Contains('.AllowByDefault(BookingAccess.Update.OnlyAll())') `
+        -and (Get-Content (Join-Path $acF 'Bookings\BookingOperationEndpoints.g.cs') -Raw).Contains('Refund).WithName("RefundBooking").Allow(BookingAccess.CanRefund);') `
+        -and (Get-Content (Join-Path $acB 'src\Bookings.Infrastructure\Persistence\Bookings\BookingLister.g.cs') -Raw).Contains('mine.Contains(e.PlayerId)') `
+        -and (Get-Content (Join-Path $acF 'Courts\CourtAccess.g.cs') -Raw).Contains('Read { get; } = new() { Public = true };') `
+        -and (Get-Content (Join-Path $acB 'stratum.json') -Raw).Contains('"auth": true') `
+        -and (Get-Content (Join-Path $acB 'tests\Bookings.Api.Tests\Features\BookingEndpointsTests.Access.g.cs') -Raw).Contains('EachOneOnlySeesTheirs') `
+        -and (Get-Content (Join-Path $acB 'tests\Bookings.Api.Tests\Features\CourtEndpointsTests.Access.g.cs') -Raw).Contains('AnyoneCanReadThem')) {
+        Pass 'access: checked before each endpoint''s code, in its lists too, with their tests; a public read needs no session'
+    } else { Fail 'access: the generated code' }
+    $acBo = Get-DotnetOutput $StratumDll access backoffice employee --path $ac
+    $acAuth = Get-DotnetOutput $StratumDll feature off auth --path $acB
+    Invoke-Dotnet $StratumDll entity operation remove Booking Refund --path $acB
+    $acRealm = Get-Content (Join-Path $ac 'Padel.AppHost\Realms\padel.json') -Raw | ConvertFrom-Json
+    $acDemo = $acRealm.users | Where-Object { $_.username -eq 'demo' }; $acCustomer = $acRealm.users | Where-Object { $_.username -eq 'customer' }
+    $acClient = $acRealm.clients | Where-Object { $_.clientId -eq 'padel-service-bookings' }
+    $acGw = Get-Content (Join-Path $ac 'Padel.Gateway\GatewayWiring.g.cs') -Raw
+    if ($acBo -like '*entra solo: employee*' -and $acAuth -like '*tiene permisos*' -and -not (Get-Content (Join-Path $acB 'stratum.json') -Raw).Contains('Refund') `
+        -and $acGw.Contains('BackofficeRoles = ["employee"];') -and $acGw.Contains('FrontendCookies(') `
+        -and (Get-Content (Join-Path $ac 'Padel.Backoffice\src\stratum\model.g.ts') -Raw).Contains('"history": [') `
+        -and (($acRealm.roles.realm | ForEach-Object { $_.name }) -join ',') -eq 'customer,employee' -and $acDemo.realmRoles -contains 'employee' -and $acDemo.realmRoles -notcontains 'customer' `
+        -and $acCustomer.realmRoles -contains 'customer' -and @($acClient.protocolMappers | Where-Object { $_.name -eq 'stratum-service' }).Count -eq 1) {
+        Pass 'access: the backoffice only for its roles, the roles in Keycloak with someone to try each one, and an operation that goes takes its own'
+    } else { $acBo; $acAuth; Fail 'access: around the services' }
+    Invoke-Dotnet $StratumDll aspire --name Padel --path $ac   # the backoffice's pages follow the services
+    Invoke-Dotnet $StratumDll spec --path $acB
+    $acList = Get-DotnetOutput $StratumDll access --path $ac
+    $acPlan = Get-DotnetOutput $StratumDll access set Booking delete --roles admin --dry-run --path $acB
+    if ($acList -like '*ver: cualquiera, sin iniciar*' -and $acList.Contains('Backoffice: employee') -and $acPlan.Contains('borrar: admin') -and -not (Get-Content (Join-Path $acB 'stratum.json') -Raw).Contains('"admin"') `
+        -and @(Get-ChildItem (Join-Path $acB 'docs') -Recurse -Filter *.md | Where-Object { (Get-Content $_.FullName -Raw).Contains('### Permisos') }).Count -gt 0) {
+        Invoke-Dotnet $StratumDll verify --path $ac
+        Pass 'access: in the specification, and a plan before writing'
+    } else { $acList; $acPlan; Fail 'access: around it' }
+
     Step 'Teams: stratum merge (two branches changing the same system)'
     $mrg = Join-Path $Work 'merge'
     New-Item -ItemType Directory -Path $mrg | Out-Null
@@ -2963,6 +3036,8 @@ components:
         Invoke-Dotnet test $s -c Release -v q -nologo; Pass "process: $(Split-Path $s -Leaf) builds and its tests pass"
     }
     Invoke-Dotnet build (Join-Path $fl 'Flow.AppHost') -c Release -v q -nologo; Pass 'process: its AppHost builds, with the services'' own clients'
+    foreach ($s in $acB, $acP) { Invoke-Dotnet test $s -c Release -v q -nologo; Pass "access: $(Split-Path $s -Leaf) builds and its tests pass" }
+    Invoke-Dotnet build (Join-Path $ac 'Padel.Gateway') -c Release -v q -nologo; Pass 'access: its gateway builds'
     # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
     foreach ($s in 'catalog', 'sales') {
         Invoke-Dotnet test (Join-Path $cpw $s) -c Release -v q -nologo; Pass "adopt copy: $s builds and its tests pass"

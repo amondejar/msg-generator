@@ -155,6 +155,9 @@ public sealed record EntityDefinition
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsAudited => Audit == true;
 
+    /// <summary>Who can do what with it ("stratum access", 1.7). Null: whoever signs in, everything (as before).</summary>
+    public AccessSettings? Access { get; init; }
+
     /// <summary>How the system's backoffice shows it ("stratum backoffice entity"): null = everything by default.</summary>
     public BackofficeSettings? Backoffice { get; init; }
 

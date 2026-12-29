@@ -19,7 +19,7 @@ namespace Stratum.Core.Generation;
 /// <item>A user demo / demo.</item>
 /// </list>
 /// The realm file (AppHost/Realms/&lt;system&gt;.json) is the user's: Stratum creates it once and afterwards only keeps
-/// its clients' audience-* mappers in step with the services.
+/// its clients' audience-* mappers in step with the services, and adds the roles its permissions name.
 /// </summary>
 public static partial class IdentityGenerator
 {
@@ -147,7 +147,8 @@ public static partial class IdentityGenerator
     public static string Authority(string appHostName) => $"http://localhost:{KeycloakPort}/realms/{Realm(appHostName)}";
 
     /// <summary>Creates the realm file, or brings its audience mappers up to date; returns the gateway client's secret.</summary>
-    internal static string Generate(string root, string appHostName, IReadOnlyList<AspireService> services, List<string> created, List<string> updated)
+    internal static string Generate(string root, string appHostName, IReadOnlyList<AspireService> services, List<string> created, List<string> updated,
+        IReadOnlyList<string>? backofficeRoles = null)
     {
         var relative = RealmFile(appHostName);
         var path = Path.Combine(root, relative);
@@ -189,7 +190,7 @@ public static partial class IdentityGenerator
         foreach (var (service, reads) in callers)
         {
             var client = Client(clients, ServiceClient(appHostName, service), () => ServiceClientJson(appHostName, service));
-            client["protocolMappers"] = new JsonArray([.. reads.Select(s => Audience(s.ResourceName))]);
+            client["protocolMappers"] = new JsonArray([.. reads.Select(s => Audience(s.ResourceName)), ServiceMark()]);
             if (string.IsNullOrEmpty(client["secret"]?.GetValue<string>()))
             {
                 client["secret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();   // of the local realm only
@@ -201,6 +202,8 @@ public static partial class IdentityGenerator
         {
             clients.Remove(gone);
         }
+
+        Roles(realm, appHostName, [.. services.Select(s => s.Definition)], backofficeRoles ?? []);
 
         // A user imported without realm roles doesn't get the realm's default ones: without offline_access, the BFF's sign-in
         // (scope offline_access, for its refresh token) fails with "Offline tokens not allowed for the user or client".
@@ -335,6 +338,75 @@ public static partial class IdentityGenerator
         return sb.ToString();
     }
 
+    /// <summary>
+    /// The roles the permissions name ("stratum access"), in the realm: the new ones are added (none goes: the realm is yours). The first
+    /// time, the user demo gets the ones that work with everything, and each one that only sees its own gets a user to try it (customer / customer).
+    /// </summary>
+    private static void Roles(JsonObject realm, string appHostName, IReadOnlyList<ServiceDefinition> services, IReadOnlyList<string> backofficeRoles)
+    {
+        var staff = Permissions.StaffRoles(services).Concat(backofficeRoles).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var wanted = Permissions.Roles(services).Concat(backofficeRoles).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (wanted.Count == 0)
+        {
+            return;
+        }
+
+        var roles = realm["roles"] as JsonObject ?? [];
+        realm["roles"] = roles;
+        var known = roles["realm"] as JsonArray ?? [];
+        roles["realm"] = known;
+        var users = realm["users"] as JsonArray ?? [];
+        realm["users"] = users;
+        JsonObject? User(string name) => users.OfType<JsonObject>().FirstOrDefault(u => string.Equals(u["username"]?.GetValue<string>(), name, StringComparison.OrdinalIgnoreCase));
+        foreach (var role in wanted.Where(w => known.OfType<JsonObject>().All(r => !string.Equals(r["name"]?.GetValue<string>(), w, StringComparison.OrdinalIgnoreCase))))
+        {
+            known.Add(new JsonObject { ["name"] = role });
+            if (staff.Contains(role))
+            {
+                if (User("demo") is { } demo)
+                {
+                    var own = demo["realmRoles"] as JsonArray ?? [OfflineAccess];
+                    demo["realmRoles"] = own;
+                    own.Add(role);
+                }
+            }
+            else if (User(role) is null)
+            {
+                users.Add(TestUser(appHostName, role.ToLowerInvariant(), role, "Test", role));
+            }
+        }
+    }
+
+    /// <summary>In the tokens of a service of the system: the others let it do everything (AccessRoles.ServiceClaim).</summary>
+    private static JsonObject ServiceMark() => new()
+    {
+        ["name"] = "stratum-service",
+        ["protocol"] = "openid-connect",
+        ["protocolMapper"] = "oidc-hardcoded-claim-mapper",
+        ["consentRequired"] = false,
+        ["config"] = new JsonObject
+        {
+            ["claim.name"] = "stratum_service",
+            ["claim.value"] = "true",
+            ["jsonType.label"] = "boolean",
+            ["id.token.claim"] = "false",
+            ["access.token.claim"] = "true",
+            ["userinfo.token.claim"] = "false",
+        },
+    };
+
+    private static JsonObject TestUser(string appHostName, string name, string firstName, string lastName, params string[] roles) => new()
+    {
+        ["username"] = name,
+        ["enabled"] = true,
+        ["email"] = $"{name}@{Realm(appHostName)}.test",
+        ["emailVerified"] = true,
+        ["firstName"] = firstName,
+        ["lastName"] = lastName,
+        ["credentials"] = new JsonArray(new JsonObject { ["type"] = "password", ["value"] = name, ["temporary"] = false }),
+        ["realmRoles"] = new JsonArray([OfflineAccess, .. roles.Select(r => (JsonNode)r)]),
+    };
+
     private static JsonObject Client(JsonArray clients, string clientId, Func<JsonObject> create)
     {
         if (clients.OfType<JsonObject>().FirstOrDefault(c => c["clientId"]?.GetValue<string>() == clientId) is { } client)
@@ -356,17 +428,7 @@ public static partial class IdentityGenerator
         ["registrationAllowed"] = false,
         ["accessTokenLifespan"] = 300,
         ["clients"] = new JsonArray(),
-        ["users"] = new JsonArray(new JsonObject
-        {
-            ["username"] = "demo",
-            ["enabled"] = true,
-            ["email"] = $"demo@{Realm(appHostName)}.test",
-            ["emailVerified"] = true,
-            ["firstName"] = "Demo",
-            ["lastName"] = "User",
-            ["credentials"] = new JsonArray(new JsonObject { ["type"] = "password", ["value"] = "demo", ["temporary"] = false }),
-            ["realmRoles"] = new JsonArray(OfflineAccess),
-        }),
+        ["users"] = new JsonArray(TestUser(appHostName, "demo", "Demo", "User")),
     };
 
     private static JsonObject GatewayClientJson(string appHostName)

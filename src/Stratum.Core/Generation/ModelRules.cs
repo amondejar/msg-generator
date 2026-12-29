@@ -139,6 +139,11 @@ public static partial class ModelRules
             throw new StratumException(string.Join("\n", processProblems));
         }
 
+        if (Permissions.Problems(definition).ToList() is { Count: > 0 } accessProblems)
+        {
+            throw new StratumException(string.Join("\n", accessProblems));
+        }
+
         if (Jobs.Problems(definition).ToList() is { Count: > 0 } jobProblems)
         {
             throw new StratumException(string.Join("\n", jobProblems));

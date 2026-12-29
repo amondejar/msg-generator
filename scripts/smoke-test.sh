@@ -1847,7 +1847,7 @@ BO_GW="$("${MSG[@]}" gateway off --path "$SYS" 2>&1 || true)"
   && grep -q 'builder.AddViteApp("backoffice", "../Shop.Backoffice")' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q 'systemGateway.WithEnvironment("Gateway__Backoffice__Url", systemBackoffice.GetEndpoint("http"))' "$SYS/Shop.AppHost/StratumServices.g.cs" \
   && grep -q 'systemBackoffice.WithEnvironment("VITE_GATEWAY_URL", systemGateway.GetEndpoint("http"))' "$SYS/Shop.AppHost/StratumServices.g.cs" \
-  && grep -q 'BackofficePrefix + "/{\*\*rest:nonfile}"' "$SYS/Shop.Gateway/GatewayWiring.g.cs" \
+  && grep -q 'context.SetEndpoint(null);' "$SYS/Shop.Gateway/GatewayWiring.g.cs" \
   && grep -q 'app.Use(BackofficeBase)' "$SYS/Shop.Gateway/GatewayWiring.g.cs" && ! grep -q 'MapGet(BackofficePrefix' "$SYS/Shop.Gateway/GatewayWiring.g.cs" \
   && grep -q '"key": "orders.Order"' "$BO/src/stratum/model.g.ts" && grep -q '"label": "Nº"' "$BO/src/stratum/model.g.ts" && grep -q '"login": true' "$BO/src/stratum/model.g.ts" \
   && grep -q 'export interface OrderRequest' "$BO/src/stratum/api/orders.g.ts" && grep -q 'export \* as billing' "$BO/src/stratum/api/index.g.ts" \
@@ -2201,6 +2201,73 @@ FLC="$WORK/flows-deploy-check"; FLA="$WORK/flows-deploy-apphost"; rm -rf "$FLC" 
 { echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$FL_AH"; } > "$FLC/Generated.cs"
 FL_OUT="$(dotnet run --project "$FLC" -v q -- "$FLA" Realms/flow.json flow-gateway flow-spa flow-scenarios 2>&1)" && [[ "$FL_OUT" == *"services (1)"* ]] && bash -n "$FLA/.deploy/clients.sh" \
   && pass "on the server: the services' clients with its secrets, and the script that makes them in a Keycloak already running" || { echo "$FL_OUT"; fail "on the server: the services' clients"; }
+
+echo "▶ stratum access (who can do what: by roles, only with their own, without signing in)"
+AC="$WORK/access"; rm -rf "$AC"; mkdir -p "$AC"
+"${MSG[@]}" new Players -o "$AC/players" --architecture vertical-slice --auth --package-source "$PKGS" >/dev/null
+"${MSG[@]}" new Bookings -o "$AC/bookings" --architecture clean-ddd --package-source "$PKGS" >/dev/null
+"${MSG[@]}" add entity Player --props "Name:string, Email:string, Level:int?" --path "$AC/players" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$AC/players" >/dev/null
+"${MSG[@]}" events on Player --path "$AC/players" >/dev/null
+"${MSG[@]}" add entity Court --props "Name:string" --path "$AC/bookings" >/dev/null
+"${MSG[@]}" replica add "$AC/players" Player --fields Name --path "$AC/bookings" >/dev/null
+"${MSG[@]}" add entity Booking --props "Reference:string, Price:decimal, CourtId:Court, PlayerId:Player" --path "$AC/bookings" >/dev/null
+for o in Cancel Refund; do "${MSG[@]}" entity operation add Booking $o --path "$AC/bookings" >/dev/null; done
+# Like a service from before 1.2: a CreateAuthenticatedClient of its own in ApiFactory.cs, that has to keep doing everything.
+python3 - "$AC/bookings/tests/Bookings.Api.Tests/ApiFactory.cs" <<'PY'
+import sys
+path = sys.argv[1]
+text = open(path, encoding="utf-8").read()
+own = '    public HttpClient CreateAuthenticatedClient(string user = "test-user") { var client = CreateClient(); client.DefaultRequestHeaders.Add(TestAuthHandler.HeaderName, user); return client; }\n\n'
+open(path, "w", encoding="utf-8").write(text.replace("    protected override void ConfigureWebHost", own + "    protected override void ConfigureWebHost"))
+PY
+"${MSG[@]}" aspire --name Padel --path "$AC" >/dev/null
+"${MSG[@]}" gateway on bff --path "$AC" >/dev/null
+"${MSG[@]}" identity keycloak --path "$AC" >/dev/null
+"${MSG[@]}" backoffice on --path "$AC" >/dev/null
+AC_NO="$("${MSG[@]}" access set Booking read --own customer --path "$AC/bookings" 2>&1 || true)"
+AC_NO2="$("${MSG[@]}" access set Booking create --public --path "$AC/bookings" 2>&1 || true)"
+AC_NO3="$("${MSG[@]}" access owner Booking CourtId --path "$AC/bookings" 2>&1 || true)"
+AC_OWNER="$("${MSG[@]}" access owner Booking --path "$AC/bookings")"
+"${MSG[@]}" access set Booking all --roles employee --path "$AC/bookings" >/dev/null
+AC_SET="$("${MSG[@]}" access set Booking read,create,Cancel --roles employee --own customer --owner PlayerId.Email --path "$AC/bookings")"
+AC_AGAIN="$("${MSG[@]}" access set Booking read,create,Cancel --roles employee --own customer --path "$AC/bookings")"
+"${MSG[@]}" access set Court read --public --path "$AC/bookings" >/dev/null
+"${MSG[@]}" access set Court create,update,delete --roles employee --path "$AC/bookings" >/dev/null
+"${MSG[@]}" access owner Player Email --path "$AC/players" >/dev/null
+"${MSG[@]}" access set Player all --roles employee --path "$AC/players" >/dev/null
+"${MSG[@]}" access set Player read,create,update --roles employee --own customer --path "$AC/players" >/dev/null
+AC_CODE="$AC/bookings/src/Bookings.Api/Features"
+[[ "$AC_NO" == *"falta decir de quién es cada Booking"* && "$AC_NO2" == *"sin iniciar sesión solo se puede leer"* && "$AC_NO3" == *"no puede decir de quién es"* && "$AC_OWNER" == *"PlayerId.Email (email)"* ]] \
+  && [[ "$AC_SET" == *"La copia de Player (Players) trae ahora"* && "$AC_SET" == *"customer (solo lo suyo)"* && "$AC_SET" == *"también Price"* && "$AC_AGAIN" == *"Nada que cambiar"* ]] \
+  && pass "access set: what's missing is said before writing, and the copy of another service brings the address of its person" \
+  || { echo "$AC_NO"; echo "$AC_NO2"; echo "$AC_NO3"; echo "$AC_OWNER"; echo "$AC_SET"; echo "$AC_AGAIN"; fail "access set"; }
+grep -q 'CanCancel { get; } = new() { All = \["employee"\], Own = \["customer"\] };' "$AC_CODE/Bookings/BookingAccess.g.cs" && grep -q 'PlayerReplicas.Where(r => r.Email.ToLower() == value)' "$AC_CODE/Bookings/BookingAccess.g.cs" \
+  && grep -q '.AllowList(BookingAccess.Read, BookingAccess.Owner)' "$AC_CODE/Bookings/BookingEndpoints.g.cs" && grep -q '.AllowByDefault(BookingAccess.Update.OnlyAll())' "$AC_CODE/Bookings/BookingEndpoints.g.cs" \
+  && grep -q 'Refund).WithName("RefundBooking").Allow(BookingAccess.CanRefund);' "$AC_CODE/Bookings/BookingOperationEndpoints.g.cs" \
+  && grep -q 'mine.Contains(e.PlayerId)' "$AC/bookings/src/Bookings.Infrastructure/Persistence/Bookings/BookingLister.g.cs" \
+  && grep -q 'Read { get; } = new() { Public = true };' "$AC_CODE/Courts/CourtAccess.g.cs" && grep -q '"auth": true' "$AC/bookings/stratum.json" \
+  && grep -q 'EachOneOnlySeesTheirs' "$AC/bookings/tests/Bookings.Api.Tests/Features/BookingEndpointsTests.Access.g.cs" && grep -q 'AnyoneCanReadThem' "$AC/bookings/tests/Bookings.Api.Tests/Features/CourtEndpointsTests.Access.g.cs" \
+  && pass "access: checked before each endpoint's code, in its lists too, with their tests; a public read needs no session" || fail "access: the generated code"
+AC_BO="$("${MSG[@]}" access backoffice employee --path "$AC")"
+AC_AUTH="$("${MSG[@]}" feature off auth --path "$AC/bookings" 2>&1 || true)"
+"${MSG[@]}" entity operation remove Booking Refund --path "$AC/bookings" >/dev/null
+AC_REALM="$AC/Padel.AppHost/Realms/padel.json"; AC_GW="$AC/Padel.Gateway/GatewayWiring.g.cs"
+[[ "$AC_BO" == *"entra solo: employee"* && "$AC_AUTH" == *"tiene permisos"* ]] && ! grep -q 'Refund' "$AC/bookings/stratum.json" \
+  && grep -q 'BackofficeRoles = \["employee"\];' "$AC_GW" && grep -q 'FrontendCookies(' "$AC_GW" && grep -q '"history": \[' "$AC/Padel.Backoffice/src/stratum/model.g.ts" \
+  && { ! command -v node >/dev/null || node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const u=Object.fromEntries(r.users.map(x=>[x.username,x.realmRoles]));const s=r.clients.find(c=>c.clientId==="padel-service-bookings");process.exit(r.roles.realm.map(x=>x.name).join()==="customer,employee"&&u.demo.includes("employee")&&!u.demo.includes("customer")&&u.customer.includes("customer")&&s.protocolMappers.some(m=>m.config["claim.name"]==="stratum_service")?0:1)' "$AC_REALM"; } \
+  && pass "access: the backoffice only for its roles, the roles in Keycloak with someone to try each one, and an operation that goes takes its own" \
+  || { echo "$AC_BO"; echo "$AC_AUTH"; fail "access: around the services"; }
+"${MSG[@]}" aspire --name Padel --path "$AC" >/dev/null   # the backoffice's pages follow the services
+"${MSG[@]}" spec --path "$AC/bookings" >/dev/null
+AC_LIST="$("${MSG[@]}" access --path "$AC")"
+AC_MCP="$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_access","arguments":{"service":"bookings","entity":"Booking","actions":"delete","roles":"admin"}}}' \
+  | "${MSG[@]}" mcp --path "$AC" 2>/dev/null)"
+[[ "$AC_LIST" == *"ver: cualquiera, sin iniciar sesión"* && "$AC_LIST" == *"Backoffice: employee"* && "$AC_MCP" == *"borrar: admin"* ]] && ! grep -q '"admin"' "$AC/bookings/stratum.json" \
+  && grep -rq "### Permisos" "$AC/bookings/docs" && "${MSG[@]}" verify --path "$AC" >/dev/null \
+  && pass "access: in the specification and for the assistants (a plan first)" || { echo "$AC_LIST"; echo "$AC_MCP"; fail "access: around it"; }
 
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
@@ -2842,6 +2909,9 @@ if [[ $ONLINE == 1 ]]; then
   # 1.6: processes between services, and a copy that signs in to be read, compiled and tested (one with MongoDB).
   for s in "$FL/orders" "$FL/payments" "$FLM/tickets"; do quiet dotnet test "$s" -c Release -v q -nologo && pass "process: $(basename "$s") builds and its tests pass" || fail "process: $(basename "$s") (1.6)"; done
   dotnet build "$FL/Flow.AppHost" -c Release -v q -nologo >/dev/null && pass "process: its AppHost builds, with the services' own clients" || fail "process: the AppHost (1.6)"
+  # 1.7: the permissions, compiled and tested in both architectures, with their gateway.
+  for s in bookings players; do quiet dotnet test "$AC/$s" -c Release -v q -nologo && pass "access: $s builds and its tests pass" || fail "access: $s (1.7)"; done
+  dotnet build "$AC/Padel.Gateway" -c Release -v q -nologo >/dev/null && pass "access: its gateway builds" || fail "access: the gateway (1.7)"
   # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
   for s in catalog sales; do quiet dotnet test "$CPW/$s" -c Release -v q -nologo && pass "adopt copy: $s builds and its tests pass" || fail "adopt copy: $s (1.5)"; done
   # 1.3: the rules over a copy, compiled and tested in both architectures.
