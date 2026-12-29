@@ -78,6 +78,9 @@ public sealed partial class ApiFactory
         {
             options.OutboxDispatcherEnabled = false;
             options.ConsumersEnabled = false;
+            // @stratum:if processes
+            options.ProcessClockEnabled = false;   // the time of the processes: the tests move it (ProcessClock.RunDueAsync)
+            // @stratum:end
         });
         // @stratum:end
     }

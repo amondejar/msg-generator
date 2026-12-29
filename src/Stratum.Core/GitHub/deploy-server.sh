@@ -84,7 +84,22 @@ deploy() {
 $(tail -n 40 "$log")"
     return 1
   fi
+  clients
   works
+}
+
+# The clients the services sign in with (.deploy/clients.sh, written by the AppHost), in a Keycloak that had its realm already.
+clients() {
+  local script="$app/$apphost/.deploy/clients.sh" end=$((SECONDS + 120)) said=""
+  [[ -s "$script" ]] || return 0
+  until said="$(bash "$script" 2>&1 </dev/null)"; do
+    if (( SECONDS >= end )); then
+      say "AVISO: no se han podido crear en Keycloak los clientes de los servicios: $said Las copias de datos de otros servicios no traerán lo que ya existía hasta que los crees (bash $script)."
+      return 0
+    fi
+    sleep "$pause"
+  done
+  [[ -z "$said" ]] || say "$said"
 }
 
 # The backups of the system ("stratum deploy backups on"), if they're there already.

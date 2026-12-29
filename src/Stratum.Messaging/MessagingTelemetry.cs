@@ -28,6 +28,9 @@ public static class MessagingTelemetry
     private static readonly Histogram<double> ProcessDuration = Meter.CreateHistogram<double>(
         "stratum.messaging.process.duration", "ms", "Time a handler took with one received event.");
 
+    private static readonly Counter<long> ProcessCounter = Meter.CreateCounter<long>(
+        "stratum.process.finished", "{process}", "Processes between services that ended (outcome: completed, cancelled, ended) or got stuck (stuck).");
+
     /// <summary>The trace id (32 hex characters) of a W3C traceparent ("00-traceid-spanid-flags"), or null.</summary>
     public static string? TraceIdOf(string? traceParent) =>
         traceParent is { Length: >= 35 } && traceParent[2] == '-' && traceParent[35] == '-' ? traceParent[3..35] : null;
@@ -67,6 +70,15 @@ public static class MessagingTelemetry
 
     internal static void Sent(string topic, bool ok) =>
         SentCounter.Add(1, new KeyValuePair<string, object?>("messaging.destination.name", topic), new KeyValuePair<string, object?>("outcome", ok ? "sent" : "failed"));
+
+    /// <summary>Counts the ones that finish or get stuck, not each step.</summary>
+    internal static void Process(string process, string status)
+    {
+        if (status != ProcessStatus.Running)
+        {
+            ProcessCounter.Add(1, new KeyValuePair<string, object?>("process", process), new KeyValuePair<string, object?>("outcome", status));
+        }
+    }
 
     internal static void Processed(string topic, string consumer, string outcome, int durationMs)
     {

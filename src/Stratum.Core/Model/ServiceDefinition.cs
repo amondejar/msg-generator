@@ -53,6 +53,9 @@ public sealed record ServiceDefinition
     /// </summary>
     public IReadOnlyList<ReplicaDefinition>? Replicas { get; init; }
 
+    /// <summary>Processes with several steps and time limits, usually between services ("stratum process set"). Null when there are none.</summary>
+    public IReadOnlyList<ProcessDefinition>? Processes { get; init; }
+
     /// <summary>Enumerations entities can use as property types.</summary>
     public IReadOnlyList<EnumDefinition>? Enums { get; init; }
 

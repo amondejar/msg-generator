@@ -157,6 +157,9 @@ internal static partial class Cli
                                                  Relaciones entre entidades del servicio (1–N, 1–1, N–M, composición)
           stratum job list | add <Nombre> --every 1h | remove <Nombre> [--delete-own-files]  [--path] [--dry-run]
                                                  Tareas programadas: código tuyo cada intervalo (30s, 5m, 1h, 1d, 1h30m)
+          stratum process list | show <Proceso> | set <Proceso> --entity <Entidad> --step "Payment: 15m -> Cancel" --on "Payment: Confirm -> completed"
+                        | remove <Proceso>  [--path] [--dry-run]   | running [--stuck] | retry <Servicio> <id>
+                                                 Procesos de varios pasos entre servicios: qué espera cada uno, cuánto, y qué se deshace
           stratum spec [--path <servicio o sistema>] [--dry-run]
                                                  Especificación e historias de usuario en docs/ (para personas y modelos)
           stratum story list | show <ID> | new "<título>" [--as <rol>] [--want <qué>] [--so <beneficio>]
@@ -302,6 +305,7 @@ internal static partial class Cli
             "rule" => RuleCommand(args[1..], output),
             "replica" => ReplicaCommand(args[1..], output),
             "job" => JobCommand(args[1..], output),
+            "process" or "processes" => ProcessCommand(args[1..], output),
             _ => throw new StratumException($"Comando desconocido '{args[0]}'. Usa 'stratum --help'."),
         };
     }
@@ -6692,7 +6696,7 @@ internal static partial class Cli
             if (action == "add")
             {
                 output.WriteLine("Carga inicial: al arrancar con la réplica vacía, copia lo que ya existía leyendo la API del publicador (GET /api/v1/…).");
-                output.WriteLine("Regenera el AppHost (stratum aspire) para que sepa dónde está; si el publicador pide autenticación: Replicas:<Publicador>:Authorization.");
+                output.WriteLine("Regenera el AppHost (stratum aspire) para que sepa dónde está; con «stratum identity keycloak», también le da un cliente propio para leer del publicador si este pide iniciar sesión.");
             }
         }
 

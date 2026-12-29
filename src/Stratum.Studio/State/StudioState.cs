@@ -426,6 +426,9 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         }
     }
 
+    /// <summary>The open service with its unapplied changes (null when they can't be read yet).</summary>
+    public ServiceDefinition? Model { get; private set; }
+
     /// <summary>Recalculates preview and plan after any edit.</summary>
     public void Recompute()
     {
@@ -435,6 +438,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         }
 
         Plan = null;
+        Model = null;
         StagedChanges = [];
         Preview = [];
         var errors = new List<string>();
@@ -444,6 +448,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
             try
             {
                 var definition = BuildDefinition(draft, errors);
+                Model = definition;
                 Preview = ServiceGenerator.Generate(definition, new GenerationOptions { Team = Team });
 
                 if (errors.Count == 0 && ChangeMode is not null)
@@ -1073,6 +1078,9 @@ public sealed class StudioState(StudioOptions options) : IDisposable
             definition = ServiceKinds.AsWorker(definition, draft.Provider);
         }
 
+        // Its processes, at the end: what they mention may be changing too.
+        definition = definition with { Processes = null };
+
         // Its owners (CODEOWNERS, written when applying).
         try
         {
@@ -1267,6 +1275,19 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         if (!(jobs.Jobs ?? []).SequenceEqual(definition.Jobs ?? []))
         {
             definition = definition with { Jobs = jobs.Jobs };
+        }
+
+        // Processes, one by one (same rules as "stratum process set"); the ones of an entity that goes, go with it.
+        foreach (var process in draft.Processes.Where(p => !draft.Entities.Any(e => e.Removed && e.Name == p.Entity)))
+        {
+            try
+            {
+                definition = Flows.Set(definition, process, Services.Select(s => s.Definition));
+            }
+            catch (StratumException ex)
+            {
+                errors.Add(ex.Message.StartsWith("Proceso ", StringComparison.Ordinal) ? ex.Message : $"{L("Proceso", "Process")} {process.Name}: {ex.Message}");
+            }
         }
 
         // References and operations involve several entities: checked on the whole model.

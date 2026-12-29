@@ -207,7 +207,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "processes", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own
@@ -597,6 +597,45 @@ try {
     await until(async () => await rules.count() === 3, "the rule is still there");
     await until(async () => !(await verdict.innerText()).includes("Comprobando"), "it doesn't end", 60000);
     rmSync(join(system, "stratum.rules.json"));
+  });
+
+  await step("a process with a time limit: suggested, changed in its form, written when applied, and removed", async () => {
+    const sales = join(system, "sales");
+    cli("enum", "update", "OrderStatus", "--values", "Pending, Paid, Cancelled", "--path", sales);
+    cli("entity", "operation", "add", "Order", "Pay", "--path", sales);
+    cli("entity", "operation", "add", "Order", "Cancel", "--params", "Reason:string", "--path", sales);
+    cli("entity", "lifecycle", "Order", "--state", "Status", "--transition", "Pay: Pending -> Paid", "--transition", "Cancel: Pending -> Cancelled", "--path", sales);
+    const file = join(sales, "src", "Sales.Application", "Processes", "OrderProcessProcess.g.cs");
+    await open("");
+    await open("processes");
+    await button("Proceso nuevo").click();
+    const dialog = page.locator(".modal").last();
+    await dialog.locator("#process-entity option", { hasText: "Order (Sales)" }).waitFor({ state: "attached" });
+    await dialog.locator("#process-entity").selectOption({ label: await label(dialog.locator("#process-entity"), "order") });
+    await until(async () => await dialog.locator("#process-name").inputValue() === "OrderProcess", "it doesn't suggest a process for Order");
+    await dialog.locator("input[data-limit='0']").fill("nunca");
+    await dialog.locator(".btn-primary").click();
+    await dialog.locator(".msg.err").waitFor();
+    await dialog.locator("input[data-limit='0']").fill("30m");
+    await dialog.getByLabel("Reason").fill("No se ha pagado");
+    await until(async () => (await dialog.innerText()).includes("si pasan 30m: Cancel(Reason=No se ha pagado)"), "it doesn't say what it will do");
+    await dialog.locator(".btn-primary").click();
+    await dialog.waitFor({ state: "detached" });
+    await page.getByText("OrderProcess está en el borrador de Sales").waitFor();
+    check(!existsSync(file), "it's written before applying");
+    await page.locator(".msg.ok a[href=apply]").click();
+    await button("Aplicar al repositorio").click();
+    await until(() => existsSync(file), "its code isn't there");
+    check(read(join(sales, "stratum.json")).includes('"limit": "30m"') && read(file).includes('PerformCancel("No se ha pagado")'), "the model or the code don't say it");
+    await open("processes");
+    await page.getByRole("tab", { name: "En marcha" }).click();
+    await page.getByText("No está arrancado").waitFor();
+    await page.getByRole("tab", { name: "Definidos" }).click();
+    await button("Quitar").click();
+    await page.getByText("OrderProcess se quita de Sales").waitFor();
+    await page.locator(".msg.ok a[href=apply]").click();
+    await button("Aplicar al repositorio").click();
+    await until(() => !existsSync(file), "its code is still there");
   });
 
   await step("deployment from GitHub: what's missing, on with a click, the commands to copy, and off", async () => {

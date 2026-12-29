@@ -98,7 +98,7 @@ public static class Replicas
         ArgumentNullException.ThrowIfNull(current);
         var replica = Find(current, service, entity);
         var subscriptions = (current.Subscriptions ?? [])
-            .Where(s => !(s.Service == replica.Service && s.Entity == replica.Entity && !s.HasHandler))
+            .Where(s => !(s.Service == replica.Service && s.Entity == replica.Entity && !s.HasHandler) || Flows.Uses(current, s))
             .ToList();
         var replicas = current.Replicas!.Where(r => r != replica).ToList();
         return current with
@@ -175,7 +175,7 @@ public static class Replicas
             return r with { Properties = [.. r.Properties.Select(p => copiable.FirstOrDefault(c => c.Name == p.Name)).OfType<PropertyDefinition>()] };
         }).ToList();
         // A replica that lost one of its events goes, and so do the subscriptions only it used.
-        var orphans = (consumer.Subscriptions ?? []).Where(s => !s.HasHandler && !refreshed.Any(r => r.Service == s.Service && r.Entity == s.Entity)).ToList();
+        var orphans = (consumer.Subscriptions ?? []).Where(s => !s.HasHandler && !Flows.Uses(consumer, s) && !refreshed.Any(r => r.Service == s.Service && r.Entity == s.Entity)).ToList();
         var subscriptions = (consumer.Subscriptions ?? []).Except(orphans).ToList();
         return consumer with
         {
@@ -265,7 +265,7 @@ public static class Replicas
     /// The new data of a copy is read from its owner's API when the service starts. If that API asks to sign in, the rows that
     /// already existed stay without it until they change; and with a condition on it, none of them could be chosen.
     /// </summary>
-    internal static IEnumerable<string> LoadWarnings(ServiceDefinition current, ServiceDefinition updated, IEnumerable<ServiceDefinition> system)
+    internal static IEnumerable<string> LoadWarnings(ServiceDefinition current, ServiceDefinition updated, IEnumerable<ServiceDefinition> system, bool keycloak = false)
     {
         foreach (var replica in updated.Replicas ?? [])
         {
@@ -274,9 +274,16 @@ public static class Replicas
                 continue;
             }
 
+            // With the system's Keycloak, this service signs in on its own account: only its client is missing, which goes with the AppHost.
+            if (keycloak)
+            {
+                yield return $"{replica.Service} pide iniciar sesión: para traer los {replica.Entity} que ya existen, {updated.Service.Name} se identifica con un cliente suyo de Keycloak. Regenera el AppHost (stratum aspire, o en Ejecutar) para que lo tenga.";
+                continue;
+            }
+
             var asked = ReferenceRequirement.On(updated, replica.Entity).SelectMany(x => ReferenceRequirement.Parse(x.Requires)).Any(c => gained.Contains(c.Property, StringComparer.OrdinalIgnoreCase));
             yield return $"{replica.Service} pide iniciar sesión, y {updated.Service.Name} no puede leer de su API los {replica.Entity} que ya existen: llegarán a la copia ({string.Join(", ", gained)}) cuando cambien. " +
-                         $"Para traerlos al arrancar, configura Replicas:{replica.Service}:Authorization{(asked ? "; hasta entonces, tu condición los rechaza" : string.Empty)}.";
+                         $"Para traerlos al arrancar, dale una identidad (ServiceIdentity__Authority, __ClientId y __ClientSecret), o configura Replicas:{replica.Service}:Authorization{(asked ? "; hasta entonces, tu condición los rechaza" : string.Empty)}.";
         }
     }
 

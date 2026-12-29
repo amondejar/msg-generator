@@ -50,7 +50,8 @@ public sealed class McpServer(string root, string? packageSource)
         A reference to another entity of the same service uses its name as type ("CustomerId:Customer"): a foreign
         key that is checked on create/update and blocks deletes while in use. Across services, keep a guid and
         subscribe to the other service's events instead. Business actions of an aggregate (clean-ddd) are
-        operations (add_operation), not properties.
+        operations (add_operation), not properties. What takes several steps or services and may not finish
+        (book, pay, confirm) is a process (set_process): what each step waits for, its time limit and what is undone.
         """;
 
     public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken = default)

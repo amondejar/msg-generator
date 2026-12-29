@@ -35,6 +35,18 @@ var passwords = realm["users"]!.AsArray().OfType<JsonObject>()
     .ToList();
 Check(passwords.Count > 0 && passwords.All(p => p.Value == server.Secret($"user-{p.User}") && p.Value.Length >= 32), "the users' passwords are the server's");
 
+// The services that sign in to read others: their secrets are the server's, and clients.sh makes them in a Keycloak that had its realm already.
+var own = clients.Where(c => c.Key.StartsWith(realm["realm"]!.GetValue<string>() + "-service-", StringComparison.Ordinal)).ToList();
+var script = Path.Combine(appHost, ".deploy", "clients.sh");
+Check(own.All(c => c.Value["secret"]?.GetValue<string>() == server.Secret(c.Key) && File.Exists(Path.Combine(appHost, ".deploy", "clients", c.Key + ".json"))) && File.Exists(script) == own.Count > 0,
+    $"the clients of the services ({own.Count}) have the server's secrets, and the script that makes them");
+if (own.Count > 0)
+{
+    var text = File.ReadAllText(script);
+    Check(text.StartsWith("#!/usr/bin/env bash\n", StringComparison.Ordinal) && !text.Contains('\r') && text.Contains($"-r {realm["realm"]!.GetValue<string>()} ", StringComparison.Ordinal)
+          && own.All(c => !text.Contains(server.Secret(c.Key), StringComparison.Ordinal)), "the script is for this realm and has no secret in it");
+}
+
 var admin = server.Secret("keycloak-admin");
 var again = new StratumServer(builder, "https://1-2-3-4.sslip.io");
 Check(again.Secret("gateway-client") == server.Secret("gateway-client") && again.Secret("keycloak-admin") == admin,

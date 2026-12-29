@@ -60,13 +60,13 @@ async function call(base, method, path, body, headers = {}) {
 }
 const expect = (answer, status, what) => { if (![status].flat().includes(answer.status)) throw new Error(`${what}: esperaba ${[status].flat().join(" o ")} y da ${answer.status} ${answer.text}`); return answer.json; };
 
-function start(service, database, port) {
+function start(service, database, port, settings = {}) {
   const folder = join(system, service, "src", `${service[0].toUpperCase()}${service.slice(1)}.Api`);
   const log = join(work, `${service}-${running.length}.log`);
   const file = openSync(log, "w");
   const app = spawn("dotnet", [join(folder, "bin", "Release", "net10.0", `${service[0].toUpperCase()}${service.slice(1)}.Api.dll`)], {
     cwd: folder, stdio: ["ignore", file, file],
-    env: { ...process.env, ASPNETCORE_ENVIRONMENT: "Development", ASPNETCORE_URLS: `http://127.0.0.1:${port}`, ConnectionStrings__Database: `mongodb://localhost:${mongoPort}/${database}?directConnection=true` },
+    env: { ...process.env, ASPNETCORE_ENVIRONMENT: "Development", ASPNETCORE_URLS: `http://127.0.0.1:${port}`, ConnectionStrings__Database: `mongodb://localhost:${mongoPort}/${database}?directConnection=true`, ...settings },
   });
   closeSync(file);
   const started = { app, log, base: `http://127.0.0.1:${port}`, ended: false };
@@ -118,7 +118,7 @@ try {
   mkdirSync(system);
   const s = (...args) => must("dotnet", [stratum, ...args], system);
   s("new", "Orders", "-o", "orders", "--architecture", "clean-ddd", "--package-source", packages);
-  s("enum", "add", "OrderStatus", "--values", "Placed, Confirmed", "--path", "orders");
+  s("enum", "add", "OrderStatus", "--values", "Placed, Confirmed, Cancelled", "--path", "orders");
   s("valueobject", "add", "Money", "--props", "Currency:string, Amount:decimal", "--path", "orders");
   s("valueobject", "add", "Email", "--props", "Value:string", "--path", "orders");
   s("type", "add", "OrderLine", "--props", "Sku:string, Quantity:int, UnitPrice:Money", "--path", "orders");
@@ -126,10 +126,12 @@ try {
   s("rule", "set", "Customer.Code", "--unique", "--path", "orders");
   s("add", "entity", "Order", "--props", "Number:string, Total:Money, Discount:Money?, Extras:Money[], Status:OrderStatus, Lines:OrderLine[], Tags:string[], Due:date, CustomerId:Customer", "--path", "orders");
   s("entity", "operation", "add", "Order", "Confirm", "--path", "orders");
-  s("entity", "lifecycle", "Order", "--state", "Status", "--transition", "Confirm: Placed -> Confirmed", "--path", "orders");
+  s("entity", "operation", "add", "Order", "Cancel", "--params", "Reason:string", "--path", "orders");
+  s("entity", "lifecycle", "Order", "--state", "Status", "--transition", "Confirm: Placed -> Confirmed", "--transition", "Cancel: Placed -> Cancelled", "--path", "orders");
   s("entity", "audit", "Order", "--path", "orders");
   s("messaging", "on", "--broker", "kafka", "--path", "orders");
   s("entity", "operation", "publish", "Order", "Confirm", "--path", "orders");
+  s("process", "set", "OrderPayment", "--entity", "Order", "--step", "Payment: 1h -> Cancel(Reason=Late)", "--on", "Payment: Confirm -> completed", "--path", "orders");
   s("events", "on", "Customer", "--path", "orders");
   s("new", "Shipping", "-o", "shipping", "--package-source", packages);
   s("add", "entity", "Shipment", "--props", "OrderId:guid, Label:string?", "--db", "mongodb", "--path", "shipping");
@@ -216,6 +218,8 @@ try {
     equal("Confirmed", expect(await api("GET", `/orders/${id}`), 200, "leer").status, "estado");
     expect(await api("POST", `/orders/${id}/confirm`), 422, "otra vez");
     equal("1", mongo("orders-db", `db.msg_outbox.countDocuments({ Topic: "orders.order-confirmed" })`), "eventos en msg_outbox");
+    const flow = expect(await call(orders.base, "GET", "/_stratum/processes"), 200, "procesos").instances.find((p) => p.entityId === id);
+    equal(["completed", null], [flow?.status, flow?.dueAt], "su proceso");
   });
   await check("No se borra un cliente con pedidos, y un pedido sí", async () => {
     expect(await api("DELETE", `/customers/${customer}`), [400, 409, 422], "cliente en uso");
@@ -226,13 +230,23 @@ try {
     equal('{"Currency":"EUR","Amount":"25.5"}', mongo("orders-db", `const o = db.orders.findOne({ Number: "O-2" }); print(JSON.stringify({ Currency: o.Total.Currency, Amount: o.Total.Amount.toString() }))`), "Total");
     equal("12.75", mongo("orders-db", `print(db.orders.findOne({ Number: "O-2" }).Lines[0].UnitPrice.Amount.toString())`), "Lines[0].UnitPrice");
     equal("true", mongo("orders-db", `print(db.customers.getIndexes().some(i => i.unique && i.partialFilterExpression))`), "índice de Code");
-    equal("true", mongo("orders-db", `print(["orders", "customers", "msg_outbox", "msg_inbox", "msg_received", "audit_entries"].every(c => db.getCollectionNames().includes(c)))`), `colecciones (${mongo("orders-db", "print(db.getCollectionNames().join(', '))")})`);
+    equal("true", mongo("orders-db", `print(["orders", "customers", "msg_outbox", "msg_inbox", "msg_received", "msg_processes", "audit_entries"].every(c => db.getCollectionNames().includes(c)))`), `colecciones (${mongo("orders-db", "print(db.getCollectionNames().join(', '))")})`);
   });
   await check("Arranca otra vez con los datos que ya había", async () => {
     await stop(orders);
-    orders = start("orders", "orders-db", 5462);
+    orders = start("orders", "orders-db", 5462, { Processes__OrderPayment__Payment: "3s", Messaging__ProcessPollInterval: "00:00:01" });
     await ready(orders);
     equal(2, expect(await api("GET", "/orders"), 200, "listar").total, "pedidos");
+  });
+  await check("Un proceso con tiempo límite: sin confirmar en 3 segundos, el pedido se cancela solo", async () => {
+    const late = expect(await api("POST", "/orders", order("L-1")), 201, "crear").id;
+    let status = "Placed";
+    for (let i = 0; i < 60 && status === "Placed"; i++) {
+      await new Promise((r) => setTimeout(r, 500));
+      status = expect(await api("GET", `/orders/${late}`), 200, "leer").status;
+    }
+    const flow = expect(await call(orders.base, "GET", "/_stratum/processes"), 200, "procesos").instances.find((p) => p.entityId === late);
+    equal(["Cancelled", "cancelled", null], [status, flow?.status, flow?.lastError], "pedido y proceso");
   });
   await check("Shipping (vertical): crear, cambiar, leer y borrar", async () => {
     const shipping = start("shipping", "shipping-db", 5463);

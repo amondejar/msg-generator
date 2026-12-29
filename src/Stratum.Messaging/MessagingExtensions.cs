@@ -38,6 +38,9 @@ public static class MessagingExtensions
         services.TryAddSingleton<InMemoryJournal>();
         services.TryAddScoped<IMessageJournal>(sp => sp.GetRequiredService<InMemoryJournal>());
         services.TryAddSingleton<MessagingDiagnostics>();
+        services.TryAddSingleton<ProcessLimits>();
+        services.TryAddSingleton<ProcessDiagnostics>();
+        services.TryAddScoped<ProcessEvents>();
 
         var registry = services.Select(d => d.ImplementationInstance).OfType<HandlerRegistry>().FirstOrDefault();
         if (registry is null)
@@ -48,6 +51,8 @@ public static class MessagingExtensions
             services.AddHostedService(sp => sp.GetRequiredService<OutboxDispatcher>());
             services.AddSingleton<IntegrationEventConsumer>();
             services.AddHostedService(sp => sp.GetRequiredService<IntegrationEventConsumer>());
+            services.AddSingleton<ProcessClock>();
+            services.AddHostedService(sp => sp.GetRequiredService<ProcessClock>());
         }
 
         return new MessagingBuilder(services, registry);
@@ -112,7 +117,7 @@ public sealed class MessagingBuilder(IServiceCollection services, HandlerRegistr
         return this;
     }
 
-    /// <summary>Every IIntegrationEventHandler&lt;T&gt; and IIntegrationEventMapper in the assembly.</summary>
+    /// <summary>Every IIntegrationEventHandler&lt;T&gt;, IIntegrationEventMapper and ProcessDefinition in the assembly.</summary>
     public MessagingBuilder AddFromAssembly(Assembly assembly)
     {
         ArgumentNullException.ThrowIfNull(assembly);
@@ -130,6 +135,16 @@ public sealed class MessagingBuilder(IServiceCollection services, HandlerRegistr
             if (typeof(IIntegrationEventMapper).IsAssignableFrom(type))
             {
                 Services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(IIntegrationEventMapper), type));
+            }
+
+            if (typeof(ProcessDefinition).IsAssignableFrom(type))
+            {
+                Services.TryAddEnumerable(ServiceDescriptor.Singleton(typeof(ProcessDefinition), type));
+            }
+
+            if (typeof(IProcessBacklog).IsAssignableFrom(type))
+            {
+                Services.TryAddEnumerable(ServiceDescriptor.Scoped(typeof(IProcessBacklog), type));
             }
         }
 

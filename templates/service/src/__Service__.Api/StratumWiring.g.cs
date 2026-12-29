@@ -111,6 +111,7 @@ internal static class StratumWiring
         // @stratum:end
         // @stratum:if replicas
         builder.Services.AddReplicaLoading();   // initial load of the replicas (after the database migrator: it reads them)
+        builder.Services.AddHttpClient(ReplicaLoading.HttpClientName).AddServiceIdentity();   // with this service's own token (ServiceIdentity), when the others ask to sign in
         // @stratum:end
         // @stratum:if jobs
         builder.Services.AddScheduledJobs();    // tasks every interval (Jobs/<Name>Job.cs)
@@ -164,11 +165,17 @@ internal static class StratumWiring
             // GET /_stratum/messaging: events sent and received lately, for Stratum Studio's event traces (with payloads: Development only).
             // @stratum:if auth
             app.MapStratumMessagingDiagnostics().AllowAnonymous();
+            // @stratum:if processes
+            app.MapStratumProcesses().AllowAnonymous();        // GET /_stratum/processes: what each one is waiting for
+            // @stratum:end
             // @stratum:if replicas
             app.MapReplicaLoading().AllowAnonymous();          // POST /_stratum/replicas/{publisher}/{entity}/load
             // @stratum:end
             // @stratum:else
             app.MapStratumMessagingDiagnostics();
+            // @stratum:if processes
+            app.MapStratumProcesses();                         // GET /_stratum/processes: what each one is waiting for
+            // @stratum:end
             // @stratum:if replicas
             app.MapReplicaLoading();                           // POST /_stratum/replicas/{publisher}/{entity}/load
             // @stratum:end

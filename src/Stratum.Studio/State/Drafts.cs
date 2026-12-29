@@ -301,6 +301,12 @@ public sealed class ServiceDraft
     /// <summary>Scheduled jobs being edited (name and interval as typed).</summary>
     public List<JobDraft> Jobs { get; } = [];
 
+    /// <summary>Its processes between services (checked, and with their events subscribed, when the plan is computed).</summary>
+    public List<ProcessDefinition> Processes { get; } = [];
+
+    /// <summary>The subscriptions only its processes use, as they are now.</summary>
+    public List<Subscription> ProcessSubscriptions { get; } = [];
+
     /// <summary>Chosen database. Locked once the service has persistence.</summary>
     public string Provider { get; set; } = PersistenceSettings.Postgres;
 
@@ -390,6 +396,14 @@ public sealed class ServiceDraft
             }
         }
 
+        foreach (var s in ProcessSubscriptions.Where(s => Processes.Any(p => p.Steps.Any(x => x.Moves.Any(m => m.When == $"{s.Service}.{s.EventClass}")))))
+        {
+            if (!all.Any(x => x.Topic == s.Topic))
+            {
+                all.Add(s);
+            }
+        }
+
         return original is not null && original.Count == all.Count && original.All(all.Contains) ? [.. original] : all;
     }
 
@@ -417,6 +431,8 @@ public sealed class ServiceDraft
         draft.Subscriptions.AddRange((definition.Subscriptions ?? []).Where(s => s.HasHandler));
         draft.Replicas.AddRange(definition.Replicas ?? []);
         draft.Jobs.AddRange((definition.Jobs ?? []).Select(j => new JobDraft { Name = j.Name, Every = j.Every }));
+        draft.Processes.AddRange(definition.Processes ?? []);
+        draft.ProcessSubscriptions.AddRange((definition.Subscriptions ?? []).Where(s => !s.HasHandler && Flows.Uses(definition, s)));
         draft.ReplicaSubscriptions.AddRange((definition.Subscriptions ?? [])
             .Where(s => draft.Replicas.Any(r => r.Service == s.Service && r.Entity == s.Entity) && Subscription.Events.Contains(s.Event))
             .Select(s => s.HasHandler ? s with { Handler = false } : s));

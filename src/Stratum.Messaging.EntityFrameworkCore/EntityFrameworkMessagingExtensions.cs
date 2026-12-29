@@ -22,11 +22,14 @@ public static class EntityFrameworkMessagingExtensions
         services.Replace(ServiceDescriptor.Scoped<IOutboxStore, EfOutbox<TContext>>());
         services.Replace(ServiceDescriptor.Scoped<IInbox, EfInbox<TContext>>());
         services.Replace(ServiceDescriptor.Scoped<IMessageJournal, EfJournal<TContext>>());
+        services.TryAddScoped<IProcessStore, EfProcessStore<TContext>>();
         services.TryAddScoped<IntegrationEventsInterceptor>();
+        services.TryAddScoped<ProcessInterceptor>();
 
         // Picked up by DbContexts that add the IInterceptor services (Stratum's clean + DDD services do), and in
         // registration order: registered before the domain events interceptor, it sees the events first.
         services.AddScoped<IInterceptor>(sp => sp.GetRequiredService<IntegrationEventsInterceptor>());
+        services.AddScoped<IInterceptor>(sp => sp.GetRequiredService<ProcessInterceptor>());
         return messaging;
     }
 }

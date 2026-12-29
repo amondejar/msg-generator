@@ -14,6 +14,7 @@ namespace Stratum.Core.Generation;
 /// <list type="bullet">
 /// <item>&lt;system&gt;-gateway: the gateway's client (BFF: code + PKCE, with a secret).</item>
 /// <item>&lt;system&gt;-spa: a public client for a frontend that signs in on its own (proxy mode).</item>
+/// <item>&lt;system&gt;-service-&lt;name&gt;: a client per service that reads others on its own account (its copies' initial load).</item>
 /// <item>An audience per service in their tokens, so services with Authentication accept them.</item>
 /// <item>A user demo / demo.</item>
 /// </list>
@@ -62,6 +63,38 @@ public static partial class IdentityGenerator
     /// user's password from the realm file (password grant: only in this local realm).
     /// </summary>
     public static string ScenariosClient(string appHostName) => $"{Realm(appHostName)}-scenarios";
+
+    /// <summary>"fit-hub-service-bookings": who a service is for the others (client credentials).</summary>
+    public static string ServiceClient(string appHostName, AspireService service) => ServiceClientPrefix(appHostName) + service.ResourceName;
+
+    private static string ServiceClientPrefix(string appHostName) => $"{Realm(appHostName)}-service-";
+
+    /// <summary>
+    /// The services that read others that ask to sign in (the initial load of their copies), with the ones they read: each one gets a client of its
+    /// own, whose tokens only those accept.
+    /// </summary>
+    public static IReadOnlyList<(AspireService Service, IReadOnlyList<AspireService> Reads)> Callers(IReadOnlyList<AspireService> services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        return [.. services.Select(s => (s, (IReadOnlyList<AspireService>)[.. (s.Definition.Persistence is null ? [] : s.Definition.Replicas ?? [])
+                .Select(r => services.FirstOrDefault(p => p.Name == r.Service && p != s)).OfType<AspireService>().Where(p => p.Definition.Features.Auth).Distinct()
+                .OrderBy(p => p.ResourceName, StringComparer.Ordinal)]))
+            .Where(x => x.Item2.Count > 0)];
+    }
+
+    /// <summary>Whether the system next to a service signs in with this Keycloak (its AppHost says it).</summary>
+    public static bool UsedAround(string serviceDirectory)
+    {
+        var parent = Path.GetDirectoryName(Path.GetFullPath(serviceDirectory));
+        try
+        {
+            return parent is not null && Directory.EnumerateDirectories(parent, "*.AppHost").Any(d => Mode(parent, Path.GetFileName(d)[..^".AppHost".Length]) is not null);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>The realm file's users with a password: what a scenario can sign in as.</summary>
     public static IReadOnlyDictionary<string, string> Users(string root, string appHostName)
@@ -151,6 +184,24 @@ public static partial class IdentityGenerator
             client["protocolMappers"] = new JsonArray([.. kept, .. services.OrderBy(s => s.ResourceName, StringComparer.Ordinal).Select(s => Audience(s.ResourceName))]);
         }
 
+        // A client per service that reads others: only their audiences. The ones nobody needs any more go.
+        var callers = Callers(services);
+        foreach (var (service, reads) in callers)
+        {
+            var client = Client(clients, ServiceClient(appHostName, service), () => ServiceClientJson(appHostName, service));
+            client["protocolMappers"] = new JsonArray([.. reads.Select(s => Audience(s.ResourceName))]);
+            if (string.IsNullOrEmpty(client["secret"]?.GetValue<string>()))
+            {
+                client["secret"] = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();   // of the local realm only
+            }
+        }
+
+        foreach (var gone in clients.OfType<JsonObject>().Where(c => c["clientId"]?.GetValue<string>() is { } id && id.StartsWith(ServiceClientPrefix(appHostName), StringComparison.Ordinal)
+                     && callers.All(x => ServiceClient(appHostName, x.Service) != id)).ToList())
+        {
+            clients.Remove(gone);
+        }
+
         // A user imported without realm roles doesn't get the realm's default ones: without offline_access, the BFF's sign-in
         // (scope offline_access, for its refresh token) fails with "Offline tokens not allowed for the user or client".
         foreach (var user in (realm["users"] as JsonArray ?? []).OfType<JsonObject>().Where(u => u["realmRoles"] is null))
@@ -178,7 +229,7 @@ public static partial class IdentityGenerator
     /// <summary>The Keycloak lines of StratumServices.g.cs: the container, and its settings for the gateway and the services with Authentication.</summary>
     internal static string AppHostLines(
         string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable,
-        Func<AspireService, bool>? isModule = null)
+        Func<AspireService, bool>? isModule = null, Func<AspireService, string?>? serviceSecret = null)
     {
         var sb = new StringBuilder();
         sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
@@ -213,6 +264,18 @@ public static partial class IdentityGenerator
               .Append("                .WithEnvironment(\"Auth__Authority\", keycloakAuthority)\n")
               .Append($"                .WithEnvironment(\"Auth__Audience\", \"{service.ResourceName}\")\n")
               .Append("                .WithEnvironment(\"Auth__RequireHttpsMetadata\", \"false\");\n");
+        }
+
+        foreach (var (service, reads) in Callers(services))
+        {
+            var (target, prefix) = isModule?.Invoke(service) == true && gatewayVariable is not null ? (gatewayVariable, $"Modules__{service.ResourceName}__") : (variable(service), string.Empty);
+            if (serviceSecret?.Invoke(service) is { } own)
+            {
+                sb.Append($"            {target}.WaitFor(localKeycloak)   // it signs in on its own account to read {string.Join(", ", reads.Select(r => r.Name))} (its copies' initial load)\n")
+                  .Append($"                .WithEnvironment(\"{prefix}ServiceIdentity__Authority\", keycloakAuthority)\n")
+                  .Append($"                .WithEnvironment(\"{prefix}ServiceIdentity__ClientId\", \"{ServiceClient(appHostName, service)}\")\n")
+                  .Append($"                .WithEnvironment(\"{prefix}ServiceIdentity__ClientSecret\", \"{own}\");   // a secret of the local realm only\n");
+            }
         }
 
         sb.Append("        }\n\n");
@@ -258,6 +321,15 @@ public static partial class IdentityGenerator
             sb.Append(CultureInfo.InvariantCulture, $"            {target}.WaitFor(serverKeycloak)\n")
               .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}Auth__Authority\", serverAuthority)\n")
               .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}Auth__Audience\", \"{service.ResourceName}\");\n");
+        }
+
+        foreach (var (service, reads) in Callers(services))
+        {
+            var (target, prefix) = isModule?.Invoke(service) == true && gatewayVariable is not null ? (gatewayVariable, $"Modules__{service.ResourceName}__") : (variable(service), string.Empty);
+            sb.Append(CultureInfo.InvariantCulture, $"            {target}.WaitFor(serverKeycloak)   // it signs in on its own account to read {string.Join(", ", reads.Select(r => r.Name))} (its copies' initial load)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}ServiceIdentity__Authority\", serverAuthority)\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}ServiceIdentity__ClientId\", \"{ServiceClient(appHostName, service)}\")\n")
+              .Append(CultureInfo.InvariantCulture, $"                .WithEnvironment(\"{prefix}ServiceIdentity__ClientSecret\", server.Secret(\"{ServiceClient(appHostName, service)}\"));\n");
         }
 
         return sb.ToString();
@@ -319,6 +391,28 @@ public static partial class IdentityGenerator
             },
             ["protocolMappers"] = new JsonArray(),
         };
+    }
+
+    private static JsonObject ServiceClientJson(string appHostName, AspireService service) => new()
+    {
+        ["clientId"] = ServiceClient(appHostName, service),
+        ["name"] = $"{service.Name} (it reads other services on its own account)",
+        ["enabled"] = true,
+        ["publicClient"] = false,
+        ["clientAuthenticatorType"] = "client-secret",
+        ["standardFlowEnabled"] = false,
+        ["directAccessGrantsEnabled"] = false,
+        ["serviceAccountsEnabled"] = true,
+        ["protocolMappers"] = new JsonArray(),
+    };
+
+    /// <summary>The secret of a service's client in the local realm file (null: not there).</summary>
+    internal static string? ServiceSecret(string root, string appHostName, AspireService service)
+    {
+        var path = Path.Combine(root, RealmFile(appHostName));
+        return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path))?["clients"] is JsonArray clients
+            ? clients.OfType<JsonObject>().FirstOrDefault(c => c["clientId"]?.GetValue<string>() == ServiceClient(appHostName, service))?["secret"]?.GetValue<string>()
+            : null;
     }
 
     private static JsonObject ScenariosClientJson(string appHostName) => new()

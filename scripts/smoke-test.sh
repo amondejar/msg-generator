@@ -2140,6 +2140,68 @@ CP_2="$("${MSG[@]}" adopt copy Store Catalog --path "$CPW" --apply 2>&1 || true)
   && pass "adopt copy --apply: two services, their tasks with the original code (and the rule it calls), and the original as it was" || { echo "$CP_T"; echo "$CP_L"; echo "$CP_2"; fail "adopt copy --apply"; }
 "${MSG[@]}" verify --path "$CPW" >/dev/null && pass "adopt copy: the copies are services of Stratum like any other" || fail "adopt copy: verify"
 
+echo "▶ stratum process (several steps, a time limit and what is undone; and services that sign in to read others)"
+FL="$WORK/flows"; FLM="$WORK/flows-mongo"; rm -rf "$FL" "$FLM"; mkdir -p "$FL" "$FLM"
+for s in "Payments $FL/payments" "Orders $FL/orders" "Tickets $FLM/tickets"; do
+  "${MSG[@]}" new "${s%% *}" -o "${s#* }" --architecture clean-ddd --auth --package-source "$PKGS" >/dev/null
+done
+"${MSG[@]}" add entity Payment --path "$FL/payments" --props "OrderId:guid, Total:decimal" >/dev/null
+"${MSG[@]}" entity operation add Payment Capture --path "$FL/payments" >/dev/null
+"${MSG[@]}" entity operation add Payment Fail --params "Reason:string" --path "$FL/payments" >/dev/null
+"${MSG[@]}" messaging on --broker kafka --path "$FL/payments" >/dev/null
+"${MSG[@]}" events on Payment --path "$FL/payments" >/dev/null
+for o in Capture Fail; do "${MSG[@]}" entity operation publish Payment $o --path "$FL/payments" >/dev/null; done
+for s in "$FL/orders" "$FLM/tickets"; do
+  FL_E=Order; FL_DB=postgres; [[ "$s" == */tickets ]] && { FL_E=Ticket; FL_DB=mongodb; }
+  "${MSG[@]}" enum add ${FL_E}Status --values "Draft, Paid, Shipped, Cancelled" --path "$s" >/dev/null
+  "${MSG[@]}" add entity $FL_E --props "Customer:string, Total:decimal, Status:${FL_E}Status" --db $FL_DB --path "$s" >/dev/null
+  for o in Confirm Ship; do "${MSG[@]}" entity operation add $FL_E $o --path "$s" >/dev/null; done
+  "${MSG[@]}" entity operation add $FL_E Cancel --params "Reason:string" --path "$s" >/dev/null
+  "${MSG[@]}" entity lifecycle $FL_E --state Status --transition "Confirm: Draft -> Paid" --transition "Ship: Paid -> Shipped" --transition "Cancel: Draft, Paid -> Cancelled" --path "$s" >/dev/null
+done
+FL_ARGS=(--entity Order --step "Payment: 15m -> Cancel(Reason=Not paid in time)" --step "Delivery: 2d" --on "Payment: Payments.PaymentCaptured / Confirm -> Delivery"
+  --on "Payment: Payments.PaymentFailed / Cancel(Reason=Payment: {Reason}) -> cancelled" --on "Delivery: Ship -> completed" --on "Delivery: Cancel -> cancelled")
+FL_NO="$("${MSG[@]}" process set OrderFlow --path "$FL/orders" --entity Order --step "Payment: 15m -> Cancel" --on "Payment: Payments.PaymentLost -> completed" 2>&1 || true)"
+FL_NO2="$("${MSG[@]}" process set OrderFlow --path "$FL/orders" --entity Order --step "Payment: 15m -> Cancel" --on "Payment: Confirm -> completed" 2>&1 || true)"
+FL_SET="$("${MSG[@]}" process set OrderFlow --path "$FL/orders" "${FL_ARGS[@]}")"
+FL_AGAIN="$("${MSG[@]}" process set OrderFlow --path "$FL/orders" "${FL_ARGS[@]}")"
+FL_CODE="$FL/orders/src/Orders.Application/Processes/OrderFlowProcess.g.cs"
+[[ "$FL_NO" == *"no publica PaymentLost"* && "$FL_NO2" == *"Cancel necesita Reason"* && "$FL_SET" == *"Cancel no se publica"* && "$FL_AGAIN" == *"Nada que cambiar"* ]] \
+  && grep -q '"handler": false' "$FL/orders/stratum.json" && grep -q 'new("Payment", TimeSpan.FromSeconds(900)),   // 15m' "$FL_CODE" \
+  && grep -q '("Delivery", "Ship") => "completed",' "$FL_CODE" && grep -q 'public sealed class OrderFlowOnPaymentFailed' "$FL_CODE" \
+  && grep -q 'MessagingModel.ConfigureProcesses(builder);' "$FL/orders/src/Orders.Infrastructure/Persistence/MessagingConfiguration.g.cs" \
+  && [[ ! -e "$FL/orders/src/Orders.Application/Events" ]] \
+  && pass "process set: its steps, time limits and the handlers of its events; what's missing is said before writing" \
+  || { echo "$FL_NO"; echo "$FL_NO2"; echo "$FL_SET"; echo "$FL_AGAIN"; fail "process set"; }
+"${MSG[@]}" process set TicketPayment --entity Ticket --path "$FLM/tickets" --step "Payment: 1h -> Cancel(Reason=Late)" --on "Payment: Confirm -> completed" >/dev/null
+"${MSG[@]}" spec --path "$FL/orders" >/dev/null
+FL_OP="$("${MSG[@]}" entity operation remove Order Ship --path "$FL/orders" 2>&1 || true)"
+FL_SHOW="$("${MSG[@]}" process show OrderFlow --path "$FL/orders")"
+FL_RUN="$("${MSG[@]}" process running --path "$FL")"
+FL_MCP="$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_process","arguments":{"service":"tickets","name":"TicketPayment","entity":"Ticket","steps":["Payment: 2h -> Cancel(Reason=Late)"],"moves":["Payment: Confirm -> completed"]}}}' \
+  | "${MSG[@]}" mcp --path "$FLM" 2>/dev/null)"
+[[ "$FL_OP" == *"la usa el proceso OrderFlow"* && "$FL_SHOW" == *"si pasan 15m: Cancel(Reason=Not paid in time) → cancelado"* && "$FL_RUN" == *"Orders  http://localhost:"* && "$FL_MCP" == *"si pasan 2h"* ]] \
+  && grep -rq "## Procesos" "$FL/orders/docs" \
+  && "${MSG[@]}" verify --path "$FL" >/dev/null && "${MSG[@]}" verify --path "$FLM" >/dev/null \
+  && pass "process: in the specification, for the assistants, and an operation it uses can't be removed" || { echo "$FL_OP"; echo "$FL_SHOW"; echo "$FL_RUN"; echo "$FL_MCP"; fail "process: around it"; }
+# A copy of a service that asks to sign in: the one that reads it has its own client in the system's Keycloak.
+"${MSG[@]}" replica add "$FL/payments" Payment --fields "OrderId, Total" --path "$FL/orders" >/dev/null
+"${MSG[@]}" aspire --name Flow --path "$FL" >/dev/null
+"${MSG[@]}" gateway on bff --path "$FL" >/dev/null
+"${MSG[@]}" identity keycloak --path "$FL" >/dev/null
+"${MSG[@]}" deploy add docker --public-url https://1-2-3-4.sslip.io --path "$FL" >/dev/null
+FL_AH="$FL/Flow.AppHost/StratumServices.g.cs"
+grep -q '.WithEnvironment("ServiceIdentity__ClientId", "flow-service-orders")' "$FL_AH" && grep -q 'server.Secret("flow-service-orders")' "$FL_AH" \
+  && ! grep -q 'flow-service-payments' "$FL_AH" && grep -q '"serviceAccountsEnabled": true' "$FL/Flow.AppHost/Realms/flow.json" \
+  && grep -q 'AddHttpClient(ReplicaLoading.HttpClientName).AddServiceIdentity()' "$FL/orders/src/Orders.Api/StratumWiring.g.cs" \
+  && pass "a copy of a service with sign-in: its reader has its own client in Keycloak, only for that service" || fail "services that sign in to read others"
+FLC="$WORK/flows-deploy-check"; FLA="$WORK/flows-deploy-apphost"; rm -rf "$FLC" "$FLA"; cp -r "$ROOT/scripts/server-deploy-check" "$FLC"; mkdir -p "$FLA"; cp -r "$FL/Flow.AppHost/Realms" "$FLA/"
+{ echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$FL_AH"; } > "$FLC/Generated.cs"
+FL_OUT="$(dotnet run --project "$FLC" -v q -- "$FLA" Realms/flow.json flow-gateway flow-spa flow-scenarios 2>&1)" && [[ "$FL_OUT" == *"services (1)"* ]] && bash -n "$FLA/.deploy/clients.sh" \
+  && pass "on the server: the services' clients with its secrets, and the script that makes them in a Keycloak already running" || { echo "$FL_OUT"; fail "on the server: the services' clients"; }
+
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
 GIT=(git -C "$MRG" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
@@ -2777,6 +2839,9 @@ if [[ $ONLINE == 1 ]]; then
   else
     echo "  – merge with migrations skipped (dotnet-ef couldn't be installed)"
   fi
+  # 1.6: processes between services, and a copy that signs in to be read, compiled and tested (one with MongoDB).
+  for s in "$FL/orders" "$FL/payments" "$FLM/tickets"; do quiet dotnet test "$s" -c Release -v q -nologo && pass "process: $(basename "$s") builds and its tests pass" || fail "process: $(basename "$s") (1.6)"; done
+  dotnet build "$FL/Flow.AppHost" -c Release -v q -nologo >/dev/null && pass "process: its AppHost builds, with the services' own clients" || fail "process: the AppHost (1.6)"
   # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
   for s in catalog sales; do quiet dotnet test "$CPW/$s" -c Release -v q -nologo && pass "adopt copy: $s builds and its tests pass" || fail "adopt copy: $s (1.5)"; done
   # 1.3: the rules over a copy, compiled and tested in both architectures.

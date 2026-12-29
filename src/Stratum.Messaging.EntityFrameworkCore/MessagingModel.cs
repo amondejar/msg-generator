@@ -55,4 +55,22 @@ public static class MessagingModel
         builder.Property(m => m.LastError).HasMaxLength(2000);
         builder.HasIndex(m => m.UpdatedAt);
     }
+
+    /// <summary>The processes between services (only in the ones that have any).</summary>
+    public static void ConfigureProcesses(EntityTypeBuilder<ProcessInstance> builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.ToTable("msg_processes");
+        builder.HasKey(p => p.Id);
+        builder.Property(p => p.Id).ValueGeneratedNever();
+        builder.Property(p => p.Process).HasMaxLength(100).IsRequired();
+        builder.Property(p => p.Step).HasMaxLength(100).IsRequired();
+        builder.Property(p => p.Status).HasMaxLength(20).IsRequired();
+        builder.Property(p => p.LastError).HasMaxLength(2000);
+        builder.Property(p => p.History).IsRequired();
+        builder.Property(p => p.Version).IsConcurrencyToken();
+        builder.Ignore(p => p.IsOpen);
+        builder.HasIndex(p => new { p.Process, p.EntityId }).IsUnique();
+        builder.HasIndex(p => new { p.Status, p.DueAt });
+    }
 }

@@ -46,7 +46,8 @@ public interface IReplicaLoader
 /// <item>When: Replicas:Load (or Replicas:&lt;Publisher&gt;:Load) = empty (default: an empty replica, or one whose
 /// fields changed since it was loaded: a field added, renamed or retyped), always (every start: also removes what the
 /// publisher no longer has) or never.</item>
-/// <item>A publisher with authentication: Replicas:&lt;Publisher&gt;:Authorization, the whole header ("Bearer ...").</item>
+/// <item>A publisher with authentication: this service's own identity (ServiceIdentity: Authority, ClientId and ClientSecret; with
+/// "stratum identity keycloak" the AppHost sets it), or Replicas:&lt;Publisher&gt;:Authorization, the whole header ("Bearer ...").</item>
 /// </list>
 /// In Development, POST /_stratum/replicas/&lt;publisher&gt;/&lt;entity&gt;/load loads one again.
 /// </summary>
@@ -435,7 +436,7 @@ public abstract class ReplicaLoader<TRow>(IServiceScopeFactory scopes, IHttpClie
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             throw new ReplicaLoadException(
-                $"{Publisher} answered {(int)response.StatusCode} to GET /api/v1/{Route}: set Replicas:{Publisher}:Authorization to the header to send (\"Bearer ...\").");
+                $"{Publisher} answered {(int)response.StatusCode} to GET /api/v1/{Route}: give this service an identity it accepts (ServiceIdentity), or set Replicas:{Publisher}:Authorization to the header to send (\"Bearer ...\").");
         }
 
         response.EnsureSuccessStatusCode();

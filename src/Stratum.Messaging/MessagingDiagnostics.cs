@@ -309,5 +309,20 @@ public static class MessagingDiagnosticsEndpoints
         return group;
     }
 
+    /// <summary>
+    /// GET /_stratum/processes?status=stuck&amp;max=200: what the processes between services are doing (Stratum Studio → Processes),
+    /// and POST {path}/retry/{id}: do now what comes when the time runs out. Map it only in Development.
+    /// </summary>
+    public static RouteGroupBuilder MapStratumProcesses(this IEndpointRouteBuilder endpoints, string path = "/_stratum/processes")
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        var group = endpoints.MapGroup(path).ExcludeFromDescription();
+        group.MapGet(string.Empty, async (ProcessDiagnostics diagnostics, string? status, int? max, CancellationToken cancellationToken) =>
+            Results.Ok(await diagnostics.SnapshotAsync(status, Math.Clamp(max ?? 200, 1, 1000), cancellationToken).ConfigureAwait(false)));
+        group.MapPost("/retry/{id:guid}", async (ProcessDiagnostics diagnostics, Guid id, CancellationToken cancellationToken) =>
+            Outcome(await diagnostics.RetryAsync(id, cancellationToken).ConfigureAwait(false)));
+        return group;
+    }
+
     private static IResult Outcome(ActionOutcome outcome) => outcome.Ok ? Results.Ok(outcome) : Results.UnprocessableEntity(outcome);
 }

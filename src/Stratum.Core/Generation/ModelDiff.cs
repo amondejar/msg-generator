@@ -67,6 +67,20 @@ public static class ModelDiff
         Named(before.Subscriptions, after.Subscriptions, s => $"{s.Service}.{s.Event}", "escucha", "deja de escuchar", changes);
         Named(before.Replicas, after.Replicas, r => $"{r.Service}.{r.Entity}", "añade la réplica", "quita la réplica", changes, database: true);
         Named(before.Jobs, after.Jobs, j => j.Name, "añade el job", "quita el job", changes);
+        foreach (var process in after.Processes ?? [])
+        {
+            var was = before.Processes?.FirstOrDefault(p => p.Name == process.Name);
+            if (was is null || !Flows.Arguments(was).SequenceEqual(Flows.Arguments(process)))
+            {
+                changes.Add(new($"{(was is null ? "añade" : "cambia")} el proceso {process.Name}: {string.Join(" · ", process.Steps.Select(Flows.Format))}", Database: was is null && before.Processes is null));
+            }
+        }
+
+        foreach (var gone in (before.Processes ?? []).Where(p => after.Processes?.Any(x => x.Name == p.Name) != true))
+        {
+            changes.Add(new($"quita el proceso {gone.Name}", Database: after.Processes is null));
+        }
+
         return changes;
     }
 

@@ -45,5 +45,11 @@ public sealed class MessagingOptions
     /// <summary>How often old messages are deleted.</summary>
     public TimeSpan CleanupInterval { get; set; } = TimeSpan.FromHours(1);
 
+    /// <summary>How often the processes whose time has run out are looked for.</summary>
+    public TimeSpan ProcessPollInterval { get; set; } = TimeSpan.FromSeconds(15);
+
+    /// <summary>Turn off so the time of the processes doesn't run by itself (tests).</summary>
+    public bool ProcessClockEnabled { get; set; } = true;
+
     internal TimeSpan BackoffFor(int attempt) => RetryDelay * Math.Pow(2, Math.Max(0, attempt - 1));
 }

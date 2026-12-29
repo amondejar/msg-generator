@@ -522,9 +522,25 @@ public static partial class ChangeDesign
             ("subscribe", var publisher) => ("listen", $"Escucha {Arg(2)} de {publisher}"),
             ("replica", "add") => ("replica", $"Copia de {Arg(3)} de {Arg(2)}{(Option("--fields") is { } f ? $": {f}" : string.Empty)}"),
             ("replica", "fields") => ("replica", $"La copia de {Arg(3)} de {Arg(2)} pasa a guardar: {Option("--fields") ?? "todo"}"),
+            ("process", "set") => ("process", ProcessText(w)),
+            ("process", "remove") => ("process", $"Quita el proceso {Arg(2)}"),
             ("rule", "set") => ("rule", $"Regla de {Arg(2)}: {RuleText(w)}"),
             _ => ("other", command),
         };
+    }
+
+    private static string ProcessText(List<string> w)
+    {
+        IEnumerable<string> All(string name) => Enumerable.Range(0, w.Count - 1).Where(i => w[i] == name).Select(i => w[i + 1]);
+        try
+        {
+            var process = Flows.From(w[2], All("--entity").FirstOrDefault() ?? "?", All("--starts").FirstOrDefault(), All("--step"), All("--on"));
+            return $"Proceso {process.Name}. {string.Join(" · ", Flows.Describe(process).Select(l => l.Trim()))}".Replace(": · ", ": ", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is StratumException or ArgumentOutOfRangeException)
+        {
+            return $"Proceso {w.ElementAtOrDefault(2)}";   // the plan says what's wrong with it
+        }
     }
 
     private static IEnumerable<string> Transitions(IReadOnlyList<string> w)

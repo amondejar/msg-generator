@@ -56,4 +56,21 @@ internal sealed class ReceivedMessageConfiguration : IEntityTypeConfiguration<Re
         // @stratum:end
     }
 }
+// @stratum:if processes
+
+/// <summary>The processes of the service: what step each one is in, and until when.</summary>
+internal sealed class ProcessInstanceConfiguration : IEntityTypeConfiguration<ProcessInstance>
+{
+    public void Configure(EntityTypeBuilder<ProcessInstance> builder)
+    {
+        MessagingModel.ConfigureProcesses(builder);
+        // @stratum:if mongodb
+        builder.ToCollection("msg_processes");
+        // @stratum:end
+        // @stratum:if schema
+        builder.Metadata.Model.SetDefaultSchema("{{Schema}}");
+        // @stratum:end
+    }
+}
+// @stratum:end
 // @stratum:end

@@ -1,4 +1,5 @@
 @using Stratum.Core.Model
+@inject IEnumerable<Stratum.Studio.Assistant.IStratumTools> StratumTools
 
 @* The design of a change without writing commands (0.89): what it adds to the model, as a list grouped by service, and
    a side panel with a short form for each kind of step. Each form writes its commands in diseno.md, in order, under the
@@ -123,6 +124,12 @@
         <span style="white-space: pre-wrap">@(Decisions.Length == 0 || Decisions.Contains("Lo que Stratum no decide", StringComparison.Ordinal) ? L("Todavía ninguna: qué se descartó y por qué.", "None yet: what was ruled out and why.") : Decisions)</span>
     </div>
 </div>
+
+@if (process is { } drawn)
+{
+    <ProcessDialog Candidates="drawn.Candidates" Around="drawn.Around" Existing="drawn.Existing" SaveLabel="@(editing is null ? L("Añadir al diseño", "Add to the design") : L("Guardar el paso", "Save the step"))"
+                   OnSaved="SaveProcess" OnClose="CloseProcess" />
+}
 
 @if (kind is not null)
 {
@@ -510,6 +517,7 @@
         ("publish", "Avisar de cambios", "Announce changes"),
         ("listen", "Escuchar un evento", "Listen to an event"),
         ("replica", "Copia de otro servicio", "Copy from another service"),
+        ("process", "Proceso con tiempo límite", "Process with a time limit"),
     ];
 
     private static readonly (string Es, string En, string HintEs, string HintEn, string[] Kinds)[] Groups =
@@ -517,7 +525,7 @@
         ("Servicio", "Service", "Solo si el cambio crea uno.", "Only if the change creates one.", ["service"]),
         ("Datos", "Data", "Primero las listas y los valores; después la entidad que los usa.", "First the lists and values; then the entity that uses them.", ["values", "valueobject", "entity", "property", "rule"]),
         ("Lo que se puede hacer", "What can be done", "Enviar, cancelar… y a qué estado lleva.", "Send, cancel… and the status it leads to.", ["action"]),
-        ("Con otros servicios", "With other services", "Avisarles, escucharlos o copiar sus datos.", "Tell them, listen to them or copy their data.", ["publish", "listen", "replica"]),
+        ("Con otros servicios", "With other services", "Avisarles, escucharlos o copiar sus datos.", "Tell them, listen to them or copy their data.", ["publish", "listen", "replica", "process"]),
     ];
 
     /// <summary>What each button adds, in a sentence (its tooltip, and the top of its form).</summary>
@@ -534,6 +542,7 @@
         "states" => L("Los estados de la entidad: de dónde sale y adónde llega cada acción.", "The entity's statuses: where each action starts and where it leads."),
         "publish" => L("Que otros servicios se enteren de que se crea, cambia o borra.", "Other services learn that it's created, changed or deleted."),
         "listen" => L("Hacer algo cuando en otro servicio pasa algo. Lo que haces lo escribes tú, en su handler.", "Do something when something happens in another service. What you do is your code, in its handler."),
+        "process" => L("Lo que pasa por varios pasos o servicios: qué espera, cuánto tiempo y qué se deshace si no llega.", "What goes through several steps or services: what it waits for, for how long and what is undone if it doesn't come."),
         "replica" => L("Una copia local de datos de otro servicio, siempre al día, para no tener que preguntarle. Si ya la tienes, cambia qué datos guarda.", "A local copy of another service's data, always up to date, so you don't have to ask it. If it's already there, change what it keeps."),
         _ => string.Empty,
     };
@@ -685,6 +694,7 @@
         "publish" => L("avisa", "announces"),
         "listen" => L("escucha", "listens"),
         "replica" => L("copia", "copy"),
+        "process" => L("proceso", "process"),
         "model" => L("modelo", "model"),
         "rule" => L("regla", "rule"),
         "raw" => L("comando", "command"),
@@ -709,9 +719,80 @@
         fields.Clear();
     }
 
+    private (IReadOnlyList<WorkspaceService> Candidates, IReadOnlyList<WorkspaceService> Around, ProcessDefinition? Existing)? process;
+
+    /// <summary>The process's form, over the services as the design leaves them (its own actions and states are there already).</summary>
+    private void OpenProcess(DesignStep? step)
+    {
+        try
+        {
+            var w = step is null ? [] : ChangeDesign.Tokens(step.Command);
+            string? Option(string option) => w.SkipWhile(x => x != option).Skip(1).FirstOrDefault();
+            IEnumerable<string> All(string option) => Enumerable.Range(0, Math.Max(0, w.Count - 1)).Where(i => w[i] == option).Select(i => w[i + 1]);
+            var existing = step is null ? null : Flows.From(w[3], Option("--entity") ?? string.Empty, Option("--starts"), All("--step"), All("--on"));
+            var around = ChangeModel.Load(StratumTools.First(), Change.Id).Services;
+            var candidates = around.Where(s => ProcessDialog.CanHave(s.Definition)
+                    && (step is null || string.Equals(s.Directory, step.Service, StringComparison.OrdinalIgnoreCase) && s.Definition.Entities.Any(e => e.Name == existing!.Entity)))
+                .OrderByDescending(s => s.Directory == lastService || Change.Services.Contains(s.Directory, StringComparer.OrdinalIgnoreCase)).ToList();
+            if (candidates.Count == 0)
+            {
+                note = L("Antes hace falta una entidad con acciones (Confirm, Cancel) en un servicio clean-ddd: son lo que mueve el proceso. Añádelas con «+ Acción».", "First it takes an entity with actions (Confirm, Cancel) in a clean-ddd service: they are what moves the process. Add them with «+ Action».");
+                editing = null;
+                return;
+            }
+
+            // As the model has it, once the step runs: with the data its events don't say in the command.
+            process = (candidates, around, existing is null ? null : candidates[0].Definition.Processes?.FirstOrDefault(p => p.Name.Equals(existing.Name, StringComparison.OrdinalIgnoreCase)) ?? existing);
+        }
+        catch (StratumException ex)
+        {
+            note = ex.Message;
+            editing = null;
+        }
+    }
+
+    private void CloseProcess()
+    {
+        process = null;
+        editing = null;
+    }
+
+    private async Task SaveProcess((string Directory, ProcessDefinition Process) saved)
+    {
+        try
+        {
+            var command = ChangeDesign.Join(Flows.Arguments(saved.Process).Prepend("stratum"));
+            if (editing is { } index)
+            {
+                ChangeDesign.Replace(SpecChanges.Find(Change.Root, Change.Id), index, command);
+            }
+            else
+            {
+                ChangeDesign.Add(SpecChanges.Find(Change.Root, Change.Id), saved.Directory, [command]);
+            }
+
+            lastService = saved.Directory;
+            note = editing is null ? L($"✔ Añadido: {ChangeDesign.Describe(command, out _)}", $"✔ Added: {ChangeDesign.Describe(command, out _)}") : L($"✔ Cambiado: {ChangeDesign.Describe(command, out _)}", $"✔ Changed: {ChangeDesign.Describe(command, out _)}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or StratumException)
+        {
+            note = ex.Message;
+        }
+
+        CloseProcess();
+        await Changed.InvokeAsync();
+    }
+
     private void Open(string k)
     {
         Reset();
+        if (k == "process")
+        {
+            kind = null;
+            OpenProcess(null);
+            return;
+        }
+
         kind = k;
         if (k is "entity" or "valueobject" or "property")
         {
@@ -740,7 +821,14 @@
     {
         Reset();
         editing = step.Index;
-        kind = step.Kind;
+        if (step.Kind == "process" && ChangeDesign.Tokens(step.Command) is [_, _, "set", ..])
+        {
+            kind = null;
+            OpenProcess(step);
+            return;
+        }
+
+        kind = step.Kind == "process" ? "raw" : step.Kind;
         service = Services.FirstOrDefault(s => string.Equals(s.Name, step.Service, StringComparison.OrdinalIgnoreCase))?.Name ?? step.Service ?? string.Empty;
         var w = ChangeDesign.Tokens(step.Command);
         string? Option(string option) => Enumerable.Range(0, Math.Max(0, w.Count - 1)).Where(i => w[i] == option).Select(i => w[i + 1]).FirstOrDefault();

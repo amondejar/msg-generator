@@ -105,11 +105,28 @@ public static class ServerDeploy
 
 
 
+    /// <summary>With processes between services: how each one ended, and the ones that got stuck.</summary>
+    private const string ProcessesPanel = """
+        ,
+                    {
+                      "id": 7,
+                      "type": "timeseries",
+                      "title": "Procesos entre servicios: cómo acaban (stuck: atascados)",
+                      "gridPos": { "x": 0, "y": 24, "w": 24, "h": 8 },
+                      "datasource": { "type": "prometheus", "uid": "prometheus" },
+                      "fieldConfig": { "defaults": { "unit": "short", "custom": { "drawStyle": "bars", "fillOpacity": 60, "stacking": { "mode": "normal" } } }, "overrides": [] },
+                      "options": { "legend": { "displayMode": "table", "placement": "right", "calcs": ["sum"] }, "tooltip": { "mode": "multi" } },
+                      "targets": [
+                        { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (process, outcome) (increase(stratum_process_finished_total[$__rate_interval]))", "legendFormat": "{{process}} {{outcome}}" }
+                      ]
+                    }
+        """;
+
     /// <summary>
     /// The system's dashboard in Grafana (its home): every service side by side, from what they send by OpenTelemetry:
     /// requests, 5xx errors, p95 latency, memory and the integration events sent and processed by outcome.
     /// </summary>
-    internal static string GrafanaDashboard(string appHostName) => $$$"""
+    internal static string GrafanaDashboard(string appHostName, bool processes = false) => $$$"""
         {
           "uid": "stratum-services",
           "title": "{{{appHostName}}} · servicios",
@@ -190,7 +207,7 @@ public static class ServerDeploy
               "targets": [
                 { "refId": "A", "datasource": { "type": "prometheus", "uid": "prometheus" }, "expr": "sum by (job, outcome) (rate(stratum_messaging_processed_total[$__rate_interval]))", "legendFormat": "{{job}} {{outcome}}" }
               ]
-            }
+            }{{{(processes ? ProcessesPanel : string.Empty)}}}
           ]
         }
 
@@ -258,8 +275,40 @@ public static class ServerDeploy
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Written by the AppHost in .deploy/clients.sh: makes in the Keycloak that is running the clients of the services it doesn't have (or
+    /// brings them up to date), with its own admin account, from inside its container: no password goes through here.
+    /// </summary>
+    internal const string ClientsScript = """
+        #!/usr/bin/env bash
+        # Written by Stratum's AppHost when it deploys. The clients the services sign in with on their own account, in the Keycloak
+        # that is already running (it imports its realm only the first time). It can be run as many times as you like.
+        set -euo pipefail
+        here="$(cd "$(dirname "$0")" && pwd)"
+        keycloak="$(docker ps --filter label=com.docker.compose.service=keycloak --format '{{.ID}}|{{.Label "com.docker.compose.project.working_dir"}}' | awk -F'|' -v app="$(dirname "$(dirname "$here")")" 'index($2, app) == 1 { print $1; exit }')"
+        [[ -n "$keycloak" ]] || { echo "Keycloak no está en marcha." >&2; exit 1; }
+        for file in "$here"/clients/*.json; do
+          docker exec -i "$keycloak" bash -c '
+            set -e
+            admin=/opt/keycloak/bin/kcadm.sh; session=/tmp/stratum-$$
+            trap "rm -f $session $session.json" EXIT
+            cat > "$session.json"
+            KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$admin" config credentials --config "$session" --server "http://localhost:8080${KC_HTTP_RELATIVE_PATH:-}" --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" 2>/dev/null \
+              || { echo "Keycloak no deja entrar a su administrador (¿le has cambiado la contraseña?)." >&2; exit 1; }
+            found="$("$admin" get clients --config "$session" -r REALM -q "clientId=$1" --fields id --format csv --noquotes 2>/dev/null)"
+            if [ -n "$found" ]; then
+              "$admin" update "clients/$found" --config "$session" -r REALM -f "$session.json" >/dev/null
+            else
+              "$admin" create clients --config "$session" -r REALM -f "$session.json" >/dev/null 2>&1
+              echo "Keycloak: cliente $1 creado."
+            fi' _ "$(basename "$file" .json)" < "$file"
+        done
+        """;
+
+    private static string Indented(string text) => string.Join("\n", text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Select(l => l.Length == 0 ? l : "                    " + l));
+
     /// <summary>The StratumServer class of StratumServices.g.cs.</summary>
-    internal static string Helper(string publicUrl) => $$"""
+    internal static string Helper(string publicUrl) => $$""""
 
         /// <summary>
         /// The system on a server of yours ("stratum deploy add docker --public-url {{publicUrl}}"), with "aspire deploy" there:
@@ -340,6 +389,7 @@ public static class ServerDeploy
                 var realm = global::System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as global::System.Text.Json.Nodes.JsonObject
                             ?? throw new InvalidOperationException($"{realmFile} no es un objeto JSON.");
                 realm["sslRequired"] = "external";
+                var services = new global::System.Collections.Generic.List<global::System.Text.Json.Nodes.JsonObject>();
                 foreach (var client in (realm["clients"] as global::System.Text.Json.Nodes.JsonArray ?? []).OfType<global::System.Text.Json.Nodes.JsonObject>())
                 {
                     var id = client["clientId"]?.GetValue<string>();
@@ -361,6 +411,12 @@ public static class ServerDeploy
                     {
                         client["enabled"] = false;   // signs in with a user's password: only for the local realm
                     }
+
+                    if (id is not null && id.StartsWith(realm["realm"]?.GetValue<string>() + "-service-", StringComparison.Ordinal))
+                    {
+                        client["secret"] = Secret(id);   // a service that reads others on its own account
+                        services.Add(client);
+                    }
                 }
 
                 foreach (var user in (realm["users"] as global::System.Text.Json.Nodes.JsonArray ?? []).OfType<global::System.Text.Json.Nodes.JsonObject>())
@@ -373,11 +429,42 @@ public static class ServerDeploy
                     }
                 }
 
+                ServiceClients(realm["realm"]!.GetValue<string>(), services);
                 var folder = Path.Combine(state, "realm");
                 Directory.CreateDirectory(folder);
                 File.WriteAllText(Path.Combine(folder, Path.GetFileName(realmFile)),
                     realm.ToJsonString(new global::System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");
                 return Path.Combine("{{StateFolder}}", "realm");
+            }
+
+            /// <summary>
+            /// Keycloak imports the realm only the first time: the clients of the services it doesn't have yet are made by clients.sh, that the
+            /// deployment from GitHub runs (by hand: bash .deploy/clients.sh, next to the AppHost, once the system is up).
+            /// </summary>
+            private void ServiceClients(string realm, global::System.Collections.Generic.List<global::System.Text.Json.Nodes.JsonObject> clients)
+            {
+                var folder = Path.Combine(state, "clients");
+                if (Directory.Exists(folder))
+                {
+                    Directory.Delete(folder, recursive: true);
+                }
+
+                var script = Path.Combine(state, "clients.sh");
+                File.Delete(script);
+                if (clients.Count == 0)
+                {
+                    return;
+                }
+
+                Folder("clients");
+                foreach (var client in clients)
+                {
+                    File.WriteAllText(Path.Combine(folder, client["clientId"]!.GetValue<string>() + ".json"), client.ToJsonString() + "\n");
+                }
+
+                File.WriteAllText(script, """
+        {{Indented(ClientsScript)}}
+                            """.Replace("REALM", realm, StringComparison.Ordinal).Replace("\r\n", "\n", StringComparison.Ordinal) + "\n");
             }
 
             /// <summary>
@@ -410,5 +497,5 @@ public static class ServerDeploy
             public string? Collector { get; set; }
         }
 
-        """;
+        """";
 }

@@ -63,7 +63,7 @@ public static class ServiceRemoval
             }
 
             var remaining = (current.Subscriptions ?? []).Where(s => s.Service != name).ToList();
-            var updated = current with { Subscriptions = remaining.Count == 0 ? null : remaining, Replicas = replicas.Count == 0 ? null : replicas };
+            var updated = Flows.Follow(current with { Subscriptions = remaining.Count == 0 ? null : remaining, Replicas = replicas.Count == 0 ? null : replicas });
             var plan = ServicePlanner.Plan(otherDirectory, current, updated, new GenerationOptions { Team = Templating.TeamTemplates.Find(otherDirectory) });
             consumers.Add(new ConsumerCleanup(current.Service.Name, otherDirectory, affected, plan));
         }

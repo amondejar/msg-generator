@@ -89,7 +89,7 @@ public static partial class SpecChanges
     private static readonly HashSet<string> ServiceVerbs = new(StringComparer.Ordinal)
     {
         "add", "entity", "relation", "rule", "enum", "messaging", "events", "subscribe", "unsubscribe", "replica",
-        "feature", "job", "operation", "scenario", "migration", "spec", "story", "model",
+        "feature", "job", "process", "operation", "scenario", "migration", "spec", "story", "model",
     };
 
     private static readonly (ChangeStatus Status, string Spanish)[] StatusNames =

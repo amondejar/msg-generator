@@ -247,11 +247,37 @@ public static partial class SpecGenerator
             foreach (var x in listens)
             {
                 var data = string.Join(", ", new[] { "Id" }.Concat(x.Properties.Select(p => p.Name)));
-                var handlers = new[] { x.HasHandler ? $"`{HandlerPath(d, x)}`" : null, ReplicaOf(d, x) is { } r ? $"la réplica `{r.Name}`" : null }.OfType<string>();
+                var handlers = new[] { x.HasHandler ? $"`{HandlerPath(d, x)}`" : null, ReplicaOf(d, x) is { } r ? $"la réplica `{r.Name}`" : null }.OfType<string>()
+                    .Concat((d.Processes ?? []).Where(p => p.Steps.Any(st => st.Moves.Any(m => m.When == $"{x.Service}.{x.EventClass}"))).Select(p => $"el proceso {p.Name}"));
                 s.AppendLine($"| `{x.EventClass}` | {x.Service} | `{x.Topic}` | {data} | {string.Join(" y ", handlers)} |");
             }
 
             s.AppendLine();
+        }
+
+        if (d.Processes is { Count: > 0 } processes)
+        {
+            s.AppendLine("## Procesos");
+            s.AppendLine();
+            s.AppendLine("De varios pasos, normalmente con otros servicios. Cada uno es una fila de `msg_processes`, guardada en la misma transacción que su");
+            s.AppendLine("entidad; el tiempo límite lo vigila el propio servicio, aunque se reinicie. Deshacer es una operación de la entidad: los otros");
+            s.AppendLine("servicios deshacen lo suyo al recibir su evento.");
+            s.AppendLine();
+            foreach (var process in processes)
+            {
+                s.AppendLine($"### {process.Name}");
+                s.AppendLine();
+                foreach (var line in Flows.Describe(process))
+                {
+                    s.AppendLine(line.StartsWith("  ", StringComparison.Ordinal) ? $"  - {line.Trim()}" : $"- {line}");
+                }
+
+                s.AppendLine();
+                s.AppendLine("```mermaid");
+                s.AppendLine(Flows.Mermaid(process));
+                s.AppendLine("```");
+                s.AppendLine();
+            }
         }
 
         if (d.Replicas is { Count: > 0 } replicas)

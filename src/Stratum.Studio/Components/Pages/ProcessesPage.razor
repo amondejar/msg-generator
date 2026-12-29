@@ -1,0 +1,353 @@
+@page "/processes"
+@implements IDisposable
+@inject StudioState State
+
+<PageTitle>@L("Procesos", "Processes") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Procesos", "Processes")</h1>
+        <p class="lead">@L("Lo que lleva varios pasos y suele pasar por varios servicios: reservar, pagar y confirmar. Cada uno dice qué espera, cuánto tiempo y qué se deshace si no llega.",
+                           "What takes several steps and usually several services: book, pay and confirm. Each one says what it waits for, for how long and what is undone if it doesn't come.")</p>
+    </div>
+
+    <PageTabs Label="@L("Procesos", "Processes")" Selected="@tab" SelectedChanged="PickTab" Tabs="@([
+        new("defined", L("Definidos", "Defined"), Defined.Sum(d => d.Processes.Count).ToString(System.Globalization.CultureInfo.InvariantCulture)),
+        new("running", L("En marcha", "Running"), stuck > 0 ? L($"{stuck} atascado(s)", $"{stuck} stuck") : null, "err")])" />
+
+    @if (tab == "defined")
+    {
+        <div class="tab-panel stack" role="tabpanel" id="tab-defined" aria-labelledby="tab-btn-defined" style="gap: 16px">
+            @if (message is not null)
+            {
+                <div class="msg @(messageOk ? "ok" : "warn")" role="status">
+                    <span>@message&nbsp;@if (messageOk) { <a href="apply">@L("Revisar y aplicar", "Review and apply")</a> }</span>
+                </div>
+            }
+            @{ var able = Able; }
+            @if (able.Count > 0)
+            {
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <button type="button" class="btn" @onclick="() => Edit(null, null)"><Icon Name="plus" Size="16" /> @L("Proceso nuevo", "New process")</button>
+                    <span class="hint">@L("Va en el servicio de la entidad que lo coordina: la reserva, el pedido.", "It goes in the service of the entity that coordinates it: the booking, the order.")</span>
+                </div>
+            }
+            else
+            {
+                <div class="card"><span class="hint">@L("Hace falta un servicio clean-ddd con una entidad que tenga operaciones (Confirm, Cancel): son lo que mueve el proceso y lo que deshace. Añádelas en Entidades.",
+                                                       "It takes a clean-ddd service with an entity that has operations (Confirm, Cancel): they are what moves the process and what undoes it. Add them in Entities.")</span></div>
+            }
+
+            @foreach (var (service, definition, processes) in Defined)
+            {
+                foreach (var process in processes)
+                {
+                    <section class="card stack" style="gap: 8px" aria-label="@process.Name">
+                        <div class="row" style="gap: 10px; align-items: center">
+                            <b>@process.Name</b> <span class="hint">@definition.Service.Name · @process.Entity</span>
+                            <span class="row" style="margin-left: auto; gap: 8px">
+                                <button type="button" class="btn" @onclick="() => Edit(service, process)">@L("Cambiar", "Change")</button>
+                                <button type="button" class="btn" @onclick="() => Remove(service, process)">@L("Quitar", "Remove")</button>
+                            </span>
+                        </div>
+                        <div>
+                            @foreach (var line in Flows.Describe(process))
+                            {
+                                <div style="white-space: pre-wrap">@line</div>
+                            }
+                        </div>
+                        @foreach (var warning in Flows.Warnings(definition, process, State.Services.Select(s => s.Definition)))
+                        {
+                            <span class="step-warning">⚠ @warning</span>
+                        }
+                        @if (process.Steps.FirstOrDefault(s => s.Limit is not null) is { } limited)
+                        {
+                            <small class="hint">@L(@<text>Otro tiempo en el servidor, sin generar nada: <span class="mono">Processes__@(process.Name)__@(limited.Name)=20m</span>. Para que cuente también con lo que ya existía: <span class="mono">Processes__@(process.Name)__IncludeExisting=true</span>.</text>,
+                                                   @<text>Another time on the server, without generating anything: <span class="mono">Processes__@(process.Name)__@(limited.Name)=20m</span>. To count also what was already there: <span class="mono">Processes__@(process.Name)__IncludeExisting=true</span>.</text>)</small>
+                        }
+                    </section>
+                }
+            }
+        </div>
+    }
+    else
+    {
+        <div class="tab-panel stack" role="tabpanel" id="tab-running" aria-labelledby="tab-btn-running" style="gap: 16px">
+            <div class="table-tools">
+                <select aria-label="@L("Cuáles", "Which ones")" value="@filter" @onchange="Filter">
+                    <option value="">@L("Todos", "All")</option>
+                    <option value="running">@L("En marcha", "Running")</option>
+                    <option value="stuck">@L("Atascados", "Stuck")</option>
+                    <option value="completed">@L("Terminados", "Completed")</option>
+                    <option value="cancelled">@L("Cancelados", "Cancelled")</option>
+                </select>
+                <button type="button" class="btn" disabled="@loading" @onclick="LoadAsync">@(loading ? L("Consultando…", "Looking…") : L("Actualizar", "Refresh"))</button>
+                <span class="hint">@L("Lo que dicen los servicios arrancados en este ordenador.", "What the services running on this computer say.")</span>
+            </div>
+            @if (runningMessage is not null)
+            {
+                <div class="msg @(runningOk ? "ok" : "err")" role="status">@runningMessage</div>
+            }
+            @if (probes is { Count: 0 })
+            {
+                <div class="card"><span class="hint">@L("Ningún servicio tiene procesos todavía.", "No service has processes yet.")</span></div>
+            }
+            @foreach (var probe in probes ?? [])
+            {
+                <section class="stack" style="gap: 8px" aria-label="@probe.Service">
+                    <h2 class="section">@probe.Service</h2>
+                    @if (probe.Problem is not null)
+                    {
+                        <div class="msg warn">⚠ @probe.Problem</div>
+                    }
+                    else if (probe.Snapshot is { } snapshot)
+                    {
+                        <span class="hint">@string.Join(" · ", snapshot.Counts.Where(c => c.Value > 0).Select(c => $"{c.Value} {StatusName(c.Key)}{(c.Value > 1 && c.Key is not ("running" or "ended") && !I18n.IsEnglish ? "s" : string.Empty)}").DefaultIfEmpty(L("Ninguno todavía.", "None yet.")))</span>
+                        @if (snapshot.Instances.Count > 0)
+                        {
+                            <div class="table scroll-rows">
+                                <div class="tr head" style="grid-template-columns: 1.3fr 1.6fr 1fr 1.2fr 150px"><span>@L("Proceso", "Process")</span><span>@L("De", "Of")</span><span>@L("Está", "It is")</span><span>@L("Hasta", "Until")</span><span></span></div>
+                                @foreach (var p in snapshot.Instances)
+                                {
+                                    var open = opened == p.Id;
+                                    <div class="tr" style="grid-template-columns: 1.3fr 1.6fr 1fr 1.2fr 150px" @key="p.Id">
+                                        <span>@p.Process</span>
+                                        <span class="mono hint">@p.EntityId</span>
+                                        <span><span class="badge @StatusClass(p)">@(p.Status == RunningProcess.Running ? p.Step : StatusName(p.Status))</span></span>
+                                        <span>@if (p.DueAt is { } due) { <text>@due.ToLocalTime().ToString("dd/MM HH:mm")</text> @if (p.IsLate(snapshot.GeneratedAt)) { <small style="color: var(--warn)"> ⚠ @L("ya debería haber pasado", "it should have happened")</small> } } else { <text>—</text> }</span>
+                                        <button type="button" class="btn" aria-expanded="@(open ? "true" : "false")" @onclick="() => opened = open ? null : p.Id">@(open ? L("Cerrar", "Close") : L("Qué ha pasado", "What happened"))</button>
+                                    </div>
+                                    @if (open)
+                                    {
+                                        <div class="stack" style="gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--line)">
+                                            @foreach (var entry in p.Entries)
+                                            {
+                                                <div><span class="mono hint">@entry.At.ToLocalTime().ToString("dd/MM HH:mm:ss")</span> @entry.Step: @entry.Text</div>
+                                            }
+                                            @if (p.LastError is not null)
+                                            {
+                                                <div class="msg err">@p.LastError</div>
+                                            }
+                                            @if (p.Status == RunningProcess.Stuck || p is { Status: RunningProcess.Running, DueAt: not null })
+                                            {
+                                                <div class="row" style="gap: 8px; align-items: center">
+                                                    <button type="button" class="btn" @onclick="() => RetryAsync(probe.Service, p)">@(p.Status == RunningProcess.Stuck ? L("Intentarlo otra vez", "Try again") : L("Que se acabe el tiempo ya", "End its time now"))</button>
+                                                    <span class="hint">@L("Hace ahora lo que toca al acabarse el tiempo.", "Does now what comes when the time runs out.")</span>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                }
+                            </div>
+                        }
+                    }
+                </section>
+            }
+        </div>
+    }
+</main>
+
+@if (editing is { } target)
+{
+    <ProcessDialog Candidates="target.Candidates" Around="State.Services" Existing="target.Process" OnSaved="SaveAsync" OnClose="() => editing = null" />
+}
+
+@code {
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(4) };
+
+    private string tab = "defined";
+    private string filter = string.Empty;
+    private string? message;
+    private bool messageOk;
+    private string? runningMessage;
+    private bool runningOk;
+    private bool loading;
+    private Guid? opened;
+    private int stuck;
+    private IReadOnlyList<ProcessProbe>? probes;
+    private (IReadOnlyList<WorkspaceService> Candidates, ProcessDefinition? Process)? editing;
+    private CancellationTokenSource? polling;
+
+    [SupplyParameterFromQuery(Name = "tab")] public string? WantedTab { get; set; }
+
+    /// <summary>The services with processes: the open one with its unapplied changes.</summary>
+    private IReadOnlyList<(string Directory, ServiceDefinition Definition, IReadOnlyList<ProcessDefinition> Processes)> Defined =>
+        [.. State.Services.Select(s => (s.Directory, Definition: Now(s))).Where(s => s.Definition.Processes is { Count: > 0 }).Select(s => (s.Directory, s.Definition, s.Definition.Processes!))];
+
+    private IReadOnlyList<WorkspaceService> Able => [.. State.Services.Select(s => s with { Definition = Now(s) }).Where(s => ProcessDialog.CanHave(s.Definition))];
+
+    private ServiceDefinition Now(WorkspaceService service) =>
+        State.Current is { } draft && draft.Directory == service.Directory && State.Model is { } model ? model : service.Definition;
+
+    protected override void OnInitialized()
+    {
+        State.Initialize();
+        State.Changed += OnChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && WantedTab == "running")
+        {
+            await PickTab("running");
+            StateHasChanged();
+        }
+    }
+
+    // What runs is only asked with its tab open, every few seconds.
+    private async Task PickTab(string wanted)
+    {
+        tab = wanted;
+        polling?.Cancel();
+        polling = null;
+        if (wanted == "running")
+        {
+            polling = new CancellationTokenSource();
+            var token = polling.Token;
+            await LoadAsync();
+            _ = PollAsync(token);
+        }
+    }
+
+    private async Task PollAsync(CancellationToken token)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(5000, token);
+                await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // the tab or the page was closed
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (loading)
+        {
+            return;
+        }
+
+        loading = true;
+        try
+        {
+            probes = await RunningProcesses.ProbeAsync(Http, State.Workspace, filter.Length == 0 ? null : filter, 200, CancellationToken.None);
+            stuck = probes.Sum(p => p.Snapshot?.Counts.GetValueOrDefault(RunningProcess.Stuck) ?? 0);
+        }
+        catch (Exception e) when (e is StratumException or IOException)
+        {
+            (runningMessage, runningOk) = (e.Message, false);
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private Task Filter(ChangeEventArgs e)
+    {
+        filter = e.Value?.ToString() ?? string.Empty;
+        return LoadAsync();
+    }
+
+    private async Task RetryAsync(string service, RunningProcess process)
+    {
+        try
+        {
+            (runningMessage, runningOk) = (await RunningProcesses.RetryAsync(Http, State.Workspace, service, process.Id, CancellationToken.None), true);
+        }
+        catch (StratumException e)
+        {
+            (runningMessage, runningOk) = (e.Message, false);
+        }
+
+        await LoadAsync();
+    }
+
+    // Processes are saved in the draft of their service: it's opened if it isn't.
+    private bool Open(string directory)
+    {
+        message = null;
+        if (State.Current?.Directory == directory)
+        {
+            return true;
+        }
+
+        if (State.Current is { } other && State.Dirty)
+        {
+            (message, messageOk) = (L($"{other.Name} tiene cambios sin aplicar: aplícalos o descártalos antes.", $"{other.Name} has unapplied changes: apply or discard them first."), false);
+            return false;
+        }
+
+        State.Open(State.Services.First(s => s.Directory == directory));
+        return true;
+    }
+
+    // The open service first: it's the one being worked on.
+    private void Edit(string? directory, ProcessDefinition? process)
+    {
+        message = null;
+        editing = ([.. Able.Where(s => directory is null || s.Directory == directory).OrderByDescending(s => s.Directory == State.Current?.Directory)], process);
+    }
+
+    private void SaveAsync((string Directory, ProcessDefinition Process) saved)
+    {
+        editing = null;
+        if (!Open(saved.Directory))
+        {
+            return;
+        }
+
+        var process = saved.Process;
+        var draft = State.Current!;
+        State.EnsureBroker(draft, L("sus procesos", "run its processes"));
+        var at = draft.Processes.FindIndex(p => p.Name.Equals(process.Name, StringComparison.OrdinalIgnoreCase));
+        if (at < 0)
+        {
+            draft.Processes.Add(process);
+        }
+        else
+        {
+            draft.Processes[at] = process;
+        }
+
+        State.Recompute();
+        Said(L($"{process.Name} está en el borrador de {draft.Name}.", $"{process.Name} is in {draft.Name}'s draft."));
+    }
+
+    private void Remove(string directory, ProcessDefinition process)
+    {
+        if (!Open(directory))
+        {
+            return;
+        }
+
+        State.Current!.Processes.RemoveAll(p => p.Name == process.Name);
+        State.Recompute();
+        Said(L($"{process.Name} se quita de {State.Current.Name} al aplicar.", $"{process.Name} goes from {State.Current.Name} when applied."));
+    }
+
+    private void Said(string text) => (message, messageOk) = State.Errors.Count == 0 ? (text, true) : (string.Join(" ", State.Errors), false);
+
+    private static string StatusName(string status) => status switch
+    {
+        "running" => L("en marcha", "running"), "completed" => L("terminado", "completed"), "cancelled" => L("cancelado", "cancelled"),
+        "ended" => L("ya no hacía falta", "no longer needed"), "stuck" => L("atascado", "stuck"), _ => status,
+    };
+
+    private static string? StatusClass(RunningProcess p) => p.Status switch { "stuck" => "err", "running" => "warn", "completed" => "live", _ => null };
+
+    private void OnChanged() => InvokeAsync(StateHasChanged);
+
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        polling?.Cancel();
+        polling?.Dispose();
+        GC.SuppressFinalize(this);
+    }
+}

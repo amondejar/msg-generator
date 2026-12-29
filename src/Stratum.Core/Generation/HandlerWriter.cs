@@ -449,7 +449,7 @@ public static partial class HandlerWriter
     }
 
     /// <summary>The C# of a value, and the namespaces it needs.</summary>
-    private static (string Code, string[] Usings) Expression(ServiceDefinition definition, Subscription subscription, HandlerSpec spec, CodeField target, string copyVariable = "copy")
+    internal static (string Code, string[] Usings) Expression(ServiceDefinition definition, Subscription subscription, HandlerSpec spec, CodeField target, string copyVariable = "copy")
     {
         var source = spec.Values.GetValueOrDefault(target.Name) ?? string.Empty;
         var colon = source.IndexOf(':', StringComparison.Ordinal);

@@ -1,0 +1,324 @@
+@* A process between services (stratum.json: "processes"; the CLI's "stratum process set"): what it waits for in each step, for
+   how long, what is done when the time runs out and what moves it. It's saved in the open service's draft. *@
+@inject StudioState State
+
+<Modal Title="@(Existing is null ? L("Proceso nuevo", "New process") : Existing.Name)"
+       Subtitle="@L("Se guarda en el stratum.json del servicio y se aplica con el resto de cambios. Lo que se deshace es una operación de la entidad: los otros servicios deshacen lo suyo al recibir su evento.", "Saved in the service's stratum.json and applied with the rest of the changes. Undoing is an operation of the entity: the other services undo their part when they receive its event.")"
+       Error="@(attempted ? Problem : null)" Width="860" SaveLabel="@SaveLabel" OnSave="Save" OnClose="OnClose">
+    <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: end">
+        <label class="field" style="flex: 1; min-width: 180px">@L("De qué va", "What it's about")
+            <select id="process-entity" value="@($"{at.Directory}|{entity.Name}")" disabled="@(Existing is not null)" @onchange="e => Pick(e.Value?.ToString())">
+                @foreach (var candidate in Candidates)
+                {
+                    @foreach (var e in EntitiesOf(candidate.Definition))
+                    {
+                        <option value="@($"{candidate.Directory}|{e.Name}")">@e.Name@(Candidates.Count > 1 ? $" ({candidate.Definition.Service.Name})" : null)</option>
+                    }
+                }
+            </select>
+        </label>
+        <label class="field" style="flex: 1; min-width: 180px">@L("Nombre", "Name")
+            <input id="process-name" type="text" placeholder="BookingPayment" value="@name" readonly="@(Existing is not null)" @oninput="e => name = e.Value?.ToString() ?? string.Empty" />
+        </label>
+        <label class="field" style="flex: 1; min-width: 180px">@L("Empieza", "It starts")
+            <select id="process-starts" @bind="starts">
+                <option value="">@L($"al crear {entity.Name}", $"when {entity.Name} is created")</option>
+                @foreach (var o in Operations)
+                {
+                    <option value="@o.Name">@L($"con {o.Name}", $"with {o.Name}")</option>
+                }
+            </select>
+        </label>
+    </div>
+
+    @for (var n = 0; n < steps.Count; n++)
+    {
+        var step = steps[n];
+        var index = n;
+        <section class="card stack" style="gap: 10px" @key="step" aria-label="@L($"Paso {index + 1}", $"Step {index + 1}")">
+            <div class="row" style="gap: 12px; flex-wrap: wrap; align-items: end">
+                <label class="field" style="flex: 1; min-width: 160px">@L($"Paso {index + 1}: espera a", $"Step {index + 1}: waits for")
+                    <input type="text" data-step="@index" placeholder="Payment" value="@step.Name" @onchange="e => Rename(step, e.Value?.ToString())" />
+                </label>
+                <label class="field" style="width: 150px">@L("como mucho", "at most")
+                    <input type="text" data-limit="@index" placeholder="@L("sin límite", "no limit")" value="@step.Limit" @oninput="e => step.Limit = e.Value?.ToString() ?? string.Empty" title="30s, 15m, 2h, 1d" />
+                </label>
+                @if (steps.Count > 1)
+                {
+                    <button type="button" class="btn" @onclick="() => steps.Remove(step)">@L("Quitar paso", "Remove step")</button>
+                }
+            </div>
+
+            <div class="stack" style="gap: 8px">
+                <span class="hint" style="font-weight: 600">@L("Qué lo mueve", "What moves it")</span>
+                @foreach (var way in step.Ways)
+                {
+                    @WayOut(step, way, false)
+                }
+                <button type="button" class="btn" style="align-self: start" @onclick="() => step.Ways.Add(new Way { Goes = ProcessMove.Completed })"><Icon Name="plus" Size="14" /> @L("Añadir", "Add")</button>
+            </div>
+
+            @if (step.Limit.Trim().Length > 0)
+            {
+                <div class="stack" style="gap: 8px">
+                    <span class="hint" style="font-weight: 600">@L($"Si pasan {step.Limit.Trim()} y no ha llegado", $"If {step.Limit.Trim()} go by without it")</span>
+                    @WayOut(step, step.Late, true)
+                </div>
+            }
+        </section>
+    }
+    <button type="button" class="btn" style="align-self: start" @onclick="AddStep"><Icon Name="plus" Size="14" /> @L("Añadir otro paso", "Add another step")</button>
+
+    @{ var preview = Preview(); }
+    @if (preview.Process is { } said)
+    {
+        <div class="msg ok" style="display: block">
+            @foreach (var line in Flows.Describe(said))
+            {
+                <div style="white-space: pre-wrap">@line</div>
+            }
+        </div>
+        @foreach (var warning in preview.Warnings)
+        {
+            <span class="step-warning">⚠ @warning</span>
+        }
+    }
+    else if (preview.Problem is not null && !attempted)
+    {
+        <span class="hint" role="status">@preview.Problem</span>
+    }
+</Modal>
+
+@code {
+    private sealed class Way
+    {
+        public string Operation { get; set; } = string.Empty;
+
+        public string When { get; set; } = string.Empty;
+
+        public string Goes { get; set; } = string.Empty;
+
+        public Dictionary<string, string> With { get; } = new(StringComparer.Ordinal);
+
+        public static Way From(ProcessMove? move)
+        {
+            var way = new Way { Operation = move?.Operation ?? string.Empty, When = move?.When is null ? string.Empty : $"{move.When}@{move.By}", Goes = move?.Goes ?? ProcessMove.Cancelled };
+            foreach (var (key, value) in move?.With ?? new Dictionary<string, string>())
+            {
+                way.With[key] = Flows.Short(value);
+            }
+
+            return way;
+        }
+    }
+
+    private sealed class Step
+    {
+        public string Name { get; set; } = string.Empty;
+
+        public string Limit { get; set; } = string.Empty;
+
+        public Way Late { get; init; } = new();
+
+        public List<Way> Ways { get; init; } = [];
+    }
+
+    /// <summary>The services that can have one (<see cref="CanHave"/>), as they are now or as a change's design leaves them.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<WorkspaceService> Candidates { get; set; } = [];
+
+    /// <summary>The whole system, for the events of the others.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<WorkspaceService> Around { get; set; } = [];
+
+    /// <summary>The one being changed; null, a new one.</summary>
+    [Parameter] public ProcessDefinition? Existing { get; set; }
+
+    /// <summary>The service (its folder) and the process.</summary>
+    [Parameter] public EventCallback<(string Directory, ProcessDefinition Process)> OnSaved { get; set; }
+
+    [Parameter] public string? SaveLabel { get; set; }
+
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private bool attempted;
+    private string name = string.Empty;
+    private string starts = string.Empty;
+    private WorkspaceService at = default!;
+    private EntityDefinition entity = default!;
+    private readonly List<Step> steps = [];
+    private IReadOnlyList<(string When, string By, IReadOnlyList<CodeField> Data)> events = [];
+
+    private ServiceDefinition Service => at.Definition;
+
+    private static IEnumerable<EntityDefinition> EntitiesOf(ServiceDefinition service) => service.Entities.Where(e => e.IsEditable && e.Operations is { Count: > 0 });
+
+    /// <summary>A clean-ddd service with some entity that has operations: they are what moves a process.</summary>
+    public static bool CanHave(ServiceDefinition service) => service.Architecture == Architectures.CleanDdd && EntitiesOf(service).Any();
+
+    private IReadOnlyList<EntityOperation> Operations => entity.Operations ?? [];
+
+    private IReadOnlyList<ServiceDefinition> Others => [.. Around.Select(s => s.Definition)];
+
+    private string? Problem => Preview().Problem;
+
+    protected override void OnInitialized()
+    {
+        if (Existing is null)
+        {
+            Pick(null);
+        }
+        else
+        {
+            at = Candidates[0];
+            entity = Service.Entities.First(e => e.Name == Existing.Entity);
+            Load(Existing);
+        }
+    }
+
+    private void Pick(string? wanted)
+    {
+        var parts = (wanted ?? "|").Split('|');
+        at = Candidates.FirstOrDefault(c => c.Directory == parts[0]) ?? Candidates[0];
+        entity = EntitiesOf(Service).FirstOrDefault(e => e.Name == parts[1]) ?? EntitiesOf(Service).First();
+        Load(Flows.Suggest(Service, entity, Others));
+    }
+
+    private void Load(ProcessDefinition process)
+    {
+        events = Flows.EventsFor(Service, entity, Others);
+        name = process.Name;
+        starts = process.Starts ?? string.Empty;
+        steps.Clear();
+        steps.AddRange(process.Steps.Select(s => new Step { Name = s.Name, Limit = s.Limit ?? string.Empty, Late = Way.From(s.OnLimit), Ways = [.. s.Moves.Select(Way.From)] }));
+    }
+
+    private void AddStep()
+    {
+        var number = steps.Count + 1;
+        steps.Add(new Step { Name = "Step" + number, Limit = "1d", Late = new Way { Goes = ProcessMove.Cancelled }, Ways = [new Way { Goes = ProcessMove.Completed }] });
+    }
+
+    private void Rename(Step step, string? value)
+    {
+        var before = step.Name;
+        step.Name = (value ?? string.Empty).Trim();
+        foreach (var way in steps.SelectMany(s => s.Ways.Append(s.Late)).Where(w => w.Goes == before && before.Length > 0))
+        {
+            way.Goes = step.Name;
+        }
+    }
+
+    // One way out of a step: the operation, the event that does it (or nobody in particular), its data and where it goes.
+    private RenderFragment WayOut(Step step, Way way, bool late) =>
+        @<div class="stack way" style="gap: 6px" data-late="@(late ? "true" : null)">
+            <div class="row" style="gap: 8px; flex-wrap: wrap; align-items: center">
+                <select aria-label="@L("Operación", "Operation")" value="@way.Operation" @onchange="e => SetOperation(way, e.Value?.ToString())">
+                    <option value="">@(late ? L("marcarlo como atascado", "mark it as stuck") : L("(sin operación: solo avanza)", "(no operation: it only moves on)"))</option>
+                    @foreach (var o in Operations)
+                    {
+                        <option value="@o.Name">@(late ? L($"hacer {o.Name}", $"do {o.Name}") : o.Name)</option>
+                    }
+                </select>
+                @if (!late)
+                {
+                    <select aria-label="@L("Quién la hace", "Who does it")" value="@way.When" @onchange="e => way.When = e.Value?.ToString() ?? string.Empty">
+                        <option value="">@L("la haga quien la haga", "whoever does it")</option>
+                        @foreach (var x in events)
+                        {
+                            <option value="@($"{x.When}@{x.By}")">@L($"al llegar {x.When}", $"when {x.When} arrives")</option>
+                        }
+                        @if (way.When.Length > 0 && !events.Any(x => $"{x.When}@{x.By}" == way.When))
+                        {
+                            <option value="@way.When">@way.When</option>
+                        }
+                    </select>
+                }
+                @if (!late || way.Operation.Length > 0)
+                {
+                    <select aria-label="@L("A dónde va", "Where it goes")" @bind="way.Goes">
+                        <option value="@ProcessMove.Completed">→ @L("terminado", "completed")</option>
+                        <option value="@ProcessMove.Cancelled">→ @L("cancelado", "cancelled")</option>
+                        @foreach (var other in steps.Where(s => s != step && s.Name.Length > 0))
+                        {
+                            <option value="@other.Name">→ @other.Name</option>
+                        }
+                    </select>
+                }
+                @if (!late)
+                {
+                    <button type="button" class="icon-btn edit" aria-label="@L("Quitar", "Remove")" @onclick="() => step.Ways.Remove(way)">×</button>
+                }
+            </div>
+            @if (late || way.When.Length > 0)
+            {
+                @foreach (var parameter in Parameters(way))
+                {
+                    <label class="row" style="gap: 8px; align-items: center">
+                        <span class="hint" style="min-width: 90px">@parameter.Name</span>
+                        <input type="text" style="flex: 1" aria-label="@parameter.Name" placeholder="@ChangeDesign.TypeName(parameter.Property.Enum ?? parameter.Property.Type)" value="@way.With.GetValueOrDefault(parameter.Name)"
+                               @oninput="e => way.With[parameter.Name] = e.Value?.ToString() ?? string.Empty" />
+                    </label>
+                }
+                @if (!late && Parameters(way).Count > 0 && events.FirstOrDefault(x => $"{x.When}@{x.By}" == way.When).Data is { } data)
+                {
+                    <small class="hint">@L("Datos del evento que puedes poner entre llaves:", "Data of the event you can put between braces:") @string.Join(" ", data.Select(d => $"{{{d.Name}}}"))</small>
+                }
+            }
+        </div>;
+
+    private IReadOnlyList<CodeField> Parameters(Way way) => Flows.ParametersOf(Service, entity, way.Operation);
+
+    private void SetOperation(Way way, string? operation)
+    {
+        way.Operation = operation ?? string.Empty;
+        way.With.Clear();
+    }
+
+    private ProcessMove? Move(Way way, bool late) => late && way.Operation.Length == 0 ? null : new ProcessMove
+    {
+        Operation = way.Operation.Length == 0 ? null : way.Operation,
+        When = late || way.When.Length == 0 ? null : way.When.Split('@')[0],
+        By = late || way.When.Length == 0 ? null : way.When.Split('@')[1],
+        With = way.With.Where(w => !string.IsNullOrWhiteSpace(w.Value)).ToDictionary(w => w.Key, w => w.Value) is { Count: > 0 } with ? with : null,
+        Goes = way.Goes,
+    };
+
+    private (ProcessDefinition? Process, string? Problem, IReadOnlyList<string> Warnings) Preview()
+    {
+        try
+        {
+            var process = new ProcessDefinition
+            {
+                Name = name.Trim(), Entity = entity.Name, Starts = starts.Length == 0 ? null : starts,
+                Steps = [.. steps.Select(s => new ProcessStepDefinition
+                {
+                    Name = s.Name.Trim(),
+                    Limit = s.Limit.Trim().Length == 0 ? null : Jobs.Format(Jobs.ParseInterval(s.Limit)),
+                    OnLimit = s.Limit.Trim().Length == 0 ? null : Move(s.Late, true),
+                    Moves = [.. s.Ways.Select(w => Move(w, false)!)],
+                })],
+            };
+            if (Existing is null && (Service.Processes ?? []).Any(p => p.Name.Equals(process.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return (null, L($"{Service.Service.Name} ya tiene un proceso {process.Name}.", $"{Service.Service.Name} already has a process {process.Name}."), []);
+            }
+
+            var messaging = Service.Messaging is null ? Service with { Messaging = new MessagingSettings { Broker = State.SystemBroker() } } : Service;
+            var updated = Flows.Set(messaging, process, Others);
+            var settled = Flows.Find(updated, process.Name);
+            return (settled, null, Flows.Warnings(updated, settled, Others));
+        }
+        catch (StratumException ex)
+        {
+            return (null, ex.Message, []);
+        }
+    }
+
+    private async Task Save()
+    {
+        attempted = true;
+        if (Preview().Process is { } process)
+        {
+            await OnSaved.InvokeAsync((at.Directory, process));
+        }
+    }
+}

@@ -2153,6 +2153,75 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     } else { Write-Host $cpT; Write-Host $cpL; Write-Host $cp2; Fail 'adopt copy --apply' }
     Invoke-Dotnet $StratumDll verify --path $cpw; Pass 'adopt copy: the copies are services of Stratum like any other'
 
+    Step 'stratum process (several steps, a time limit and what is undone; and services that sign in to read others)'
+    $fl = Join-Path $Work 'flows'; $flm = Join-Path $Work 'flows-mongo'; New-Item -ItemType Directory -Force $fl, $flm | Out-Null
+    $flPay = Join-Path $fl 'payments'; $flOrd = Join-Path $fl 'orders'; $flTic = Join-Path $flm 'tickets'
+    Invoke-Dotnet $StratumDll new Payments -o $flPay --architecture clean-ddd --auth --package-source $Pkgs
+    Invoke-Dotnet $StratumDll new Orders -o $flOrd --architecture clean-ddd --auth --package-source $Pkgs
+    Invoke-Dotnet $StratumDll new Tickets -o $flTic --architecture clean-ddd --auth --package-source $Pkgs
+    Invoke-Dotnet $StratumDll add entity Payment --path $flPay --props 'OrderId:guid, Total:decimal'
+    Invoke-Dotnet $StratumDll entity operation add Payment Capture --path $flPay
+    Invoke-Dotnet $StratumDll entity operation add Payment Fail --params 'Reason:string' --path $flPay
+    Invoke-Dotnet $StratumDll messaging on --broker kafka --path $flPay
+    Invoke-Dotnet $StratumDll events on Payment --path $flPay
+    foreach ($o in 'Capture', 'Fail') { Invoke-Dotnet $StratumDll entity operation publish Payment $o --path $flPay }
+    foreach ($x in @(@($flOrd, 'Order', 'postgres'), @($flTic, 'Ticket', 'mongodb'))) {
+        $at = $x[0]; $e = $x[1]
+        Invoke-Dotnet $StratumDll enum add "${e}Status" --values 'Draft, Paid, Shipped, Cancelled' --path $at
+        Invoke-Dotnet $StratumDll add entity $e --props "Customer:string, Total:decimal, Status:${e}Status" --db $x[2] --path $at
+        foreach ($o in 'Confirm', 'Ship') { Invoke-Dotnet $StratumDll entity operation add $e $o --path $at }
+        Invoke-Dotnet $StratumDll entity operation add $e Cancel --params 'Reason:string' --path $at
+        Invoke-Dotnet $StratumDll entity lifecycle $e --state Status --transition 'Confirm: Draft -> Paid' --transition 'Ship: Paid -> Shipped' --transition 'Cancel: Draft, Paid -> Cancelled' --path $at
+    }
+    $flArgs = @('--entity', 'Order', '--step', 'Payment: 15m -> Cancel(Reason=Not paid in time)', '--step', 'Delivery: 2d',
+        '--on', 'Payment: Payments.PaymentCaptured / Confirm -> Delivery', '--on', 'Payment: Payments.PaymentFailed / Cancel(Reason=Payment: {Reason}) -> cancelled',
+        '--on', 'Delivery: Ship -> completed', '--on', 'Delivery: Cancel -> cancelled')
+    $flNo = Get-DotnetOutput $StratumDll process set OrderFlow --path $flOrd --entity Order --step 'Payment: 15m -> Cancel' --on 'Payment: Payments.PaymentLost -> completed'
+    $flNo2 = Get-DotnetOutput $StratumDll process set OrderFlow --path $flOrd --entity Order --step 'Payment: 15m -> Cancel' --on 'Payment: Confirm -> completed'
+    $flSet = Get-DotnetOutput $StratumDll process set OrderFlow --path $flOrd @flArgs
+    $flAgain = Get-DotnetOutput $StratumDll process set OrderFlow --path $flOrd @flArgs
+    $flCode = Get-Content (Join-Path $flOrd 'src\Orders.Application\Processes\OrderFlowProcess.g.cs') -Raw
+    if ($flNo -like '*no publica PaymentLost*' -and $flNo2 -like '*Cancel necesita Reason*' -and $flSet -like '*Cancel no se publica*' -and $flAgain -like '*Nada que cambiar*' `
+        -and (Get-Content (Join-Path $flOrd 'stratum.json') -Raw).Contains('"handler": false') -and $flCode.Contains('new("Payment", TimeSpan.FromSeconds(900)),   // 15m') `
+        -and $flCode.Contains('("Delivery", "Ship") => "completed",') -and $flCode.Contains('public sealed class OrderFlowOnPaymentFailed') `
+        -and (Get-Content (Join-Path $flOrd 'src\Orders.Infrastructure\Persistence\MessagingConfiguration.g.cs') -Raw).Contains('MessagingModel.ConfigureProcesses(builder);') `
+        -and -not (Test-Path (Join-Path $flOrd 'src\Orders.Application\Events'))) {
+        Pass 'process set: its steps, time limits and the handlers of its events; what is missing is said before writing'
+    } else { Write-Host $flNo; Write-Host $flNo2; Write-Host $flSet; Write-Host $flAgain; Fail 'process set' }
+    Invoke-Dotnet $StratumDll process set TicketPayment --entity Ticket --path $flTic --step 'Payment: 1h -> Cancel(Reason=Late)' --on 'Payment: Confirm -> completed'
+    Invoke-Dotnet $StratumDll spec --path $flOrd
+    $flOp = Get-DotnetOutput $StratumDll entity operation remove Order Ship --path $flOrd
+    $flShow = Get-DotnetOutput $StratumDll process show OrderFlow --path $flOrd
+    $flRun = Get-DotnetOutput $StratumDll process running --path $fl
+    $flSpec = Get-ChildItem (Join-Path $flOrd 'docs') -Recurse -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains('## Procesos') }
+    if ($flOp -like '*la usa el proceso OrderFlow*' -and $flShow -like '*si pasan 15m: Cancel(Reason=Not paid in time)*' -and $flRun -like '*Orders  http://localhost:*' -and $flSpec) {
+        Pass 'process: in the specification, and an operation it uses can''t be removed'
+    } else { Write-Host $flOp; Write-Host $flShow; Write-Host $flRun; Fail 'process: around it' }
+    Invoke-Dotnet $StratumDll verify --path $fl; Invoke-Dotnet $StratumDll verify --path $flm
+    # A copy of a service that asks to sign in: the one that reads it has its own client in the system's Keycloak.
+    Invoke-Dotnet $StratumDll replica add $flPay Payment --fields 'OrderId, Total' --path $flOrd
+    Invoke-Dotnet $StratumDll aspire --name Flow --path $fl
+    Invoke-Dotnet $StratumDll gateway on bff --path $fl
+    Invoke-Dotnet $StratumDll identity keycloak --path $fl
+    Invoke-Dotnet $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $fl
+    $flAh = Get-Content (Join-Path $fl 'Flow.AppHost\StratumServices.g.cs') -Raw
+    if ($flAh.Contains('.WithEnvironment("ServiceIdentity__ClientId", "flow-service-orders")') -and $flAh.Contains('server.Secret("flow-service-orders")') -and -not $flAh.Contains('flow-service-payments') `
+        -and (Get-Content (Join-Path $fl 'Flow.AppHost\Realms\flow.json') -Raw).Contains('"serviceAccountsEnabled": true') `
+        -and (Get-Content (Join-Path $flOrd 'src\Orders.Api\StratumWiring.g.cs') -Raw).Contains('AddHttpClient(ReplicaLoading.HttpClientName).AddServiceIdentity()')) {
+        Pass 'a copy of a service with sign-in: its reader has its own client in Keycloak, only for that service'
+    } else { Fail 'services that sign in to read others' }
+    $flc = Join-Path $Work 'flows-deploy-check'; $fla = Join-Path $Work 'flows-deploy-apphost'
+    New-Item -ItemType Directory -Path $fla -Force | Out-Null
+    Copy-Item (Join-Path $Root 'scripts\server-deploy-check') -Destination $flc -Recurse
+    Copy-Item (Join-Path $fl 'Flow.AppHost\Realms') -Destination $fla -Recurse
+    $flHelpers = $flAh.Substring($flAh.LastIndexOf('/// <summary>', $flAh.IndexOf('/// Where "aspire publish" and "aspire deploy"')))
+    Set-Content -Path (Join-Path $flc 'Generated.cs') -Value ("#nullable enable`r`n" + $flHelpers) -Encoding UTF8
+    Invoke-Dotnet build $flc -v q -nologo
+    $flOut = Get-DotnetOutput (Join-Path $flc 'bin\Debug\net10.0\ServerDeployCheck.dll') $fla Realms/flow.json flow-gateway flow-spa flow-scenarios
+    if ($LASTEXITCODE -eq 0 -and $flOut -like '*services (1)*') {
+        Pass 'on the server: the services'' clients with its secrets, and the script that makes them in a Keycloak already running'
+    } else { Write-Host $flOut; Fail 'on the server: the services'' clients' }
+
     Step 'Teams: stratum merge (two branches changing the same system)'
     $mrg = Join-Path $Work 'merge'
     New-Item -ItemType Directory -Path $mrg | Out-Null
@@ -2889,6 +2958,11 @@ components:
             $pubOut | Select-Object -Last 8 | ForEach-Object { Write-Host "    $_" }
         }
     }
+    # 1.6: processes between services, and a copy that signs in to be read, compiled and tested (one with MongoDB).
+    foreach ($s in $flOrd, $flPay, $flTic) {
+        Invoke-Dotnet test $s -c Release -v q -nologo; Pass "process: $(Split-Path $s -Leaf) builds and its tests pass"
+    }
+    Invoke-Dotnet build (Join-Path $fl 'Flow.AppHost') -c Release -v q -nologo; Pass 'process: its AppHost builds, with the services'' own clients'
     # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
     foreach ($s in 'catalog', 'sales') {
         Invoke-Dotnet test (Join-Path $cpw $s) -c Release -v q -nologo; Pass "adopt copy: $s builds and its tests pass"

@@ -275,6 +275,7 @@
         new("system", "/", "home", "Resumen", "Overview", Exact: true),
         new("system", "services", "services", "Servicios", "Services"),
         new("system", "events", "events", "Mapa de eventos", "Event map"),
+        new("system", "processes", "process", "Procesos", "Processes"),
         new("system", "changes", "story", "Cambios", "Changes"),
         new("system", "system/scenarios", "scenarios", "Escenarios", "Scenarios"),
         new("system", "spec", "spec", "Especificación", "Specification", Exact: true),
@@ -334,6 +335,7 @@
     {
         "services" => @<span class="badge">@State.Services.Count</span>,
         "events" when State.Services.Count > 0 => @<span class="badge">@State.EventRoutes().Count</span>,
+        "processes" when State.Services.Sum(s => s.Definition.Processes?.Count ?? 0) is > 0 and var processes => @<span class="badge">@processes</span>,
         "changes" when OpenChanges() is > 0 and var open => @<span class="badge warn">@L($"{open} abiertos", $"{open} open")</span>,
         "run" when Runner.IsRunning(ServiceCommands.DashboardJob) => @<span class="badge live">● @L("en marcha", "running")</span>,
         "templates" when State.Team is not null => @<span class="badge">@L("equipo", "team")</span>,

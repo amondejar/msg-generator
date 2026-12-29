@@ -687,7 +687,7 @@ public static class AspireGenerator
         if (withMonitoring)
         {
             Overwrite($"{appHost}/{ServerDeploy.GrafanaFolder}/stratum.g.yaml", ServerDeploy.GrafanaProvider);
-            Overwrite($"{appHost}/{ServerDeploy.GrafanaFolder}/dashboards/services.g.json", ServerDeploy.GrafanaDashboard(appHostName));
+            Overwrite($"{appHost}/{ServerDeploy.GrafanaFolder}/dashboards/services.g.json", ServerDeploy.GrafanaDashboard(appHostName, services.Any(s => s.Definition.Processes is { Count: > 0 })));
         }
 
         if (uncovered is not null)
@@ -713,7 +713,8 @@ public static class AspireGenerator
             Overwrite($"{appHost}/{path}", content);
         }
 
-        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl, withMonitoring, backups));
+        Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl, withMonitoring, backups,
+            service => IdentityGenerator.ServiceSecret(root, appHostName, service)));
         if (EnsureGlobalJson(root))
         {
             created.Add("global.json");
@@ -875,7 +876,7 @@ public static class AspireGenerator
     }
 
     private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null)
+        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null, Func<AspireService, string?>? serviceSecret = null)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -1161,7 +1162,7 @@ public static class AspireGenerator
 
         if (identitySecret is not null)
         {
-            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule));
+            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule, serviceSecret));
         }
 
         if (publicUrl is not null && gateway is not null)

@@ -37,6 +37,7 @@ public static class ServiceGenerator
     public const string SubscriptionTemplateName = "subscription";
     public const string OperationTemplateName = "operation";
     public const string JobTemplateName = "job";
+    public const string ProcessTemplateName = "process";
 
     /// <summary>The file of yours of each value object (its behavior and its own checks), created once.</summary>
     public const string ValueObjectTemplateName = "valueobject";
@@ -136,6 +137,22 @@ public static class ServiceGenerator
 
                 RenderTemplateSet(ReplicaTemplateName, replicaTokens, isEnabled, result, team);
             }
+        }
+
+        foreach (var process in definition.Processes ?? [])
+        {
+            var processTokens = new Dictionary<string, string>(tokens, StringComparer.Ordinal);
+            foreach (var (key, value) in ProcessCodeGen.Tokens(definition, process))
+            {
+                processTokens[key] = value;
+            }
+
+            RenderTemplateSet(ProcessTemplateName, processTokens, c => c switch
+            {
+                "processBacklog" => ProcessCodeGen.KnowsWaiting(definition, process),
+                "processTest" => ProcessCodeGen.HasTest(process) && definition.Features.Tests,
+                _ => isEnabled(c),
+            }, result, team);
         }
 
         foreach (var job in definition.Jobs ?? [])
@@ -400,6 +417,7 @@ public static class ServiceGenerator
             "worker" => definition.IsWorker,
             "api" => !definition.IsWorker,
             "jobs" => definition.Jobs is { Count: > 0 },
+            "processes" => definition.Processes is { Count: > 0 },
             "schema" => definition.Persistence?.Schema is not null,
             "entityCache" => definition.Features.Cache && provider is not null,
             "audit" => provider is not null && definition.Entities.Any(e => e.IsAudited),

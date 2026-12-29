@@ -461,7 +461,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["apply"] = Apply(),
             }, ["service", "publisher", "event"], ReadOnly: false),
         new("add_replica", "Réplica de una entidad de otro servicio",
-            "Crea en el servicio una copia local (tabla replica_<entidades>) de una entidad de otro servicio, al día con sus eventos Created, Updated y Deleted: un handler generado inserta, actualiza o borra la fila (un evento antiguo que llega tarde se ignora). Sirve para comprobar que existe o mostrar sus datos sin llamar al otro servicio. El publicador tiene que publicar los tres eventos; el servicio necesita base de datos (y se le activa la mensajería). Carga inicial: al arrancar con la réplica vacía, el servicio copia lo que ya existía leyendo la API del publicador (el AppHost generado le da la dirección; con autenticación, Replicas:<Publicador>:Authorization). Necesita una migración. Si ya hay una réplica de esa entidad, fields cambia los datos que copia. " + PlanNote,
+            "Crea en el servicio una copia local (tabla replica_<entidades>) de una entidad de otro servicio, al día con sus eventos Created, Updated y Deleted: un handler generado inserta, actualiza o borra la fila (un evento antiguo que llega tarde se ignora). Sirve para comprobar que existe o mostrar sus datos sin llamar al otro servicio. El publicador tiene que publicar los tres eventos; el servicio necesita base de datos (y se le activa la mensajería). Carga inicial: al arrancar con la réplica vacía, el servicio copia lo que ya existía leyendo la API del publicador (el AppHost generado le da la dirección; si pide iniciar sesión, con el Keycloak del sistema se identifica con un cliente suyo). Necesita una migración. Si ya hay una réplica de esa entidad, fields cambia los datos que copia. " + PlanNote,
             new JsonObject
             {
                 ["service"] = Service("Servicio que guarda la copia."),
@@ -479,6 +479,34 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["every"] = Text("Intervalo: 30s, 5m, 1h, 1d o combinados (1h30m). Mínimo 5s."),
                 ["apply"] = Apply(),
             }, ["service", "name", "every"], ReadOnly: false),
+        new("set_process", "Proceso entre servicios",
+            "Crea (o cambia) un proceso de varios pasos con tiempos límite, normalmente entre servicios («reservar, pagar, confirmar; si no se paga en 15 minutos, cancelar»). Es de una entidad de un servicio clean-ddd con mensajería: empieza al crearla y lo mueven sus operaciones, las haga quien las haga. Con un evento delante, Stratum escribe el handler que hace la operación. Si el servicio ya tiene un handler tuyo que la hace, pon solo la operación. Deshacer es otra operación (publicada, para que los otros servicios deshagan lo suyo). El primero necesita una migración. Sustituye al que hubiera con ese nombre: da siempre todos los pasos. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service("Servicio de la entidad (el que coordina)."),
+                ["name"] = Text("Nombre en PascalCase, p. ej. BookingPayment."),
+                ["entity"] = Text("Entidad del proceso, p. ej. Booking."),
+                ["starts"] = Text("Operación que lo empieza. Sin ella, empieza al crear la entidad."),
+                ["steps"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Lo que espera, en orden: \"Payment: 15m -> Cancel(Reason=No se ha pagado a tiempo)\" (al acabarse el tiempo hace Cancel y se cancela; \" -> Otro\" al final para seguir en otro paso), \"Payment: 15m\" (se marca como atascado) o \"Payment\" (sin límite)." },
+                ["moves"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Qué lo mueve: \"Payment: Confirm -> completed\", o con el evento que lo hace \"Payment: Payments.PaymentFailed / Cancel(Reason=Pago fallido: {Reason}) -> cancelled\". El destino es completed, cancelled u otro paso." },
+                ["apply"] = Apply(),
+            }, ["service", "name", "entity", "steps"], ReadOnly: false),
+        new("remove_process", "Quitar un proceso",
+            "Quita el proceso, su código generado y las suscripciones que solo él usaba. Los que estén en marcha se quedan como estén. " + PlanNote,
+            new JsonObject
+            {
+                ["service"] = Service(),
+                ["name"] = Text("Nombre del proceso."),
+                ["apply"] = Apply(),
+            }, ["service", "name"], ReadOnly: false, Destructive: true),
+        new("running_processes", "Procesos en marcha",
+            "Qué está esperando cada proceso y cuáles se han atascado, con lo que le ha pasado a cada uno. Se lo pregunta a los servicios arrancados en local (Development).",
+            new JsonObject
+            {
+                ["service"] = Text("Solo los de este servicio."),
+                ["stuck"] = Bool("Solo los atascados."),
+                ["id"] = Text("Solo el de esta entidad (su identificador, o el principio)."),
+            }, [], ReadOnly: true),
         new("remove_job", "Quitar una tarea programada",
             "Quita la tarea del registro; su archivo Jobs/<Nombre>Job.cs se queda salvo con delete_own_files. " + PlanNote,
             new JsonObject
@@ -749,6 +777,10 @@ internal sealed class McpTools(string root, string? packageSource)
             "add_replica" => AddReplica(args, apply),
             "remove_replica" => Cli(apply, ["replica", "remove", $"{Str(args, "publisher")}.{Str(args, "entity")}", "--path", Folder(args, "service")]),
             "set_job" => Cli(apply, ["job", "add", Str(args, "name"), "--every", Str(args, "every"), "--path", Folder(args, "service")]),
+            "set_process" => Cli(apply, ["process", "set", Str(args, "name"), "--entity", Str(args, "entity"), "--path", Folder(args, "service"), .. Optional(args, "starts", "--starts"),
+                .. Each(args, "steps", "--step"), .. Each(args, "moves", "--on")]),
+            "remove_process" => Cli(apply, ["process", "remove", Str(args, "name"), "--path", Folder(args, "service")]),
+            "running_processes" => Run(["process", "running", "--path", root, .. Optional(args, "service", "--service"), .. Optional(args, "id", "--id"), .. Flag(args, "stuck", "--stuck")]),
             "remove_job" => Cli(apply, ["job", "remove", Str(args, "name"), "--path", Folder(args, "service"), .. args["delete_own_files"]?.GetValue<bool>() == true ? new[] { "--delete-own-files" } : []]),
             "sync_subscriptions" => Cli(apply, ["subscribe", "--sync", .. Flag(args, "prune", "--prune"), "--path", Folder(args, "service")]),
             "review_migration" => Cli(apply, ["migration", "review", "--path", Folder(args, "service")]),
@@ -907,6 +939,7 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["architecture"] = d.Architecture,
                 ["kind"] = d.Kind ?? ServiceKinds.Api,
                 ["jobs"] = new JsonArray([.. (d.Jobs ?? []).Select(j => (JsonNode)$"{j.Name} cada {j.Every}")]),
+                ["processes"] = new JsonArray([.. (d.Processes ?? []).Select(p => (JsonNode)$"{p.Name} ({p.Entity}): {string.Join("; ", p.Steps.Select(Flows.Format))}")]),
                 ["database"] = d.Persistence?.Provider,
                 ["broker"] = d.Messaging?.Broker,
                 ["features"] = new JsonArray([.. features.Select(f => (JsonNode)f)]),
@@ -922,6 +955,11 @@ internal sealed class McpTools(string root, string? packageSource)
             foreach (var j in d.Jobs ?? [])
             {
                 text.AppendLine($"  tarea {j.Name}: cada {j.Every}");
+            }
+
+            foreach (var flow in d.Processes ?? [])
+            {
+                text.AppendLine($"  proceso {flow.Name} de {flow.Entity}: {string.Join(" · ", flow.Steps.SelectMany(x => x.Moves.Select(m => Flows.Format(x.Name, m)).Prepend(Flows.Format(x))))}");
             }
 
             foreach (var e in d.Enums ?? [])
@@ -1540,6 +1578,9 @@ internal sealed class McpTools(string root, string? packageSource)
 
     private static string[] Choice(JsonObject args, string key, string whenTrue, string whenFalse) =>
         args[key]?.GetValue<bool>() switch { true => [whenTrue], false => [whenFalse], null => [] };
+
+    private static IEnumerable<string> Each(JsonObject args, string key, string option) =>
+        (args[key] as JsonArray ?? []).Select(x => x?.GetValue<string>()).OfType<string>().SelectMany(x => new[] { option, x });
 
     private static string[] Flag(JsonObject args, string key, string option) =>
         args[key]?.GetValue<bool>() == true ? [option] : [];

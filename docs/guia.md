@@ -474,7 +474,7 @@ stratum deploy url none                                          # quitarla (Doc
 | En el servidor | Cómo queda |
 | --- | --- |
 | Puerta pública | **Caddy**, solo en los puertos 80 y 443: pide y renueva el certificado HTTPS (Let's Encrypt) de la dirección, pasa http a https y manda todo al gateway. Su configuración es tuya: `<Sistema>.AppHost/Deploy/Caddyfile`. |
-| Identidad | Con `stratum identity keycloak`, Keycloak va con el sistema en `https://<dirección>/auth`, con tu realm (`Realms/<sistema>.json`) cambiado para el servidor: los clientes solo vuelven a la dirección pública, HTTPS obligatorio, el cliente de los escenarios apagado, y el secreto del gateway y las contraseñas de los usuarios **propios del servidor**. |
+| Identidad | Con `stratum identity keycloak`, Keycloak va con el sistema en `https://<dirección>/auth`, con tu realm (`Realms/<sistema>.json`) cambiado para el servidor: los clientes solo vuelven a la dirección pública, HTTPS obligatorio, el cliente de los escenarios apagado, y el secreto del gateway y las contraseñas de los usuarios **propios del servidor**. Los clientes de los servicios que leen de otros (1.6) se crean también en un Keycloak que ya estaba en marcha: lo hace el despliegue desde GitHub; si despliegas a mano, `bash <Sistema>.AppHost/.deploy/clients.sh` con el sistema en marcha. |
 | Contraseñas | Se crean en el primer despliegue en `<Sistema>.AppHost/.deploy/secrets.json` (fuera de git, solo legible por ti): `keycloak-admin` (consola en `/auth/admin`, usuario `admin`), `gateway-client` y `user-<nombre>` para cada usuario del realm (`user-demo`). Conserva esa carpeta: Keycloak importa el realm solo la primera vez. |
 | Backoffice | Compilado al desplegar y servido por el gateway en `/backoffice/`. |
 | El resto de puertos | Solo en el propio servidor (`127.0.0.1`): Docker abre los puertos que publica saltándose el cortafuegos (ufw). El dashboard de Aspire, con un túnel: `ssh -L 18888:localhost:18888 usuario@servidor` y `http://localhost:18888` (su token de acceso sale en el log de su contenedor: `docker logs` del `*-dashboard`). |
@@ -813,6 +813,9 @@ stratum identity none           # lo quita (el realm se queda)
   - `shop-gateway`: el cliente del gateway BFF, ya configurado (el AppHost le pasa `Gateway:Oidc`). Abre el gateway →
     *Sign in* → `demo` / `demo`.
   - `shop-spa`: un cliente público, para un frontend que inicie sesión por su cuenta (modo proxy).
+  - `shop-service-<servicio>` (1.6): un cliente por cada servicio que lee de otros por su cuenta (la carga inicial de sus copias), con su secreto y con acceso
+    solo a esos. El AppHost le pasa `ServiceIdentity`. Para tus propias llamadas entre servicios (no en nombre de un usuario):
+    `builder.Services.AddHttpClient("players").AddServiceIdentity();`.
   - Una audiencia por servicio en los tokens: los servicios con **Autenticación** los aceptan (el AppHost les pasa
     `Auth:Authority`, `Auth:Audience` y `Auth:RequireHttpsMetadata=false`, porque Keycloak va por http en local).
 - El realm es tuyo: añade usuarios, roles o clientes. Stratum solo mantiene los mappers `audience-*` al día con los
@@ -1743,7 +1746,9 @@ stratum replica remove Customers.Customer --path addresses
     `__StratumReplicas`, fuera del modelo de EF: no necesita migración). Si al arrancar no coinciden (un dato añadido,
     renombrado o con otro tipo), vuelve a leer el publicador y rellena las filas que ya tenía. Un servicio que se actualiza
     desde una versión anterior la recarga una vez.
-  - Publicador con autenticación: `Replicas:Customers:Authorization` con la cabecera entera (`Bearer …`).
+  - Publicador con autenticación (1.6): con el Keycloak del sistema (`stratum identity keycloak`), el servicio se identifica con **un cliente suyo**, que solo
+    vale para los servicios que lee: regenera el AppHost (`stratum aspire`) y ya está. Con otro proveedor: `ServiceIdentity:Authority`, `ClientId`,
+    `ClientSecret` (y `Scope`, si lo pide). O `Replicas:Customers:Authorization` con la cabecera entera (`Bearer …`), que manda sobre lo anterior.
   - Volver a cargar a mano: en Development, `POST /_stratum/replicas/customers/customer/load`, o el botón **Cargar ahora** del
     Studio con el servicio arrancado.
 - En el Studio: **Servicio → Mensajería → Réplicas de otros servicios**. Asistentes de IA: `add_replica` y `remove_replica`.
@@ -1781,8 +1786,8 @@ stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Tot
     puede seguir editando. Si no se cumple, 422 (clean-ddd) o 400 en su campo (vertical slice).
   - Los tests generados usan una fila que la cumple y prueban que otra que no la cumple se rechaza. Si en el otro servicio se
     cambia el nombre de ese dato, la condición lo sigue.
-  - Si el otro servicio pide iniciar sesión, las filas que ya existían no reciben un dato **nuevo** de la copia hasta que cambian
-    (o hasta configurar `Replicas:<Servicio>:Authorization`): el plan lo avisa, porque la condición las rechazaría.
+  - Si el otro servicio pide iniciar sesión, las filas que ya existían reciben un dato **nuevo** de la copia cuando este servicio puede identificarse ante él
+    (con el Keycloak del sistema, al regenerar el AppHost); si no, hasta que cambian: el plan lo avisa, porque la condición las rechazaría.
   - En el Studio: la propiedad, **Solo se puede elegir un … si…**; en un cambio, **Diseño → + Regla de un dato**. Asistentes de
     IA: `set_rules` con `requires`.
 - **En el backoffice** se elige con un buscador de la lista del servicio dueño (los productos de Catalog, a través del
@@ -1794,6 +1799,47 @@ stratum entity update Order --props "CustomerId:Customer, Lines:OrderLine[], Tot
 - No valen listas de ids de una réplica (`ManualIds:Manual[]`: usa una lista de elementos con su id), ni 1–1 ni
   comportamiento al borrar, ni dentro de un value object. Quitar una réplica a la que algo apunta da un error que dice qué.
 - En el Studio: el tipo de la propiedad, grupo **Réplica de otro servicio**.
+
+### Procesos entre servicios (`stratum process`) (1.6)
+
+Lo que lleva varios pasos y puede quedarse a medias: «reservar → pagar → confirmar; si no se paga en 15 minutos, cancelar». Sin esto,
+una reserva cuyo pago no llega nunca se queda pendiente para siempre y nadie se entera.
+
+```bash
+stratum process set BookingPayment --entity Booking --path bookings \
+  --step "Payment: 15m -> Cancel(Reason=No se ha pagado a tiempo)" \
+  --on "Payment: Payments.PaymentCaptured / Confirm -> completed" \
+  --on "Payment: Payments.PaymentFailed / Cancel(Reason=Pago fallido: {Reason}) -> cancelled"
+stratum process list --path bookings
+stratum process show BookingPayment --path bookings
+stratum process remove BookingPayment --path bookings
+```
+
+- **De quién es**: de una entidad de un servicio clean-ddd con mensajería, el que coordina (la reserva, el pedido). Empieza al crearla, o con una de
+  sus operaciones (`--starts`). Los otros servicios no saben que existe: siguen publicando y escuchando sus eventos.
+- **Los pasos** (`--step`): qué espera y cuánto. `"Payment: 15m -> Cancel(...)"` hace la operación al acabarse el tiempo y cancela el proceso (con
+  ` -> OtroPaso` al final, sigue ahí); `"Payment: 15m"` lo marca como **atascado**; `"Payment"` espera sin límite (y el plan te avisa).
+- **Qué lo mueve** (`--on`): una operación de la entidad, **la haga quien la haga** (la API, una persona, un handler tuyo), y a dónde lleva:
+  `completed`, `cancelled` u otro paso. Con un evento de otro servicio delante, Stratum escribe el handler que la hace. Si ya tienes un handler tuyo
+  que hace `Confirm`, pon solo la operación: se mueve igual. Los datos del evento van entre llaves (`{Reason}`), y con qué dato se encuentra la
+  entidad se deduce (`BookingId`) o se dice (`Payments.PaymentCaptured@ReservaId`).
+- **Deshacer** es una operación de la entidad (`Cancel`) que se publica: cada servicio deshace lo suyo al recibir su evento (devolver el dinero, soltar
+  el hueco). El plan avisa si no se publica o si nadie la escucha.
+- **Cómo se guarda**: una fila de `msg_processes` por cada uno, en la misma transacción que la entidad. El propio servicio vigila los tiempos (cada
+  15 segundos, `Messaging:ProcessPollInterval`), también después de reiniciarse y con varias copias del servicio: solo una hace cada cosa. El primer
+  proceso de un servicio necesita una migración.
+- **Si algo falla**: lo que toca al acabarse el tiempo se reintenta (1, 5, 15 y 60 minutos) y después queda atascado, con el motivo. Un evento que llega
+  tarde se anota y no cambia nada; uno que llega antes de tiempo se reintenta. Una operación que cambia el estado de la entidad y que el proceso no
+  menciona lo termina: su tiempo ya no la toca.
+- **Sin generar nada**: `Processes__BookingPayment__Payment=20m` cambia el tiempo, y `Processes__BookingPayment__IncludeExisting=true` lo empieza
+  también para las que ya estaban esperando cuando se añadió (contando desde ese momento; por defecto, no se tocan).
+- **Qué está pasando**: `stratum process running [--stuck]`, o en el Studio **Procesos → En marcha**: en qué paso está cada uno, hasta cuándo, qué le ha
+  pasado, y **Intentarlo otra vez** para los atascados (`stratum process retry <Servicio> <id>`). Se lo pregunta a los servicios arrancados en tu
+  ordenador (Development). En el servidor, con `stratum deploy monitoring on`, un panel de Grafana dice cómo acaban y cuántos se atascan.
+- **En tus tests**, el reloj es tuyo: `factory.Services.GetRequiredService<ProcessClock>().RunDueAsync(DateTimeOffset.UtcNow.AddHours(1))`. Stratum genera
+  uno por proceso que comprueba lo que pasa al acabarse el tiempo.
+- En el Studio: **Procesos → Proceso nuevo** (lo rellena con las operaciones y los estados de la entidad), y en un cambio, **Diseño → + Proceso con tiempo
+  límite**. Asistentes de IA: `set_process`, `remove_process` y `running_processes`.
 
 #### Mapa de eventos (Studio)
 
@@ -2716,4 +2762,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 102. ✅ Menos tropiezos y copias de seguridad (1.3): copias de seguridad en el servidor, probadas restaurándolas, antes de cada despliegue y también fuera de él (`stratum deploy backups`); qué tiene que cumplir lo que se elige de otro servicio (`--requires "Status = Active"`), sin código; cambiar en el Diseño los datos de una copia; un mapa de eventos que no alarma si lo que viaja es igual; y el editor de código restaura solo los paquetes que faltan.
 103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce.
 104. ✅ Copiar a Stratum un servicio que ya existe (1.5): `stratum adopt copy` y **Sistema existente › Copiar**: el plan antes de crear nada, el servicio, las tareas con su código original para lo que va a mano, y la comparación de lo que responden el original y la copia. Probado con los servicios de seis sistemas públicos. Un dato puede llamarse `From`. ⏳ Siguiente: pasar los datos y que los dos convivan mientras se cambia.
+105. ✅ Procesos entre servicios (1.6): `stratum process` y **Procesos** en el Studio: qué espera cada paso, cuánto tiempo y qué se deshace si no llega; guardados con la entidad, vigilados por el propio servicio, y a la vista los que están en marcha y los atascados. Los servicios se identifican entre ellos con el Keycloak del sistema (cada uno con su cliente), y las copias traen lo que ya existía aunque el otro pida iniciar sesión. ⏳ Siguiente: que un servicio original y su copia convivan mientras se cambia (I28).
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

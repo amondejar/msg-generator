@@ -508,6 +508,11 @@ public static class ServicePlanner
         var entity = FindEntity(current, entityName);
         var operation = (entity.Operations ?? []).FirstOrDefault(o => o.Name.Equals(operationName, StringComparison.OrdinalIgnoreCase))
             ?? throw new StratumException($"{entity.Name} no tiene la operación '{operationName}'. Operaciones: {string.Join(", ", (entity.Operations ?? []).Select(o => o.Name).DefaultIfEmpty("ninguna"))}.");
+        if (Flows.UsingOperation(current, entity.Name, operation.Name).Select(p => p.Name).ToList() is { Count: > 0 } processes)
+        {
+            throw new StratumException($"No se puede quitar {entity.Name}.{operation.Name}: la usa el proceso {string.Join(", ", processes)}. Cámbialo antes (stratum process set), o quítalo (stratum process remove).");
+        }
+
         var remaining = entity.Operations!.Where(o => o != operation).ToList();
         return current with
         {
@@ -526,6 +531,11 @@ public static class ServicePlanner
         if (ModelRules.Dependents(current, entity.Name) is { Count: > 0 } dependents)
         {
             throw new StratumException($"No se puede eliminar {entity.Name}: la usan {string.Join(", ", dependents.Select(d => $"{d.Entity.Name}.{d.Property.Name}"))}. Quita antes esas referencias.");
+        }
+
+        foreach (var process in (current.Processes ?? []).Where(p => p.Entity == entity.Name).ToList())
+        {
+            current = Flows.Remove(current, process.Name);
         }
 
         var pending = (current.PendingRenames ?? []).Where(r => r.Entity != entity.Name).ToList();
@@ -760,7 +770,9 @@ public static class ServicePlanner
 
         // A replica still needs the event (Created, Updated or Deleted): only your handler goes. Any other event (an
         // operation's: Confirmed, Expired...) the replica doesn't read, so the subscription goes (before 0.81 it stayed).
-        if (Subscription.Events.Contains(eventName, StringComparer.OrdinalIgnoreCase)
+        // A process waits for it: the same.
+        if (existing.Any(s => Same(s) && Flows.Uses(current, s))
+            || Subscription.Events.Contains(eventName, StringComparer.OrdinalIgnoreCase)
             && (current.Replicas ?? []).Any(r => r.Service.Equals(service, StringComparison.OrdinalIgnoreCase) && r.Entity.Equals(entity, StringComparison.OrdinalIgnoreCase)))
         {
             return current with { Subscriptions = [.. existing.Select(s => Same(s) ? s with { Handler = false } : s)] };
@@ -823,7 +835,7 @@ public static class ServicePlanner
             .Where(s => !gone.Contains(s))
             .Select(s => updates.FirstOrDefault(u => u.Subscription == s).Current is { } latest ? latest with { Handler = s.Handler } : s)
             .ToList();
-        return Replicas.Refresh(consumer with { Subscriptions = remaining.Count == 0 ? null : remaining });
+        return Flows.Follow(Replicas.Refresh(consumer with { Subscriptions = remaining.Count == 0 ? null : remaining }));
     }
 
     internal static bool SameProperties(IReadOnlyList<PropertyDefinition>? a, IReadOnlyList<PropertyDefinition>? b) =>
@@ -1172,13 +1184,27 @@ public static class ServicePlanner
             warnings.Add("Historial de cambios: crea una migración (añade la tabla audit_entries) antes de arrancar el servicio.");
         }
 
+        // Processes (1.6): the first one brings msg_processes; and what can surprise of the ones that change.
+        if (current.Processes is null && updated is { Processes: not null, HasMigrations: true }
+            && Path.Combine(directory, MigrationReviewer.MigrationsProject(updated), "Migrations") is var processMigrations
+            && Directory.Exists(processMigrations) && Directory.EnumerateFiles(processMigrations, "*ModelSnapshot.cs").Any())
+        {
+            warnings.Add("Su primer proceso: crea una migración (añade la tabla msg_processes) antes de arrancar el servicio.");
+        }
+
+        if ((updated.Processes ?? []).Where(p => current.Processes?.FirstOrDefault(x => x.Name == p.Name) is not { } was || !Flows.Arguments(was).SequenceEqual(Flows.Arguments(p))).ToList() is { Count: > 0 } changed)
+        {
+            var around = system ?? SystemAround(directory);
+            warnings.AddRange(changed.SelectMany(p => Flows.Warnings(updated, p, around).Select(w => $"Proceso {p.Name}: {w}")));
+        }
+
         warnings.AddRange(CheckReferences(directory, current, updated));
         warnings.AddRange(Relations.Warnings(current, updated));
         if ((updated.Replicas ?? []).Any(r => ReferenceRequirement.On(updated, r.Entity).Any() || Replicas.Gains(current, r).Count > 0))
         {
             var around = system ?? SystemAround(directory);
             warnings.AddRange(ReferenceRequirement.Warnings(updated, around));
-            warnings.AddRange(Replicas.LoadWarnings(current, updated, around));
+            warnings.AddRange(Replicas.LoadWarnings(current, updated, around, IdentityGenerator.UsedAround(directory)));
         }
 
         IReadOnlyList<ConsumerUpdate> consumers = [];
