@@ -23,7 +23,7 @@ llega al navegador más que por el gateway (`Gateway:Frontend:Url`). Orders guar
 | `RadzenDatePicker`: 05/02 (5 de febrero) se guarda como **2 de mayo**, y el calendario no se abre | `<input type="date">` con las clases de Radzen | Lienzo |
 | `RadzenCheckBox` no se marca y `RadzenDropDown` no se abre | `<input type="checkbox">` y `<select>` | Lienzo |
 | `<input type="number">` depende del idioma del navegador: en inglés, «12,50» se convierte en 1250 al escribirlo | No usarlo para importes | Lienzo |
-| Al desplegar una versión nueva, los formularios ya abiertos dan 400 (las claves se van con el contenedor) | Guardar las claves de Data Protection fuera del contenedor | Stratum |
+| Al desplegar una versión nueva, los formularios ya abiertos dan 400 (las claves se van con el contenedor) | Guardar las claves de Data Protection fuera del contenedor | Stratum (hecho en la 1.8) |
 
 `RadzenTextBox`, `RadzenTextArea`, `RadzenFormField`, `RadzenText`, `RadzenCard`, `RadzenLink`, `RadzenBadge` y `RadzenAlert` (sin cerrar) sirven tal cual.
 

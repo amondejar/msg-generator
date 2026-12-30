@@ -241,7 +241,11 @@ else
                                 bo.Groups is { Count: > 0 } g ? L($"{g.Count} sección(es)", $"{g.Count} section(s)") : null,
                             }.Where(x => x is not null))
                         }
-                        @if (!State.HasBackoffice)
+                        @if (State.HasWeb)
+                        {
+                            @L(" Sus nombres los usa también la web.", " The website uses its names too.")
+                        }
+                        else if (!State.HasBackoffice)
                         {
                             @L(@<text> El sistema aún no tiene backoffice: actívalo en <a href="run">Ejecutar</a>.</text>, @<text> The system has no backoffice yet: turn it on in <a href="run">Run</a>.</text>)
                         }

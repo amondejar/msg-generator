@@ -1,0 +1,299 @@
+@page "/web"
+@implements IDisposable
+@inject StudioState State
+@inject ProcessRunner Runner
+
+<PageTitle>@L("Web", "Website") · Stratum Studio</PageTitle>
+
+<main class="content" style="flex-basis: 100%; gap: 16px">
+    <div>
+        <h1>@L("Web", "Website")</h1>
+        <p class="lead">@L("La web que ven tus clientes: páginas con los datos de tus servicios, formularios y lo suyo de cada uno cuando inicia sesión. Se diseña con Lienzo, sin escribir código, y la sirve el gateway con el resto del sistema.",
+                           "The website your customers see: pages with the data of your services, forms, and what's theirs when they sign in. It's designed with Lienzo, without writing code, and the gateway serves it with the rest of the system.")</p>
+    </div>
+
+    @if (message is not null)
+    {
+        <div class="msg @(messageOk ? "ok" : "warn")" role="status" style="white-space: pre-line">@message</div>
+    }
+
+    @if (entities == 0)
+    {
+        <div class="card"><span class="hint">@L("Todavía no hay entidades con API que enseñar en una web. Crea antes un servicio con alguna.", "There are no entities with an API to show on a website yet. Create a service with one first.")</span></div>
+    }
+    else
+    {
+        @if (lienzo is not null && LienzoTool.Problem(lienzo) is { } missing)
+        {
+            <section class="card stack" style="gap: 10px" aria-label="Lienzo">
+                <b>@(lienzo.Path is null ? L("Primero, instala Lienzo", "First, install Lienzo") : L("Primero, actualiza Lienzo", "First, update Lienzo"))</b>
+                <span class="hint">@L(missing.Es, missing.En)</span>
+                <div class="row" style="gap: 10px">
+                    <button type="button" class="btn btn-primary" id="install-lienzo" disabled="@Runner.IsRunning(ServiceCommands.InstallLienzoJob)" @onclick="Install">
+                        @(Runner.IsRunning(ServiceCommands.InstallLienzoJob) ? L("Instalando…", "Installing…") : lienzo.Path is null ? L("Instalar Lienzo", "Install Lienzo") : L("Actualizar Lienzo", "Update Lienzo"))
+                    </button>
+                </div>
+                @if (Runner.Get(ServiceCommands.InstallLienzoJob) is { Status: JobStatus.Failed })
+                {
+                    <JobOutput Key="@ServiceCommands.InstallLienzoJob" Lines="8" />
+                }
+            </section>
+        }
+
+        <section class="card stack" style="gap: 12px" aria-labelledby="h-web">
+            <div class="row" style="gap: 10px; align-items: center">
+                <h2 class="section" id="h-web" style="margin: 0">@project</h2>
+                @if (State.HasWeb)
+                {
+                    <span class="badge live">@L("en el sistema", "in the system")</span>
+                }
+            </div>
+            @if (!State.HasWeb)
+            {
+                <span class="hint">@L("Se crea su proyecto junto a los demás, con una primera página. El gateway la sirve en la dirección principal del sistema, y si falta el gateway se añade.",
+                                      "Its project is created next to the others, with a first page. The gateway serves it at the main address of the system; if there is no gateway, it's added.")</span>
+                <div class="row" style="gap: 10px">
+                    <button type="button" class="btn btn-primary" id="create-web" disabled="@(busy is not null || lienzo is not { Ok: true })" @onclick="() => SetWebAsync(true)">@(busy == "web" ? L("Creando…", "Creating…") : L("Crear la web", "Create the website"))</button>
+                </div>
+            }
+            else
+            {
+                <span class="hint">@L($"Puede usar {entities} entidad(es) de {services} servicio(s). Cuando cambias un servicio o sus permisos, la web se entera sola.",
+                                      $"It can use {entities} entity(ies) of {services} service(s). When you change a service or its permissions, the website knows on its own.")</span>
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    @if (Runner.Get(ServiceCommands.LienzoJob) is { Status: JobStatus.Running } editor)
+                    {
+                        <span class="badge live">@L("Lienzo abierto", "Lienzo is open")</span>
+                        @if (editor.DetectedUrl is { } address)
+                        {
+                            <a class="btn btn-primary" href="@(address + LienzoTool.EditorPath(Path.Combine(State.Workspace, project)))" target="_blank" rel="noopener">@L("Ir a Lienzo ↗", "Go to Lienzo ↗")</a>
+                        }
+                        <button type="button" class="btn" @onclick="() => Runner.Stop(ServiceCommands.LienzoJob)">@L("Cerrar Lienzo", "Close Lienzo")</button>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn btn-primary" id="open-lienzo" disabled="@(lienzo is not { Ok: true })" @onclick="Open">@L("Diseñar con Lienzo", "Design with Lienzo")</button>
+                    }
+                    @if (gateway is not null && Runner.IsRunning(ServiceCommands.DashboardJob))
+                    {
+                        <a class="btn" href="@gateway" target="_blank" rel="noopener">@L("Ver la web ↗", "See the website ↗")</a>
+                    }
+                    <button type="button" class="btn" style="margin-left: auto" disabled="@(busy is not null || Runner.IsRunning(ServiceCommands.LienzoJob))" @onclick="() => removing = true">@L("Quitar del sistema", "Take it out of the system")</button>
+                </div>
+                @if (Runner.Get(ServiceCommands.LienzoJob) is { Status: JobStatus.Failed })
+                {
+                    <JobOutput Key="@ServiceCommands.LienzoJob" Lines="8" />
+                }
+                <span class="hint">
+                    @if (Runner.IsRunning(ServiceCommands.DashboardJob))
+                    {
+                        @L("Lienzo guarda el diseño y su código al momento. Para verlo en la web en marcha, pulsa Rebuild en «web», en el panel de Aspire.",
+                           "Lienzo saves the design and its code right away. To see it on the running website, press Rebuild on \"web\" in the Aspire dashboard.")
+                    }
+                    else
+                    {
+                        @L("Para verla con tus datos: Ejecutar → Ejecutar sistema. Se abre en ", "To see it with your data: Run → Run system. It opens at ")<span class="mono">@gateway</span>
+                    }
+                </span>
+            }
+        </section>
+
+        @if (State.HasWeb && removing)
+        {
+            <section class="card stack" style="gap: 10px" aria-label="@L("Quitar la web", "Take the website out")">
+                <span>@L($"La web deja de arrancar y de desplegarse con el sistema. La carpeta {project}, con tu diseño, se queda donde está.", $"The website no longer starts nor is deployed with the system. The {project} folder, with your design, stays where it is.")</span>
+                <div class="row" style="gap: 10px">
+                    <button type="button" class="btn btn-primary" disabled="@(busy is not null)" @onclick="() => SetWebAsync(false)">@L("Quitar la web", "Take it out")</button>
+                    <button type="button" class="btn" @onclick="() => removing = false">@L("Cancelar", "Cancel")</button>
+                </div>
+            </section>
+        }
+
+        <section class="card stack" style="gap: 12px" aria-labelledby="h-registration">
+            <h2 class="section" id="h-registration" style="margin: 0">@L("Registro de clientes", "Customer registration")</h2>
+            @if (State.IdentityMode is null)
+            {
+                <span class="hint">@L(@<text>Para que alguien inicie sesión hace falta un proveedor de identidad. Actívalo en <a href="run?tab=gateway">Ejecutar → Gateway y acceso</a>.</text>,
+                                      @<text>Signing in needs an identity provider. Turn it on in <a href="run?tab=gateway">Run → Gateway and access</a>.</text>)</span>
+            }
+            else if (registration is not null)
+            {
+                <span>@L($"Abierto: quien se registra recibe el rol {registration} y solo ve lo suyo.", $"Open: whoever registers gets the role {registration} and only sees what's theirs.")</span>
+                <span class="hint">@L("Keycloak pide confirmar el correo antes de entrar, porque con él se sabe qué es de cada uno. En local, esos correos no salen de tu equipo: ", "Keycloak asks to confirm the address before coming in, because that is how it's known what belongs to whom. Locally those emails don't leave your machine: ")
+                    <a href="@mailbox" target="_blank" rel="noopener">@L("buzón de prueba ↗", "test inbox ↗")</a> @L("(con el sistema en marcha).", "(with the system running).")</span>
+                @if (State.PublicUrl is { } url)
+                {
+                    <span class="hint">@L(@<text>En tu servidor sigue cerrado hasta que Keycloak pueda enviar correos. Entra en <a href="@(url + "/auth/admin")" target="_blank" rel="noopener">su consola ↗</a>, realm <span class="mono">@realm</span>, <b>Realm settings → Email</b>, pon los datos de tu proveedor de correo y vuelve a desplegar.</text>,
+                                          @<text>On your server it stays closed until Keycloak can send emails. Go to <a href="@(url + "/auth/admin")" target="_blank" rel="noopener">its console ↗</a>, realm <span class="mono">@realm</span>, <b>Realm settings → Email</b>, enter your email provider's details and deploy again.</text>)</span>
+                }
+                <div class="row" style="gap: 10px">
+                    <button type="button" class="btn" disabled="@(busy is not null)" @onclick="() => SetRegistrationAsync(false)">@L("Cerrar el registro", "Close the registration")</button>
+                </div>
+            }
+            else if (unprotected.Count > 0)
+            {
+                <span class="hint">@L(@<text>Para abrirlo, di antes en <a href="access">Permisos</a> quién puede qué con @string.Join(", ", unprotected). Ahora mismo, cualquiera que entre puede cambiarlo y borrarlo.</text>,
+                                      @<text>To open it, first say in <a href="access">Permissions</a> who can do what with @string.Join(", ", unprotected). Right now, whoever comes in can change it and delete it.</text>)</span>
+            }
+            else if (customerRoles.Count == 0)
+            {
+                <span class="hint">@L(@<text>Quien se registra necesita un rol que solo vea lo suyo. Dáselo en <a href="access">Permisos</a>, eligiendo «Lo suyo».</text>,
+                                      @<text>Whoever registers needs a role that only sees what's theirs. Give it in <a href="access">Permissions</a>, choosing "Theirs".</text>)</span>
+            }
+            else
+            {
+                <span class="hint">@L("Cerrado: las cuentas las creas tú en Keycloak. Al abrirlo, en la página de entrar aparece «Registrarse».", "Closed: you make the accounts in Keycloak. Once open, the sign-in page shows \"Register\".")</span>
+                <div class="row" style="gap: 12px; align-items: end; flex-wrap: wrap">
+                    <label class="field">@L("Rol de quien se registra", "Role of whoever registers")
+                        <select id="registration-role" value="@role" @onchange="e => role = e.Value?.ToString() ?? string.Empty">
+                            @foreach (var option in customerRoles)
+                            {
+                                <option value="@option">@option</option>
+                            }
+                        </select>
+                    </label>
+                    <button type="button" class="btn btn-primary" id="open-registration" disabled="@(busy is not null)" @onclick="() => SetRegistrationAsync(true)">@L("Abrir el registro", "Open the registration")</button>
+                </div>
+            }
+        </section>
+    }
+</main>
+
+@code {
+    private string? message;
+    private bool messageOk;
+    private string? busy;
+    private bool removing;
+    private LienzoCheck? lienzo;
+    private bool installing;
+
+    private string project = string.Empty;
+    private string realm = string.Empty;
+    private string? gateway;
+    private string? mailbox;
+    private int entities;
+    private int services;
+    private string? registration;
+    private string role = string.Empty;
+    private IReadOnlyList<string> customerRoles = [];
+    private IReadOnlyList<string> unprotected = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Initialize();
+        State.Changed += OnChanged;
+        Runner.Changed += OnRunner;
+        Read();
+        lienzo = await Task.Run(LienzoTool.Check);
+    }
+
+    private void Read()
+    {
+        try
+        {
+            var name = AspireGenerator.DefaultSystemName(State.Workspace);
+            var found = AspireGenerator.Discover(State.Workspace);
+            var shown = WebData.Shown(found);
+            project = WebGenerator.ProjectName(name);
+            realm = IdentityGenerator.Realm(name);
+            gateway = ServiceUrls.Gateway(State.Workspace);
+            mailbox = $"http://localhost:{IdentityGenerator.MailPort(name)}";
+            (entities, services) = (shown.Sum(s => s.Definition.Entities.Count), shown.Count);
+            registration = IdentityGenerator.Registration(State.Workspace, name);
+            customerRoles = IdentityGenerator.CustomerRoles(State.Workspace, found);
+            unprotected = IdentityGenerator.Unprotected(found);
+            role = customerRoles.Contains(role) ? role : customerRoles.FirstOrDefault() ?? string.Empty;
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            (message, messageOk) = (e.Message, false);
+        }
+    }
+
+    private async Task SetWebAsync(bool on)
+    {
+        (busy, message, removing) = ("web", null, false);
+        try
+        {
+            var result = await Task.Run(() => State.SetWeb(on));
+            Say(on ? L("La web está en el sistema. Diséñala con Lienzo.", "The website is in the system. Design it with Lienzo.")
+                   : L("La web ya no va con el sistema. Su carpeta sigue ahí.", "The website no longer goes with the system. Its folder is still there."), result);
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            (message, messageOk) = (e.Message, false);
+        }
+        finally
+        {
+            busy = null;
+            Read();
+        }
+    }
+
+    private async Task SetRegistrationAsync(bool open)
+    {
+        (busy, message) = ("registration", null);
+        try
+        {
+            var result = await Task.Run(() => State.SetRegistration(open, role));
+            Say((open ? L("Registro abierto.", "Registration open.") : L("Registro cerrado. Quien ya se registró sigue teniendo su cuenta.", "Registration closed. Whoever already registered keeps their account."))
+                + (Runner.IsRunning(ServiceCommands.DashboardJob) ? L(" Se nota al volver a ejecutar el sistema.", " It takes effect when you run the system again.") : string.Empty), result);
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            (message, messageOk) = (e.Message, false);
+        }
+        finally
+        {
+            busy = null;
+            Read();
+        }
+    }
+
+    private void Say(string text, AspireResult result) =>
+        (message, messageOk) = (result.Notes.Count == 0 ? text : text + "\n" + string.Join("\n", result.Notes.Select(n => "⚠ " + n)), result.Notes.Count == 0);
+
+    private void Open()
+    {
+        message = null;
+        try
+        {
+            ServiceCommands.OpenLienzo(Runner, lienzo!.Path!, Path.Combine(State.Workspace, project));
+        }
+        catch (Exception e) when (e is StratumException or InvalidOperationException)
+        {
+            (message, messageOk) = (e.Message, false);
+        }
+    }
+
+    private void Install()
+    {
+        message = null;
+        installing = true;
+        ServiceCommands.InstallLienzo(Runner, State.Workspace);
+    }
+
+    private void OnRunner() => InvokeAsync(async () =>
+    {
+        if (installing && !Runner.IsRunning(ServiceCommands.InstallLienzoJob))
+        {
+            installing = false;
+            lienzo = await Task.Run(LienzoTool.Check);
+        }
+
+        StateHasChanged();
+    });
+
+    private void OnChanged() => InvokeAsync(() =>
+    {
+        Read();
+        StateHasChanged();
+    });
+
+    public void Dispose()
+    {
+        State.Changed -= OnChanged;
+        Runner.Changed -= OnRunner;
+        GC.SuppressFinalize(this);
+    }
+}

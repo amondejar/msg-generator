@@ -114,10 +114,15 @@ public static class GeneratedCodeVerifier
         try
         {
             Copy(root, copy);
-            AspireGenerator.Generate(copy, name, AspireGenerator.Discover(copy));
+            AspireGenerator.Generate(copy, name, AspireGenerator.Discover(copy), runLienzo: false);
             var issues = new List<VerifyIssue>();
             var expected = SystemSuffixes.SelectMany(s => Directory.EnumerateDirectories(copy, "*" + s))
                 .SelectMany(d => GeneratedFiles(copy, d, ".g.")).ToHashSet(StringComparer.Ordinal);
+            if (WebGenerator.Enabled(copy, name))
+            {
+                expected.Add(WebGenerator.DataFile(name));   // what the web's pages are designed with; their code is Lienzo's
+            }
+
             foreach (var path in expected.Order(StringComparer.Ordinal))
             {
                 var real = Path.Combine(root, path);
@@ -140,11 +145,11 @@ public static class GeneratedCodeVerifier
                 issues.Add(new VerifyIssue(path, "sobra: stratum aspire ya no lo genera"));
             }
 
-            return new Verification($"{name} (AppHost, gateway, backoffice)", root, issues);
+            return new Verification($"{name} (AppHost, gateway, backoffice, web)", root, issues);
         }
         catch (StratumException ex)
         {
-            return new Verification($"{name} (AppHost, gateway, backoffice)", root, [new VerifyIssue(appHost, "stratum aspire falla: " + ex.Message)]);
+            return new Verification($"{name} (AppHost, gateway, backoffice, web)", root, [new VerifyIssue(appHost, "stratum aspire falla: " + ex.Message)]);
         }
         finally
         {

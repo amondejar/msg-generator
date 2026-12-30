@@ -52,7 +52,7 @@ public sealed record MergeOutcome
 /// <item>The service's generated code from the merged model: every *.g.cs (also those git merged by lines), and the
 /// other files Stratum generates when neither branch edited them by hand. Its .csproj and Directory.Packages.props
 /// keep the packages and references of both branches.</item>
-/// <item>The system (AppHost, .slnx, gateway, backoffice) with "stratum aspire".</item>
+/// <item>The system (AppHost, .slnx, gateway, backoffice, web) with "stratum aspire".</item>
 /// <item>EF Core: when both branches added migrations, the model snapshot is remade from the merged model and both
 /// migrations stay.</item>
 /// </list>
@@ -444,7 +444,11 @@ public static class MergeResolver
                 {
                     var mine = Stage(2, path);
                     var theirs = Stage(3, path);
-                    if (mine is null || theirs is null)
+                    if (IsWebCode(path) && (mine ?? theirs) is { } code)
+                    {
+                        writes[path] = code;   // Lienzo's: written again from the merged design
+                    }
+                    else if (mine is null || theirs is null)
                     {
                         remaining[path] = "una rama lo borra y la otra lo cambia";
                     }
@@ -507,6 +511,15 @@ public static class MergeResolver
                     var services = AspireGenerator.Discover(full);
                     AspireGenerator.Generate(full, appHost[..^".AppHost".Length], services);
                     notes.Add($"{Display(system)}: sistema regenerado con {services.Count} servicio(s) (stratum aspire).");
+                    var web = Path.Combine(full, WebGenerator.ProjectName(appHost[..^".AppHost".Length]));
+                    if (WebGenerator.HasCode(web) && pending.Any(p => p.Contains(".Web/", StringComparison.Ordinal)))
+                    {
+                        // The design may be merged too: its code comes out of it.
+                        notes.Add(LienzoTool.Generate(web) is { } failed
+                            ? $"{Display(system)}: el código de la web está sin poner al día. {failed} Después: stratum web update"
+                            : $"{Display(system)}: código de la web al día con el diseño fusionado (Lienzo).");
+                    }
+
                     foreach (var path in pending)
                     {
                         resolved.Add(path);
@@ -529,7 +542,7 @@ public static class MergeResolver
             for (var i = 0; i < parts.Length - 1; i++)
             {
                 if (parts[i].EndsWith(".AppHost", StringComparison.Ordinal) || parts[i].EndsWith(".Gateway", StringComparison.Ordinal)
-                    || parts[i].EndsWith(".Backoffice", StringComparison.Ordinal))
+                    || parts[i].EndsWith(".Backoffice", StringComparison.Ordinal) || parts[i].EndsWith(".Web", StringComparison.Ordinal))
                 {
                     var system = string.Join('/', parts[..i]);
                     return Directory.EnumerateDirectories(Full(system), "*.AppHost").Any() ? system : null;
@@ -545,7 +558,11 @@ public static class MergeResolver
             return null;
         }
 
+        private static bool IsWebCode(string path) =>
+            path.Contains(".Web/Lienzo/", StringComparison.Ordinal) || path.Contains(".Web/wwwroot/lienzo/", StringComparison.Ordinal);
+
         private static bool IsGeneratedName(string path) =>
+            path.EndsWith(".Web/diseno/datos.json", StringComparison.Ordinal) ||
             path.EndsWith(".g.cs", StringComparison.Ordinal) || path.EndsWith(".g.ts", StringComparison.Ordinal)
             || path.EndsWith(".g.tsx", StringComparison.Ordinal) || path.EndsWith(".g.css", StringComparison.Ordinal);
 

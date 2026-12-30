@@ -1,6 +1,8 @@
+using Stratum.Core;
 using System.Text.RegularExpressions;
 using Stratum.Core.Generation;
 using Stratum.Core.Model;
+using static Stratum.Studio.Localization.I18n;
 
 namespace Stratum.Studio.State;
 
@@ -30,6 +32,25 @@ public static partial class ServiceCommands
 {
     public const string DashboardJob = "system:run";
     public const string InstallEfJob = "tool:dotnet-ef";
+    public const string LienzoJob = "tool:lienzo";
+    public const string InstallLienzoJob = "tool:lienzo-install";
+
+    /// <summary>"Lienzo 0.2.0 en http://localhost:5080".</summary>
+    [GeneratedRegex(@"http://localhost:\d+")]
+    private static partial Regex LienzoUrl();
+
+    /// <summary>Lienzo with the web of that folder, in its own window: it opens the browser when it's ready.</summary>
+    public static void OpenLienzo(ProcessRunner runner, string lienzo, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(runner);
+        runner.Start(LienzoJob, "Lienzo", folder, lienzo, LienzoTool.Arguments(folder, LienzoTool.FreePort()), LienzoUrl());
+    }
+
+    public static void InstallLienzo(ProcessRunner runner, string folder)
+    {
+        ArgumentNullException.ThrowIfNull(runner);
+        runner.Start(InstallLienzoJob, L("Instalar Lienzo", "Install Lienzo"), folder, ToolLocator.Find("dotnet"), LienzoTool.InstallCommand.Split(' ')[1..]);
+    }
 
     /// <summary>The Aspire dashboard prints its login link once it is ready.</summary>
     [GeneratedRegex(@"https?://[^\s]+/login\?t=[^\s]+")]

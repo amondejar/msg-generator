@@ -2295,6 +2295,100 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         Pass 'access: in the specification, and a plan before writing'
     } else { $acList; $acPlan; Fail 'access: around it' }
 
+    Step 'stratum web (the public web, designed with Lienzo; and customers that register)'
+    # A stand-in for Lienzo: what matters here is when Stratum asks for the code. The real one builds the web below (it needs nuget.org).
+    $wb = Join-Path $Work 'web'; $wbl = Join-Path $Work 'web-lienzo'
+    Copy-Item $ac -Destination $wb -Recurse
+    New-Item -ItemType Directory -Force (Join-Path $wbl 'code') | Out-Null
+    if ($env:OS -eq 'Windows_NT') {
+        Set-Content -Path (Join-Path $wbl 'lienzo.cmd') -Encoding Ascii -Value @('@echo off', 'if "%~1"=="--version" type "%~dp0version.txt"', 'if "%~1"=="--version" exit /b 0',
+            'if not exist "%~2\Lienzo" mkdir "%~2\Lienzo"', 'copy /y "%~dp0code\*" "%~2\Lienzo" >nul', 'copy /y "%~2\diseno\datos.json" "%~dp0last.json" >nul', 'exit /b 0')
+    } else {
+        [System.IO.File]::WriteAllText((Join-Path $wbl 'lienzo'), "#!/usr/bin/env bash`nhere=`"`$(dirname `"`$0`")`"`nif [[ `"`$1`" == --version ]]; then cat `"`$here/version.txt`"; exit 0; fi`nmkdir -p `"`$2/Lienzo`"; cp `"`$here`"/code/* `"`$2/Lienzo/`"; cp `"`$2/diseno/datos.json`" `"`$here/last.json`"`n")
+        & chmod +x (Join-Path $wbl 'lienzo')
+    }
+    Set-Content -Path (Join-Path $wbl 'code\Lienzo.props') -Encoding Ascii -Value '<Project />'
+    Set-Content -Path (Join-Path $wbl 'code\archivos.txt') -Encoding Ascii -Value 'Lienzo/Arranque.cs', 'Lienzo/Lienzo.props'
+    Set-Content -Path (Join-Path $wbl 'code\Arranque.cs') -Encoding Ascii -Value @('namespace Padel.Web.Lienzo;', '', 'public static class Arranque', '{',
+        '    public static WebApplicationBuilder AddLienzo(this WebApplicationBuilder builder) => builder;', '',
+        '    public static WebApplication UseLienzo(this WebApplication app) { app.MapGet("/", () => "web"); return app; }', '}')
+    $wbPath = $env:PATH
+    try {
+        $env:PATH = $wbl + [System.IO.Path]::PathSeparator + $env:PATH
+        $wbProject = Join-Path $wb 'Padel.AppHost\Padel.AppHost.csproj'
+        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.1.0'
+        $wbNo = Get-DotnetOutput $StratumDll web on --path $wb
+        if ($wbNo.Contains('Hace falta Lienzo 0.2.0') -and -not (Test-Path (Join-Path $wb 'Padel.Web')) -and -not (Get-Content $wbProject -Raw).Contains('StratumWeb')) {
+            Pass 'web: without a Lienzo that can, it says what to install and nothing is written'
+        } else { $wbNo; Fail 'web: without Lienzo' }
+        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.2.0'
+        $wbOn = Get-DotnetOutput $StratumDll web on --path $wb
+        $wbStatus = Get-DotnetOutput $StratumDll web --path $wb
+        $wbDataFile = Join-Path $wb 'Padel.Web\diseno\datos.json'; $wbAhFile = Join-Path $wb 'Padel.AppHost\StratumServices.g.cs'
+        $wbAh = Get-Content $wbAhFile -Raw
+        $wbData = [System.IO.File]::ReadAllText($wbDataFile) | ConvertFrom-Json
+        $wbE = @{}; foreach ($s in $wbData.servicios) { foreach ($e in $s.entidades) { $wbE[$e.nombre] = $e } }
+        function Get-WebField($entity, $name) { $entity.campos | Where-Object { $_.nombre -eq $name } }
+        if ($wbOn.Contains('web Padel.Web, servida por el gateway') -and $wbStatus.Contains('puede usar 3 entidad(es) de 2 servicio(s)') -and (Test-Path (Join-Path $wb 'Padel.Web\Lienzo\Arranque.cs')) `
+            -and $wbAh.Contains('WithEnvironment("Services__Bookings", bookings.GetEndpoint("http"))') -and $wbAh.Contains('systemGateway.WithEnvironment("Gateway__Frontend__Url", systemWeb.GetEndpoint("http"));') `
+            -and $wbAh.Contains('systemWeb.WaitFor(localKeycloak)') -and (Get-Content (Join-Path $wb 'Padel.slnx') -Raw).Contains('Padel.Web/Padel.Web.csproj') `
+            -and $wbData.sesion -eq 'gateway' -and $wbE['Court'].publica -and ($wbE['Court'].roles.crear -join ',') -eq 'employee' -and -not $wbE['Booking'].publica `
+            -and ($wbE['Booking'].roles.Cancel -join ',') -eq 'employee,customer' -and (($wbE['Booking'].operaciones | ForEach-Object { $_.ruta }) -join ',') -eq 'cancel' `
+            -and (Get-WebField $wbE['Booking'] 'playerId').referencia -eq 'Players.Player' -and (Get-WebField $wbE['Booking'] 'courtId').referencia -eq 'Bookings.Court' `
+            -and (Get-WebField $wbE['Player'] 'email').deSesion -eq 'email' -and (Get-WebField $wbE['Player'] 'level').tipo -eq 'entero') {
+            Pass 'web: its data say what there is and who can do what, and the gateway serves it with the rest of the system'
+        } else { $wbOn; $wbStatus; Get-Content $wbDataFile -Raw; Fail 'web: on' }
+        $wbRealmFile = Join-Path $wb 'Padel.AppHost\Realms\padel.json'
+        $wbNo = Get-DotnetOutput $StratumDll identity registration on --role employee --path $wb
+        $wbReg = Get-DotnetOutput $StratumDll identity registration on --path $wb
+        $wbRealm = Get-Content $wbRealmFile -Raw | ConvertFrom-Json
+        $wbDefault = $wbRealm.roles.realm | Where-Object { $_.name -eq 'default-roles-padel' }
+        if ($wbNo.Contains('no se le puede dar a quien se registre') -and $wbReg.Contains('abierto, con el rol customer') -and $wbRealm.registrationAllowed -and $wbRealm.verifyEmail `
+            -and (Get-Content $wbAhFile -Raw).Contains('AddContainer("mail", "axllent/mailpit"') -and $wbRealm.defaultRole.name -eq 'default-roles-padel' `
+            -and $wbDefault.composites.realm -contains 'customer' -and $wbDefault.composites.realm -notcontains 'employee' -and $wbRealm.smtpServer.host -eq 'mail') {
+            Pass 'registration: customers make their account with a role that only sees what''s theirs, once their address is checked'
+        } else { $wbNo; $wbReg; Fail 'registration' }
+        $wbB = Join-Path $wb 'bookings'
+        Invoke-Dotnet $StratumDll add entity Note --props 'Text:string' --path $wbB
+        Invoke-Dotnet $StratumDll rule set Note.Text --max-length 1000 --path $wbB
+        $wbNote = Get-DotnetOutput $StratumDll aspire --path $wb
+        $wbClose = Get-DotnetOutput $StratumDll identity registration off --path $wb
+        $wbNo = Get-DotnetOutput $StratumDll identity registration on --path $wb
+        $wbRealmText = Get-Content $wbRealmFile -Raw
+        if ($wbNote -like '*registro*abierto y Bookings.Note no tiene permisos*' -and $wbClose.Contains('registro de clientes cerrado') -and $wbNo.Contains('lo que no tiene permisos: Bookings.Note') `
+            -and $wbRealmText.Contains('"registrationAllowed": false') -and -not $wbRealmText.Contains('smtpServer') -and -not (Get-Content $wbAhFile -Raw).Contains('"mail"') `
+            -and (Get-Content (Join-Path $wbl 'last.json') -Raw).Contains('"nombre": "Note"') -and (Get-Content $wbDataFile -Raw).Contains('"tipo": "textoLargo"')) {
+            Pass 'registration: not while something has no permissions; and the web''s code follows the services'
+        } else { $wbNote; $wbClose; $wbNo; Fail 'registration with something open' }
+        Invoke-Dotnet $StratumDll access set Note all --roles employee --path $wbB
+        Invoke-Dotnet $StratumDll identity registration on --path $wb
+        Invoke-Dotnet $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $wb
+        $wbc = Join-Path $Work 'web-deploy-check'; $wba = Join-Path $Work 'web-deploy-apphost'
+        New-Item -ItemType Directory -Path $wba -Force | Out-Null
+        Copy-Item (Join-Path $Root 'scripts\server-deploy-check') -Destination $wbc -Recurse
+        Copy-Item (Join-Path $wb 'Padel.AppHost\Realms') -Destination $wba -Recurse
+        $wbAh = Get-Content $wbAhFile -Raw
+        $wbHelpers = $wbAh.Substring($wbAh.LastIndexOf('/// <summary>', $wbAh.IndexOf('/// Where "aspire publish" and "aspire deploy"')))
+        Set-Content -Path (Join-Path $wbc 'Generated.cs') -Value ("#nullable enable`r`n" + $wbHelpers) -Encoding UTF8
+        Invoke-Dotnet build $wbc -v q -nologo
+        $wbOut = Get-DotnetOutput (Join-Path $wbc 'bin\Debug\net10.0\ServerDeployCheck.dll') $wba Realms/padel.json padel-gateway padel-spa padel-scenarios
+        if ($LASTEXITCODE -eq 0 -and $wbOut.Contains('customers (on)') -and $wbOut.Contains('keeps the keys of its forms in a volume') `
+            -and (Get-Content (Join-Path $wba '.deploy\registration.txt') -Raw).Trim() -eq 'on customer') {
+            Pass 'web on the server: its keys out of the container, and the registration closed until Keycloak can send emails'
+        } else { $wbOut; Fail 'web on the server' }
+        Invoke-Dotnet $StratumDll verify --path $wb
+        [System.IO.File]::WriteAllText($wbDataFile, [System.IO.File]::ReadAllText($wbDataFile).Replace('"Courts"', '"Pistas"'))
+        $wbNo = Get-DotnetOutput $StratumDll verify --path $wb
+        Invoke-Dotnet $StratumDll web update --path $wb
+        Invoke-Dotnet $StratumDll verify --path $wb
+        Invoke-Dotnet $StratumDll web off --path $wb
+        $wbGone = -not (Get-Content $wbAhFile -Raw).Contains('Padel_Web') -and -not (Get-Content (Join-Path $wb 'Padel.slnx') -Raw).Contains('Padel.Web') -and -not (Get-Content $wbProject -Raw).Contains('Padel.Web') -and (Test-Path $wbDataFile)
+        Invoke-Dotnet $StratumDll web on --path $wb
+        if ($wbNo.Contains('Padel.Web/diseno/datos.json: no corresponde') -and $wbGone -and (Get-Content $wbAhFile -Raw).Contains('Padel_Web')) {
+            Pass 'web: verify checks its data, off keeps your design, and on brings it back'
+        } else { $wbNo; Fail 'web: verify, off and on' }
+    } finally { $env:PATH = $wbPath }
+
     Step 'Teams: stratum merge (two branches changing the same system)'
     $mrg = Join-Path $Work 'merge'
     New-Item -ItemType Directory -Path $mrg | Out-Null
@@ -2537,7 +2631,7 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     # Own client: the first render of a page (Razor compilation, file scans) can be slow on CI runners.
     $studioHttp = New-Object System.Net.Http.HttpClient
     $studioHttp.Timeout = [TimeSpan]::FromSeconds(60)
-    foreach ($p in 'services', 'events', 'stories', 'changes', 'spec', 'run', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
+    foreach ($p in 'services', 'events', 'stories', 'changes', 'spec', 'run', 'access', 'web', 'system/files', 'system/databases', 'templates', 'service', 'entities', 'service/data', 'service/messaging', 'service/files', 'service/code', 'service/build', 'service/spec', 'service/remove', 'apply', '_framework/blazor.web.js', '_studio/monaco/vs/loader.js', '_studio/monaco/vs/editor/editor.main.js', '_studio/monaco/vs/editor/editor.main.css', '_studio/monaco/vs/basic-languages/csharp/csharp.js', '_studio/monaco/worker.js') {
         $watch = [Diagnostics.Stopwatch]::StartNew()
         try { $code = [int]$studioHttp.GetAsync("$studioBase/$p").GetAwaiter().GetResult().StatusCode }
         catch { $code = "no response after $([int]$watch.Elapsed.TotalSeconds) s ($($_.Exception.InnerException.Message))" }
@@ -3038,6 +3132,18 @@ components:
     Invoke-Dotnet build (Join-Path $fl 'Flow.AppHost') -c Release -v q -nologo; Pass 'process: its AppHost builds, with the services'' own clients'
     foreach ($s in $acB, $acP) { Invoke-Dotnet test $s -c Release -v q -nologo; Pass "access: $(Split-Path $s -Leaf) builds and its tests pass" }
     Invoke-Dotnet build (Join-Path $ac 'Padel.Gateway') -c Release -v q -nologo; Pass 'access: its gateway builds'
+    # 1.8: the web in its AppHost (with the server's part), and its code written by the real Lienzo.
+    Invoke-Dotnet build (Join-Path $wb 'Padel.AppHost') -c Release -v q -nologo; Pass 'web: its AppHost builds, ready for the server'
+    $wbReal = Join-Path $Work 'lienzo-real'
+    $wbInstall = Get-DotnetOutput tool install Lienzo.Cli --version 0.2.0 --tool-path $wbReal
+    if ($LASTEXITCODE -eq 0) {
+        $wbPath = $env:PATH
+        try { $env:PATH = $wbReal + [System.IO.Path]::PathSeparator + $env:PATH; Invoke-Dotnet $StratumDll web update --path $wb } finally { $env:PATH = $wbPath }
+        if (-not (Test-Path (Join-Path $wb 'Padel.Web\Lienzo\Paginas\Inicio.razor'))) { Fail 'web: with Lienzo (1.8)' }
+        Invoke-Dotnet build (Join-Path $wb 'Padel.Web') -c Release -v q -nologo; Pass 'web: the code Lienzo writes from the data of the services builds'
+    } else {
+        Write-Host "  - web with the real Lienzo skipped (Lienzo.Cli 0.2.0 isn't on nuget.org)" -ForegroundColor Yellow
+    }
     # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
     foreach ($s in 'catalog', 'sales') {
         Invoke-Dotnet test (Join-Path $cpw $s) -c Release -v q -nologo; Pass "adopt copy: $s builds and its tests pass"

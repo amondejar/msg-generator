@@ -638,7 +638,7 @@ stratum gateway off             # lo quita del AppHost (la carpeta se queda)
 | --- | --- |
 | `/api/v1/customers/...` | El servicio que tiene la entidad `Customer`: una sola API para el frontend. |
 | `/services/customers/...` | Cualquier endpoint de ese servicio, sin el prefijo (`/services/customers/scalar`, MCP, health). |
-| `/*` | El frontend: los archivos de `wwwroot` (una SPA: sus rutas cargan `index.html`) o su servidor de desarrollo. |
+| `/*` | El frontend: la [web pública](#la-web-pública-stratum-web-18), los archivos de `wwwroot` (una SPA: sus rutas cargan `index.html`) o su servidor de desarrollo. |
 
 - Las rutas salen de los `stratum.json`: `GatewayRoutes.g.cs` se regenera con cada `stratum aspire`. Si dos servicios
   tienen la misma ruta, no se adivina: se avisa y solo llega por `/services/<servicio>/...`.
@@ -720,6 +720,55 @@ stratum backoffice off           # lo quita del AppHost (la carpeta se conserva)
   para cada entidad (se aplica con el resto de cambios). Al aplicar cambios en un servicio, los archivos generados del
   backoffice se regeneran solos.
 
+
+### La web pública (`stratum web`) (1.8)
+
+La web que ven tus clientes: páginas con los datos de tus servicios, formularios y lo suyo de cada uno cuando inicia sesión. Se diseña con
+[Lienzo](https://github.com/amondejar/lienzo-generator), un editor visual aparte, y es un proyecto Blazor más del sistema: `Shop.Web`.
+
+```bash
+dotnet tool update -g Lienzo.Cli    # una vez: el editor
+stratum web on                      # crea Shop.Web y, si no lo hay, el gateway
+stratum web edit                    # la abre en Lienzo
+stratum web                         # qué puede usar y dónde está
+stratum web update                  # vuelve a escribir sus datos y su código
+stratum web off                     # la quita del sistema (la carpeta, con tu diseño, se queda)
+```
+
+En el Studio: **Web**, con un botón para cada cosa. Asistentes de IA: `set_web`; para diseñar las páginas, el servidor MCP del propio Lienzo.
+
+- **Quién escribe qué.** Stratum, `diseno/datos.json`: tus entidades con sus reglas, estados, operaciones y permisos. Lienzo, el diseño (`diseno/proyecto.json`)
+  y su código (`Lienzo/`, `wwwroot/lienzo/`). Lo demás es tuyo: `Program.cs`, el `.csproj` y tus páginas. Todo va a git: para compilar o desplegar no hace falta Lienzo.
+- **Sigue a tus servicios.** Al aplicar un cambio en el Studio, o con `stratum aspire`, los datos se ponen al día y Lienzo reescribe el código. Si no lo tienes a mano,
+  se avisa; después, `stratum web update`. `stratum verify` comprueba que los datos son los de tus servicios, y `stratum merge` junta dos ramas que los han cambiado.
+- **Las etiquetas** son las del backoffice: `stratum backoffice entity Order --label "Order=Pedido"`, o **Entidades → Backoffice**. Vale aunque no tengas backoffice.
+- **Quién ve qué**: lo dicen los [permisos](#permisos-quién-puede-hacer-qué-stratum-access-17). Lo que se lee sin iniciar sesión sale para cualquiera; un botón, solo para
+  quien puede usarlo; y el servicio lo comprueba siempre. Dale permisos a todo antes de publicarla: sin ellos, quien inicia sesión puede con todo.
+- **La sirve el gateway** en `/`, con la sesión del modo BFF: la web no guarda contraseñas ni tokens. No la publiques por su cuenta. Con el gateway en modo proxy y un
+  proveedor de identidad no se puede activar: pasa antes a `stratum gateway on bff`.
+- **Verla**: arranca con el resto (`aspire run`). Si cambias el diseño con el sistema en marcha, pulsa *Rebuild* en `web`, en el panel de Aspire. Sus trazas salen con las demás.
+- **Desplegada con Docker**, las claves de sus formularios van en un volumen (`shop-web-keys`): así un despliegue no estropea el formulario que alguien tenía a medias.
+- **De quién es lo que se crea**: si lo dice un texto de la entidad (`CustomerEmail`), el formulario no lo pide. Si lo dice una referencia (`PlayerId.Email`), sale una lista
+  con lo que esa persona puede ver, su propia ficha; quien se acaba de registrar tendrá que crearla antes.
+
+#### Registro de clientes (`stratum identity registration`)
+
+```bash
+stratum identity registration on [--role cliente]    # cada uno crea su cuenta
+stratum identity registration off
+```
+
+- En la página de entrar aparece **Registrarse**. Quien lo hace recibe el rol que digas, que tiene que ser de los que solo ven lo suyo. No se abre si queda alguna entidad
+  sin permisos: cualquiera podría cambiarla.
+- **Hay que confirmar el correo** antes de entrar, porque con él se sabe qué es de cada uno. En local esos correos no salen de tu equipo: el sistema arranca un buzón de
+  prueba (Mailpit; su dirección, en **Web** o al abrir el registro).
+- **En tu servidor** sigue cerrado hasta que Keycloak pueda enviar correos. En su consola (`https://<tu dirección>/auth/admin`), elige el realm del sistema y
+  *Realm settings → Email*: pon los datos de tu proveedor de correo y guarda. Después, vuelve a desplegar. La contraseña del correo se queda en
+  Keycloak; Stratum no la ve.
+- Al abrirse, Keycloak pide confirmar el correo **también a quien ya tenía cuenta** y no lo tenía verificado. A tu equipo puedes ponérselo tú: *Users → Email verified*.
+- Ahí, en un realm que ya existía, el registro pide además un nombre de usuario. Se puede quitar (*Realm settings → Login → Email as username*), pero quien ya tenía cuenta
+  puede perder su nombre de usuario y tener que entrar con el correo.
+- Asistentes de IA: `set_registration`.
 
 ### Monolito modular (`stratum monolith`)
 
@@ -2805,5 +2854,6 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 103. ✅ Leer un sistema .NET que ya existe (1.4): `stratum adopt` y **Sistema existente** en el Studio: servicios, API, datos, eventos y llamadas con archivo y línea, lo que no cuadra, lo que no se entiende y cuánto podría generar Stratum, sin tocar ese sistema y sin IA (opcional para lo no entendido). Medido con cinco sistemas públicos y con uno de Stratum, cuyo modelo se conoce.
 104. ✅ Copiar a Stratum un servicio que ya existe (1.5): `stratum adopt copy` y **Sistema existente › Copiar**: el plan antes de crear nada, el servicio, las tareas con su código original para lo que va a mano, y la comparación de lo que responden el original y la copia. Probado con los servicios de seis sistemas públicos. Un dato puede llamarse `From`. ⏳ Siguiente: pasar los datos y que los dos convivan mientras se cambia.
 105. ✅ Procesos entre servicios (1.6): `stratum process` y **Procesos** en el Studio: qué espera cada paso, cuánto tiempo y qué se deshace si no llega; guardados con la entidad, vigilados por el propio servicio, y a la vista los que están en marcha y los atascados. Los servicios se identifican entre ellos con el Keycloak del sistema (cada uno con su cliente), y las copias traen lo que ya existía aunque el otro pida iniciar sesión.
-106. ✅ Permisos (1.7): `stratum access` y **Permisos** en el Studio: roles por acción, quién solo con lo suyo y qué se ve sin iniciar sesión, comprobado en el servicio y con sus tests; el backoffice, solo para sus roles; los roles, en el Keycloak local y en el del servidor. El gateway deja pasar las cookies del frontend, y el backoffice desplegado se sirve también cuando hay una web. ⏳ Siguiente: una web pública con Lienzo (`stratum web`, I30).
+106. ✅ Permisos (1.7): `stratum access` y **Permisos** en el Studio: roles por acción, quién solo con lo suyo y qué se ve sin iniciar sesión, comprobado en el servicio y con sus tests; el backoffice, solo para sus roles; los roles, en el Keycloak local y en el del servidor. El gateway deja pasar las cookies del frontend, y el backoffice desplegado se sirve también cuando hay una web.
+107. ✅ Una web pública (1.8): `stratum web` y **Web** en el Studio: `<Sistema>.Web`, diseñada con Lienzo sobre las entidades, las reglas y los permisos de tus servicios, al día con ellos, servida por el gateway y desplegada con lo demás. Y el registro de clientes (`stratum identity registration`): con un rol que solo ve lo suyo, el correo confirmado y, en el servidor, cerrado hasta que se pueda enviar correo.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

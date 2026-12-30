@@ -665,6 +665,21 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["provider"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("keycloak", "none"), ["description"] = "keycloak, o none para quitarlo." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("set_web", "Web pública del sistema",
+            "Crea o quita la web pública del sistema (<Sistema>.Web): se diseña con Lienzo, un editor visual aparte, y la sirve el gateway en /. Stratum le da los datos de los servicios (diseno/datos.json: entidades, reglas, operaciones y permisos) y la mantiene al día. Lienzo tiene su propio servidor MCP para diseñar las páginas; aquí no se diseñan, y no hay que editar a mano <Sistema>.Web/Lienzo ni datos.json. Necesita Lienzo instalado (dotnet tool update -g Lienzo.Cli). Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: la crea; false: la quita del sistema (la carpeta se conserva)." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
+        new("set_registration", "Registro de clientes",
+            "Abre o cierra el registro en el Keycloak del sistema: cada cliente crea su cuenta, confirma su correo y recibe un rol que solo ve lo suyo. No se abre mientras haya entidades sin permisos, ni con un rol que pueda con lo de todos. En el servidor sigue cerrado hasta que el usuario configure el correo de salida en la consola de Keycloak. Sin apply muestra el estado. " + PlanNote,
+            new JsonObject
+            {
+                ["open"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: lo abre; false: lo cierra." },
+                ["role"] = Text("El rol de quien se registra (cliente). Hace falta solo si los permisos tienen varios que solo ven lo suyo."),
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
         new("databases", "Bases de datos del sistema",
             "Lista las bases de datos de los contenedores de Postgres y SQL Server del sistema (Docker o Podman), con su tamaño y el servicio que la usa; las que no usa ningún servicio (de uno eliminado) se pueden borrar con drop (y apply). Las de servicios vivos no se borran aquí. " + PlanNote,
             new JsonObject
@@ -816,6 +831,8 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_monolith" => SetMonolith(args, apply),
             "set_backoffice" => SetBackoffice(args, apply),
             "set_backoffice_entity" => SetBackofficeEntity(args, apply),
+            "set_web" => Switch(args, "on", apply, ["web"], [], "Se crearía la web (y el gateway, si no lo hay)", "Se quitaría la web del sistema (la carpeta se conserva)"),
+            "set_registration" => Switch(args, "open", apply, ["identity", "registration"], Optional(args, "role", "--role"), "Se abriría el registro de clientes", "Se cerraría el registro de clientes"),
             "github_status" => Run(["github", "status", "--path", root]),
             "github_repos" => Run(["github", "repos", .. args["owner"] is JsonValue who && who.GetValue<string>() is { Length: > 0 } login ? new[] { "--owner", login } : []]),
             "github_connect" => apply
@@ -1404,6 +1421,20 @@ internal sealed class McpTools(string root, string? packageSource)
 
         // Without changes it only shows the lifecycle (nothing to plan).
         return command.Count > 5 ? Cli(apply, [.. command]) : Run([.. command]);
+    }
+
+    /// <summary>"... on" or "... off" with apply; without it, how it is now and what would change.</summary>
+    private ToolOutcome Switch(JsonObject args, string key, bool apply, string[] command, IEnumerable<string> options, string turnOn, string turnOff)
+    {
+        var on = args[key]?.GetValue<bool>();
+        if (apply && on is not null)
+        {
+            return Run([.. command, on == true ? "on" : "off", .. on == true ? options : [], "--path", root]);
+        }
+
+        var output = new StringWriter();
+        global::Stratum.Cli.Cli.Run([.. command, "status", "--path", root], output);
+        return new(output.ToString().TrimEnd() + (on is null ? string.Empty : $"\n{(on == true ? turnOn : turnOff)}. Repite con \"apply\": true."));
     }
 
     private ToolOutcome SetIdentity(JsonObject args, bool apply)

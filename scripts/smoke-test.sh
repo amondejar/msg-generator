@@ -2269,6 +2269,49 @@ AC_MCP="$(printf '%s\n' \
   && grep -rq "### Permisos" "$AC/bookings/docs" && "${MSG[@]}" verify --path "$AC" >/dev/null \
   && pass "access: in the specification and for the assistants (a plan first)" || { echo "$AC_LIST"; echo "$AC_MCP"; fail "access: around it"; }
 
+echo "▶ stratum web (the public web, designed with Lienzo; and customers that register)"
+# A stand-in for Lienzo: what matters here is when Stratum asks for the code. The real one builds the web below (it needs nuget.org).
+WB="$WORK/web"; WBL="$WORK/web-lienzo"; rm -rf "$WB" "$WBL"; mkdir -p "$WBL/code"; cp -r "$AC" "$WB"
+printf '#!/usr/bin/env bash\nhere="$(cd "$(dirname "$0")" && pwd)"\nif [[ "$1" == --version ]]; then cat "$here/version.txt"; exit 0; fi\n[[ "$1" == --web && "$3" == --generar ]] || exit 1\nmkdir -p "$2/Lienzo"; cp "$here"/code/* "$2/Lienzo/"; cp "$2/diseno/datos.json" "$here/last.json"\n' > "$WBL/lienzo"; chmod +x "$WBL/lienzo"
+printf '<Project />\n' > "$WBL/code/Lienzo.props"; printf 'Lienzo/Arranque.cs\nLienzo/Lienzo.props\n' > "$WBL/code/archivos.txt"
+printf 'namespace Padel.Web.Lienzo;\n\npublic static class Arranque\n{\n    public static WebApplicationBuilder AddLienzo(this WebApplicationBuilder builder) => builder;\n\n    public static WebApplication UseLienzo(this WebApplication app) { app.MapGet("/", () => "web"); return app; }\n}\n' > "$WBL/code/Arranque.cs"
+web() { PATH="$WBL:$PATH" "${MSG[@]}" "$@" --path "$WB"; }
+echo 0.1.0 > "$WBL/version.txt"; WB_NO="$(web web on 2>&1 || true)"
+[[ "$WB_NO" == *"Hace falta Lienzo 0.2.0"* && ! -e "$WB/Padel.Web" ]] && ! grep -q StratumWeb "$WB/Padel.AppHost/Padel.AppHost.csproj" \
+  && pass "web: without a Lienzo that can, it says what to install and nothing is written" || { echo "$WB_NO"; fail "web: without Lienzo"; }
+echo 0.2.0 > "$WBL/version.txt"; WB_ON="$(web web on)"; WB_DATA="$WB/Padel.Web/diseno/datos.json"; WB_AH="$WB/Padel.AppHost/StratumServices.g.cs"
+[[ "$WB_ON" == *"web Padel.Web, servida por el gateway"* && "$(web web)" == *"puede usar 3 entidad(es) de 2 servicio(s)"* ]] && [[ -f "$WB/Padel.Web/Lienzo/Arranque.cs" ]] \
+  && grep -q 'WithEnvironment("Services__Bookings", bookings.GetEndpoint("http"))' "$WB_AH" && grep -q 'systemGateway.WithEnvironment("Gateway__Frontend__Url", systemWeb.GetEndpoint("http"));' "$WB_AH" \
+  && grep -q 'systemWeb.WaitFor(localKeycloak)' "$WB_AH" && grep -q 'Padel.Web/Padel.Web.csproj' "$WB/Padel.slnx" \
+  && { ! command -v node >/dev/null || node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const e=Object.fromEntries(d.servicios.flatMap(s=>s.entidades.map(x=>[x.nombre,x])));const f=(x,n)=>x.campos.find(c=>c.nombre===n);process.exit(d.sesion==="gateway"&&e.Court.publica&&e.Court.roles.crear.join()==="employee"&&!e.Booking.publica&&e.Booking.roles.Cancel.join()==="employee,customer"&&e.Booking.operaciones.map(o=>o.ruta).join()==="cancel"&&f(e.Booking,"playerId").referencia==="Players.Player"&&f(e.Booking,"courtId").referencia==="Bookings.Court"&&f(e.Player,"email").deSesion==="email"&&f(e.Player,"level").tipo==="entero"?0:1)' "$WB_DATA"; } \
+  && pass "web: its data say what there is and who can do what, and the gateway serves it with the rest of the system" || { echo "$WB_ON"; cat "$WB_DATA"; fail "web: on"; }
+WB_NO="$(web identity registration on --role employee 2>&1 || true)"; WB_REG="$(web identity registration on)"; WB_REALM="$WB/Padel.AppHost/Realms/padel.json"
+[[ "$WB_NO" == *"no se le puede dar a quien se registre"* && "$WB_REG" == *"abierto, con el rol customer"* ]] && grep -q '"registrationAllowed": true' "$WB_REALM" && grep -q '"verifyEmail": true' "$WB_REALM" \
+  && grep -q 'AddContainer("mail", "axllent/mailpit"' "$WB_AH" \
+  && { ! command -v node >/dev/null || node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const d=r.roles.realm.find(x=>x.name==="default-roles-padel");process.exit(r.defaultRole.name===d.name&&d.composites.realm.includes("customer")&&!d.composites.realm.includes("employee")&&r.smtpServer.host==="mail"?0:1)' "$WB_REALM"; } \
+  && pass "registration: customers make their account with a role that only sees what's theirs, once their address is checked" || { echo "$WB_NO"; echo "$WB_REG"; fail "registration"; }
+"${MSG[@]}" add entity Note --props "Text:string" --path "$WB/bookings" >/dev/null; "${MSG[@]}" rule set Note.Text --max-length 1000 --path "$WB/bookings" >/dev/null; WB_NOTE="$(web aspire)"
+WB_CLOSE="$(web identity registration off)"; WB_NO="$(web identity registration on 2>&1 || true)"
+[[ "$WB_NOTE" == *"El registro está abierto y Bookings.Note no tiene permisos"* && "$WB_CLOSE" == *"registro de clientes cerrado"* && "$WB_NO" == *"lo que no tiene permisos: Bookings.Note"* ]] \
+  && grep -q '"registrationAllowed": false' "$WB_REALM" && ! grep -q '"mail"' "$WB_AH" && ! grep -q smtpServer "$WB_REALM" && grep -q '"nombre": "Note"' "$WBL/last.json" && grep -q '"tipo": "textoLargo"' "$WB_DATA" \
+  && pass "registration: not while something has no permissions; and the web's code follows the services" || { echo "$WB_NOTE"; echo "$WB_CLOSE"; echo "$WB_NO"; fail "registration with something open"; }
+"${MSG[@]}" access set Note all --roles employee --path "$WB/bookings" >/dev/null; web identity registration on >/dev/null
+web deploy add docker --public-url https://1-2-3-4.sslip.io >/dev/null
+WBC="$WORK/web-deploy-check"; WBA="$WORK/web-deploy-apphost"; rm -rf "$WBC" "$WBA"; cp -r "$ROOT/scripts/server-deploy-check" "$WBC"; mkdir -p "$WBA"; cp -r "$WB/Padel.AppHost/Realms" "$WBA/"
+{ echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$WB_AH"; } > "$WBC/Generated.cs"
+WB_OUT="$(dotnet run --project "$WBC" -v q -- "$WBA" Realms/padel.json padel-gateway padel-spa padel-scenarios 2>&1)" && [[ "$WB_OUT" == *"customers (on)"* && "$WB_OUT" == *"keeps the keys of its forms in a volume"* && "$(cat "$WBA/.deploy/registration.txt")" == "on customer" ]] && bash -n "$WBA/.deploy/clients.sh" \
+  && pass "web on the server: its keys out of the container, and the registration closed until Keycloak can send emails" || { echo "$WB_OUT"; fail "web on the server"; }
+web verify >/dev/null && sed -i.bak 's/"Courts"/"Pistas"/' "$WB_DATA" && rm "$WB_DATA.bak" && WB_NO="$(web verify 2>&1 || true)" && web web update >/dev/null && web verify >/dev/null \
+  && [[ "$WB_NO" == *"Padel.Web/diseno/datos.json: no corresponde"* ]] && web web off >/dev/null && ! grep -q "Padel_Web" "$WB_AH" && ! grep -q "Padel.Web" "$WB/Padel.slnx" "$WB/Padel.AppHost/Padel.AppHost.csproj" && [[ -f "$WB_DATA" ]] \
+  && web web on >/dev/null && grep -q "Padel_Web" "$WB_AH" \
+  && pass "web: verify checks its data, off keeps your design, and on brings it back" || { echo "$WB_NO"; fail "web: verify, off and on"; }
+WB_MCP="$(printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_web","arguments":{"on":false}}}' \
+  '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_registration","arguments":{}}}' \
+  | web mcp 2>/dev/null)"
+[[ "$WB_MCP" == *"Se quitaría la web"* && "$WB_MCP" == *"recibe el rol customer"* ]] && grep -q "Padel_Web" "$WB_AH" && pass "web: for the assistants, a plan first" || { echo "$WB_MCP"; fail "web: the assistants"; }
+
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
 GIT=(git -C "$MRG" -c user.email=smoke@stratum -c user.name=smoke -c init.defaultBranch=main -c core.autocrlf=false)
@@ -2525,7 +2568,7 @@ pass "studio lists the services of the system"
 # The layout's CSS doesn't leak into Monaco's widgets (a bare .main hid the names in the suggestions).
 grep -q '\.app > \.main {' <<<"$HOME_HTML" && ! grep -qE '^\s*\.main \{' <<<"$HOME_HTML" \
   && pass "studio: the layout's styles don't reach the editor's suggestions" || fail "studio: a bare .main rule (it hides the names in the editor's suggestions)"
-for p in services events stories changes spec run system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
+for p in services events stories changes spec run access web system/files system/databases templates service entities service/data service/messaging service/files service/code service/build service/spec service/remove apply; do
   [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$STUDIO_PORT/$p")" == 200 ]] || fail "studio: /$p"
 done
 pass "studio pages render"
@@ -2912,6 +2955,14 @@ if [[ $ONLINE == 1 ]]; then
   # 1.7: the permissions, compiled and tested in both architectures, with their gateway.
   for s in bookings players; do quiet dotnet test "$AC/$s" -c Release -v q -nologo && pass "access: $s builds and its tests pass" || fail "access: $s (1.7)"; done
   dotnet build "$AC/Padel.Gateway" -c Release -v q -nologo >/dev/null && pass "access: its gateway builds" || fail "access: the gateway (1.7)"
+  # 1.8: the web in its AppHost (with the server's part), and its code written by the real Lienzo.
+  dotnet build "$WB/Padel.AppHost" -c Release -v q -nologo >/dev/null && pass "web: its AppHost builds, ready for the server" || fail "web: the AppHost (1.8)"
+  if dotnet tool install Lienzo.Cli --version 0.2.0 --tool-path "$WORK/lienzo-real" >/dev/null 2>&1; then
+    PATH="$WORK/lienzo-real:$PATH" "${MSG[@]}" web update --path "$WB" >/dev/null && [[ -f "$WB/Padel.Web/Lienzo/Paginas/Inicio.razor" ]] && dotnet build "$WB/Padel.Web" -c Release -v q -nologo >/dev/null \
+      && pass "web: the code Lienzo writes from the data of the services builds" || fail "web: with Lienzo (1.8)"
+  else
+    echo "  – web with the real Lienzo skipped (Lienzo.Cli 0.2.0 isn't on nuget.org)"
+  fi
   # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
   for s in catalog sales; do quiet dotnet test "$CPW/$s" -c Release -v q -nologo && pass "adopt copy: $s builds and its tests pass" || fail "adopt copy: $s (1.5)"; done
   # 1.3: the rules over a copy, compiled and tested in both architectures.

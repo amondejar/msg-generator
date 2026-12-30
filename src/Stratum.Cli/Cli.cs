@@ -135,6 +135,8 @@ internal static partial class Cli
           stratum backoffice [status] | on | off | repair | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
                                                  Backoffice del sistema (React + Vite) servido por el gateway en /backoffice/
                                                  repair: instala de cero sus paquetes de npm, si se quedaron a medias
+          stratum web [status] | on | off | update | edit  [--path <sistema>]
+                                                 La web pública del sistema: se diseña con Lienzo y la sirve el gateway en /
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
                                                  Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
@@ -148,6 +150,8 @@ internal static partial class Cli
                                                  Servidor de caché del sistema en Aspire (Redis por defecto)
           stratum identity [status] | keycloak | none  [--path <sistema>]
                                                  Proveedor de identidad local (Keycloak) para el BFF y los servicios, en aspire run
+          stratum identity registration on [--role <rol>] | off  [--path <sistema>]
+                                                 Registro de clientes: cada uno crea su cuenta y confirma su correo
           stratum replica list | add <carpeta del publicador> <Entidad> [--fields "Name, Email"]
                         | fields <carpeta del publicador> <Entidad> --fields ... | remove <Publicador>.<Entidad>  [--path] [--dry-run]
                                                  Copia local de una entidad de otro servicio, al día con sus eventos
@@ -288,6 +292,7 @@ internal static partial class Cli
             "github" => GitHub(args[1..], output),
             "scenario" or "scenarios" => Scenarios(args[1..], output),
             "backoffice" => Backoffice(args[1..], output),
+            "web" => WebCommand(args[1..], output),
             "update" => UpdateStratum(args[1..], output),
             "ps" => ListProcesses(args[1..], output),
             "handler" => WriteHandler(args[1..], output),
@@ -2007,7 +2012,7 @@ internal static partial class Cli
                     var updated = definition with { Entities = [.. definition.Entities.Select(e => e.Name == entity.Name ? withSettings : e)] };
                     ServicePlanner.Plan(directory, definition, updated, new GenerationOptions { Team = TeamTemplates.Find(directory) }).Apply();
                     entity = withSettings;
-                    if (BackofficeGenerator.Enabled(root, name))
+                    if (BackofficeGenerator.Enabled(root, name) || WebGenerator.Enabled(root, name))
                     {
                         AspireGenerator.Generate(root, name, AspireGenerator.Discover(root));
                     }
@@ -2020,7 +2025,7 @@ internal static partial class Cli
                 output.WriteLine($"  ocultas: {(shown?.Hidden is { Count: > 0 } h ? string.Join(", ", h) : "ninguna")}");
                 output.WriteLine($"  etiquetas: {(shown?.Labels is { Count: > 0 } l ? string.Join(", ", l.Select(x => $"{x.Key}={x.Value}")) : "las de sus nombres")}");
                 output.WriteLine($"  grupos del formulario: {(shown?.Groups is { Count: > 0 } g ? string.Join("; ", g.Select(x => $"{x.Title}: {string.Join(", ", x.Fields)}")) : "ninguno")}");
-                if (changed && !BackofficeGenerator.Enabled(root, name))
+                if (changed && !BackofficeGenerator.Enabled(root, name) && !WebGenerator.Enabled(root, name))
                 {
                     output.WriteLine("Guardado en su stratum.json; el sistema aún no tiene backoffice: stratum backoffice on.");
                 }
@@ -2605,14 +2610,16 @@ internal static partial class Cli
 
     private static int Identity(string[] args, TextWriter output)
     {
-        const string usage = "Uso: stratum identity [status] | keycloak | none  [--path <carpeta del sistema>]";
+        const string usage = "Uso: stratum identity [status] | keycloak | none | registration [on [--role <rol>] | off]  [--path <carpeta del sistema>]";
         var root = ".";
+        string? role = null;
         var positional = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             switch (args[i])
             {
                 case "--path": root = Value(args, ref i, args[i]); break;
+                case "--role": role = Value(args, ref i, args[i]); break;
                 default:
                     if (args[i].StartsWith('-'))
                     {
@@ -2632,7 +2639,12 @@ internal static partial class Cli
         var name = AspireGenerator.DefaultSystemName(root);
         var services = AspireGenerator.Discover(root);
         var action = positional.Count == 0 ? "status" : positional[0];
-        if (positional.Count > 1 || action is not ("status" or IdentityGenerator.Keycloak or "none" or "off"))
+        if (action == "registration" && positional.Count <= 2)
+        {
+            return RegistrationCommand(root, positional.ElementAtOrDefault(1), role, output);
+        }
+
+        if (positional.Count > 1 || role is not null || action is not ("status" or IdentityGenerator.Keycloak or "none" or "off"))
         {
             throw new StratumException(usage);
         }

@@ -204,6 +204,7 @@ public static partial class IdentityGenerator
         }
 
         Roles(realm, appHostName, [.. services.Select(s => s.Definition)], backofficeRoles ?? []);
+        ApplyRegistration(realm, appHostName, services);
 
         // A user imported without realm roles doesn't get the realm's default ones: without offline_access, the BFF's sign-in
         // (scope offline_access, for its refresh token) fails with "Offline tokens not allowed for the user or client".
@@ -232,7 +233,7 @@ public static partial class IdentityGenerator
     /// <summary>The Keycloak lines of StratumServices.g.cs: the container, and its settings for the gateway and the services with Authentication.</summary>
     internal static string AppHostLines(
         string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, string secret, Func<AspireService, string> variable,
-        Func<AspireService, bool>? isModule = null, Func<AspireService, string?>? serviceSecret = null)
+        Func<AspireService, bool>? isModule = null, Func<AspireService, string?>? serviceSecret = null, string? webVariable = null, bool registration = false)
     {
         var sb = new StringBuilder();
         sb.Append("        // Identity provider for development (\"stratum identity keycloak\"): only with \"aspire run\", from the realm in\n")
@@ -242,6 +243,18 @@ public static partial class IdentityGenerator
           .Append("        {\n")
           .Append($"            var localKeycloak = builder.AddKeycloak(\"keycloak\", {KeycloakPort.ToString(CultureInfo.InvariantCulture)}).WithRealmImport(\"Realms\");\n")
           .Append($"            var keycloakAuthority = ReferenceExpression.Create($\"{{localKeycloak.GetEndpoint(\"http\")}}/realms/{Realm(appHostName)}\");\n");
+        if (registration)
+        {
+            sb.Append(MailLines(appHostName, services));
+        }
+
+        if (gatewayMode == GatewayGenerator.Bff && webVariable is not null)
+        {
+            sb.Append($"            {webVariable}.WaitFor(localKeycloak)   // it knows who is signed in by the token the gateway gives it\n")
+              .Append("                .WithEnvironment(\"Auth__Authority\", keycloakAuthority)\n")
+              .Append("                .WithEnvironment(\"Auth__RequireHttpsMetadata\", \"false\");\n");
+        }
+
         if (gatewayMode == GatewayGenerator.Bff && gatewayVariable is not null)
         {
             sb.Append($"            {gatewayVariable}.WaitFor(localKeycloak)\n")
@@ -292,7 +305,7 @@ public static partial class IdentityGenerator
     /// </summary>
     internal static string ServerLines(
         string appHostName, IReadOnlyList<AspireService> services, string? gatewayMode, string? gatewayVariable, Func<AspireService, string> variable,
-        Func<AspireService, bool>? isModule = null)
+        Func<AspireService, bool>? isModule = null, string? webVariable = null)
     {
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"            // Keycloak at <public address>/auth, from Realms/{Realm(appHostName)}.json with the server's addresses and passwords\n")
@@ -308,6 +321,11 @@ public static partial class IdentityGenerator
           .Append("                .WithEnvironment(\"KC_HTTP_ENABLED\", \"true\")      // http behind Caddy, which puts the HTTPS\n")
           .Append("                .WithEnvironment(\"KC_PROXY_HEADERS\", \"xforwarded\");\n")
           .Append(CultureInfo.InvariantCulture, $"            var serverAuthority = server.Url + \"/auth/realms/{Realm(appHostName)}\";\n");
+        if (gatewayMode == GatewayGenerator.Bff && webVariable is not null)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"            {webVariable}.WaitFor(serverKeycloak).WithEnvironment(\"Auth__Authority\", serverAuthority);\n");
+        }
+
         if (gatewayMode == GatewayGenerator.Bff && gatewayVariable is not null)
         {
             sb.Append(CultureInfo.InvariantCulture, $"            {gatewayVariable}.WaitFor(serverKeycloak)\n")

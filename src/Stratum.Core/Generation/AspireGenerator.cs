@@ -25,6 +25,9 @@ public sealed record AspireResult(string AppHostName, IReadOnlyList<AspireServic
     /// <summary>The system has its backoffice ("stratum backoffice"), served by the gateway at /backoffice/.</summary>
     public bool Backoffice { get; init; }
 
+    /// <summary>The system has its public web ("stratum web"), designed with Lienzo and served by the gateway at /.</summary>
+    public bool Web { get; init; }
+
     /// <summary>The public address of the system's server ("stratum deploy add docker --public-url"), or null.</summary>
     public string? PublicUrl { get; init; }
 
@@ -122,6 +125,9 @@ public static class AspireGenerator
         *.g.md                           linguist-generated=true
         **/Migrations/*.Designer.cs      linguist-generated=true
         **/Migrations/*ModelSnapshot.cs  linguist-generated=true
+        *.Web/Lienzo/**                  linguist-generated=true
+        *.Web/wwwroot/lienzo/**          linguist-generated=true
+        *.Web/diseno/datos.json          linguist-generated=true
 
         """;
 
@@ -340,9 +346,12 @@ public static class AspireGenerator
     /// <param name="publicUrl">The public address of the system's server (Docker), "none" to take it out; null keeps the AppHost's.</param>
     /// <param name="monitoring">Grafana on the system's server (it needs the public address); null keeps the AppHost's.</param>
     /// <param name="backups">The backups of the system's server, <see cref="ServerBackups.Off"/> to take them out; null keeps the AppHost's.</param>
+    /// <param name="web">The public web, designed with Lienzo; null keeps the AppHost's.</param>
+    /// <param name="runLienzo">False: the web's code isn't touched, only its data ("stratum verify", over a copy).</param>
     public static AspireResult Generate(
         string root, string appHostName, IReadOnlyList<AspireService> services, IReadOnlyList<string>? deploy = null, string? gateway = null, string? identity = null,
-        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null, string? publicUrl = null, bool? monitoring = null, ServerBackups? backups = null)
+        bool? monolith = null, IReadOnlyCollection<string>? extracted = null, string? cache = null, bool? backoffice = null, string? publicUrl = null, bool? monitoring = null, ServerBackups? backups = null,
+        bool? web = null, bool runLienzo = true)
     {
         ArgumentNullException.ThrowIfNull(services);
         ServiceName.Validate(appHostName);
@@ -431,6 +440,28 @@ public static class AspireGenerator
             }
         }
 
+        // The public web ("stratum web") is served by the gateway too, and signs in the same way.
+        var withWeb = web ?? WebGenerator.Enabled(root, appHostName);
+        if (withWeb)
+        {
+            if (gateway is null)
+            {
+                gateway = gatewayRequested is not null && gatewayRequested.Trim().ToLowerInvariant() is "" or "none" or "off"
+                    ? throw new StratumException("La web la sirve el gateway, así que no se puede quitar. Primero: stratum web off.")
+                    : identity is not null ? GatewayGenerator.Bff : GatewayGenerator.Proxy;
+            }
+            else if (gateway == GatewayGenerator.Proxy && identity is not null)
+            {
+                throw new StratumException("En la web se inicia sesión a través del gateway en modo BFF, y el gateway está en modo proxy (el frontend manda su propio token). " +
+                                           "Pásalo a BFF con stratum gateway on bff (cambia también cómo inicia sesión tu frontend) o quita la web (stratum web off).");
+            }
+
+            if (web == true && WebData.Shown(services).Count == 0)
+            {
+                throw new StratumException("Todavía no hay entidades con API que enseñar en una web: créalas primero.");
+            }
+        }
+
         // On a server of yours ("stratum deploy add docker --public-url"): Docker, and the gateway as the only public door.
         var publicUrlRequested = publicUrl is not null && publicUrl.Trim().ToLowerInvariant() is not ("" or "none" or "off");
         publicUrl = publicUrl is null ? PublicUrl(root, appHostName)
@@ -515,8 +546,11 @@ public static class AspireGenerator
             }
         }
 
+        // Before anything else is written: the first time it needs Lienzo, and without it the system stays as it was.
+        var webNotes = withWeb ? WebGenerator.Generate(root, appHostName, services, gateway!, identity, runLienzo, created, updated) : [];
+
         var csprojPath = $"{appHost}/{appHost}.csproj";
-        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice, publicUrl, withMonitoring, backups);
+        var csproj = Csproj(root, appHostName, services, deploy, gateway, identity, layout, cache, withBackoffice, publicUrl, withMonitoring, backups, withWeb);
         if (File.Exists(Path.Combine(root, csprojPath)))
         {
             // Services that left the system (removed or moved): their *.Api project references go too.
@@ -528,7 +562,7 @@ public static class AspireGenerator
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var cleaned = System.Text.RegularExpressions.Regex.Replace(
                 existing,
-                "[ \t]*<ProjectReference Include=\"(?<p>[^\"]+\\.(Api|Gateway)\\.csproj)\"\\s*/>[ \t]*\r?\n?",
+                "[ \t]*<ProjectReference Include=\"(?<p>[^\"]+\\.(Api|Gateway|Web)\\.csproj)\"\\s*/>[ \t]*\r?\n?",
                 m => current.Contains(m.Groups["p"].Value) ? m.Value : string.Empty);
 
             // The gateway ("stratum gateway"): its mode in <StratumGateway>.
@@ -538,6 +572,7 @@ public static class AspireGenerator
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumExtracted>[^<]*</StratumExtracted>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumCache>[^<]*</StratumCache>[ \t]*\r?\n?", string.Empty);
             cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumBackoffice>[^<]*</StratumBackoffice>[ \t]*\r?\n?", string.Empty);
+            cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<StratumWeb>[^<]*</StratumWeb>[ \t]*\r?\n?", string.Empty);
             if (!withBackoffice)
             {
                 cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, "[ \t]*<PackageReference Include=\"Aspire\\.Hosting\\.JavaScript\"[^>]*/>[ \t]*\r?\n?", string.Empty);
@@ -552,7 +587,7 @@ public static class AspireGenerator
             }
 
             var extractedValue = asMonolith && outside.Count > 0 ? string.Join(';', outside.Order(StringComparer.Ordinal)) : null;
-            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway), ("StratumCache", cache), ("StratumBackoffice", withBackoffice ? "true" : null) })
+            foreach (var (property, value) in new[] { ("StratumExtracted", extractedValue), ("StratumMonolith", asMonolith ? "true" : null), ("StratumIdentity", identity), ("StratumGateway", gateway), ("StratumCache", cache), ("StratumBackoffice", withBackoffice ? "true" : null), ("StratumWeb", withWeb ? "true" : null) })
             {
                 if (value is not null
                     && System.Text.RegularExpressions.Regex.Match(cleaned, "([ \t]*)<OutputType>Exe</OutputType>(\r?\n)") is { Success: true } exeLine)
@@ -606,7 +641,8 @@ public static class AspireGenerator
                 File.WriteAllText(full, cleaned);
             }
 
-            if (ProjectFileMerger.Merge(full, csproj) || cleaned != existing)
+            ProjectFileMerger.Merge(full, csproj);
+            if (File.ReadAllText(full) != existing)   // some lines go and come back the same
             {
                 updated.Add(csprojPath);
             }
@@ -657,13 +693,19 @@ public static class AspireGenerator
         }
 
         var backofficeRoles = withBackoffice ? WorkspaceFile.Load(root).BackofficeRoles : null;
-        var notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout, withBackoffice, backofficeRoles);
+        IReadOnlyList<string> notes = gateway is null ? [] : GatewayGenerator.Generate(root, appHostName, services, gateway, created, updated, layout, withBackoffice, backofficeRoles);
         if (withBackoffice)
         {
             BackofficeGenerator.Generate(root, appHostName, services, gateway!, created, updated);
         }
 
+        notes = [.. notes, .. webNotes];
         var secret = identity is null ? null : IdentityGenerator.Generate(root, appHostName, services, created, updated, backofficeRoles);
+        if (identity is not null)
+        {
+            notes = [.. notes, .. IdentityGenerator.RegistrationNotes(root, appHostName, services, withBackoffice)];
+        }
+
         CreateOnce(".gitattributes", GitAttributes);
         if (publicUrl is not null)
         {
@@ -715,15 +757,15 @@ public static class AspireGenerator
         }
 
         Overwrite($"{appHost}/StratumServices.g.cs", StratumServices(services, appHostName, deploy, gateway, secret, layout, cache, withBackoffice, publicUrl, withMonitoring, backups,
-            service => IdentityGenerator.ServiceSecret(root, appHostName, service)));
+            service => IdentityGenerator.ServiceSecret(root, appHostName, service), withWeb, identity is not null && IdentityGenerator.Registration(root, appHostName) is not null));
         if (EnsureGlobalJson(root))
         {
             created.Add("global.json");
         }
 
-        Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName)));
+        Overwrite($"{appHostName}.slnx", Solution(root, appHost, services, gateway is null ? null : GatewayGenerator.ProjectName(appHostName), withWeb ? WebGenerator.ProjectName(appHostName) : null));
 
-        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Notes = notes, PublicUrl = publicUrl, Monitoring = withMonitoring, Backups = backups, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
+        return new AspireResult(appHost, services, created, updated) { Gateway = gateway, Identity = identity, Backoffice = withBackoffice, Web = withWeb, Notes = notes, PublicUrl = publicUrl, Monitoring = withMonitoring, Backups = backups, Monolith = asMonolith, Extracted = layout?.Extracted ?? new HashSet<string>() };
     }
 
     /// <summary>
@@ -745,7 +787,7 @@ public static class AspireGenerator
     }
 
     private static string Csproj(string root, string name, IReadOnlyList<AspireService> services, IReadOnlyList<string> deploy, string? gateway, string? identity, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null)
+        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null, bool web = false)
     {
         var monolith = layout?.InProcessEvents(services) == true;   // no broker: the events stay inside the process
         var providers = services.Select(s => s.Definition.Persistence?.Provider).Where(p => p is not null).Distinct().ToList();
@@ -809,7 +851,8 @@ public static class AspireGenerator
             + (layout is { Extracted.Count: > 0 } ? $"    <StratumExtracted>{string.Join(';', layout.Extracted.Order(StringComparer.Ordinal))}</StratumExtracted>\n" : string.Empty)
             + (identity is null ? string.Empty : $"    <StratumIdentity>{identity}</StratumIdentity>\n")
             + (cache is null ? string.Empty : $"    <StratumCache>{cache}</StratumCache>\n")
-            + (backoffice ? "    <StratumBackoffice>true</StratumBackoffice>\n" : string.Empty);
+            + (backoffice ? "    <StratumBackoffice>true</StratumBackoffice>\n" : string.Empty)
+            + (web ? "    <StratumWeb>true</StratumWeb>\n" : string.Empty);
         if (backoffice)
         {
             packages.Append($"    <PackageReference Include=\"Aspire.Hosting.JavaScript\" Version=\"{AspireVersion}\" />\n");
@@ -822,6 +865,11 @@ public static class AspireGenerator
         {
             var project = GatewayGenerator.ProjectName(name);
             projects += $"    <ProjectReference Include=\"..\\{project}\\{project}.csproj\" />\n";
+        }
+
+        if (web)
+        {
+            projects += $"    <ProjectReference Include=\"..\\{WebGenerator.ProjectName(name)}\\{WebGenerator.ProjectName(name)}.csproj\" />\n";
         }
 
         return $"""
@@ -877,7 +925,8 @@ public static class AspireGenerator
     }
 
     private static string StratumServices(IReadOnlyList<AspireService> services, string appHostName, IReadOnlyList<string> deploy, string? gateway, string? identitySecret, MonolithLayout? layout = null, string? cache = null,
-        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null, Func<AspireService, string?>? serviceSecret = null)
+        bool backoffice = false, string? publicUrl = null, bool monitoring = false, ServerBackups? backups = null, Func<AspireService, string?>? serviceSecret = null,
+        bool web = false, bool registration = false)
     {
         var monolith = layout is not null;
         var noBroker = layout?.InProcessEvents(services) == true;   // the events stay inside the process
@@ -900,7 +949,9 @@ public static class AspireGenerator
                 body.Append("        if (deploy == StratumDeploy.Docker)\n        {\n");
                 if (publicUrl is null)
                 {
-                    body.Append("            builder.AddDockerComposeEnvironment(\"compose\");   // aspire deploy: docker compose up (aspire publish: only the files)\n");
+                    body.Append(web
+                        ? $"            builder.AddDockerComposeEnvironment(\"compose\")   // aspire deploy: docker compose up (aspire publish: only the files)\n                .ConfigureComposeFile({KeepWebKeys(appHostName, services)});\n"
+                        : "            builder.AddDockerComposeEnvironment(\"compose\");   // aspire deploy: docker compose up (aspire publish: only the files)\n");
                 }
                 else
                 {
@@ -908,6 +959,7 @@ public static class AspireGenerator
                         .Append(System.Globalization.CultureInfo.InvariantCulture, $"            server = new StratumServer(builder, \"{publicUrl}\");\n")
                         .Append("            builder.AddDockerComposeEnvironment(\"compose\")\n")
                         .Append("                .WithDashboard(dashboard => dashboard.WithHostPort(18888))   // on the server only: ssh -L 18888:localhost:18888\n")
+                        .Append(web ? $"                .ConfigureComposeFile({KeepWebKeys(appHostName, services)})\n" : string.Empty)
                         .Append("                .ConfigureComposeFile(server.Lockdown);\n");
                 }
 
@@ -1152,6 +1204,11 @@ public static class AspireGenerator
                 body.Append(BackofficeGenerator.AppHostLines(appHostName, services, "systemGateway", deploy.Count > 0));
             }
 
+            if (web)
+            {
+                body.Append(WebGenerator.AppHostLines(appHostName, services, "systemGateway", Variable, IsModule));
+            }
+
             if (replicaReferences.Count > 0 && monolith)
             {
                 body.Append(string.Concat(replicaReferences)).Append('\n');   // after the gateway: they may need its address
@@ -1159,16 +1216,22 @@ public static class AspireGenerator
             properties += $"\n\n    /// <summary>The gateway (YARP): e.g. .WithEnvironment(\"Gateway__Frontend__Url\", ...) or the OIDC settings of the BFF.</summary>\n" +
                           $"    public required IResourceBuilder<ProjectResource> {property} {{ get; init; }}";
             assignments += $"\n            {property} = systemGateway,";
+            if (web)
+            {
+                property = services.Any(s => Property(s) == "Web") ? "SystemWeb" : "Web";
+                properties += $"\n\n    /// <summary>The public web (\"stratum web\").</summary>\n    public required IResourceBuilder<ProjectResource> {property} {{ get; init; }}";
+                assignments += $"\n            {property} = systemWeb,";
+            }
         }
 
         if (identitySecret is not null)
         {
-            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule, serviceSecret));
+            body.Append(IdentityGenerator.AppHostLines(appHostName, services, gateway, gateway is null ? null : "systemGateway", identitySecret, Variable, IsModule, serviceSecret, web ? "systemWeb" : null, registration));
         }
 
         if (publicUrl is not null && gateway is not null)
         {
-            body.Append(ServerDeploy.AppHostLines(appHostName, services, identitySecret is null ? null : IdentityGenerator.Keycloak, gateway, "systemGateway", Variable, IsModule, monitoring, backups));
+            body.Append(ServerDeploy.AppHostLines(appHostName, services, identitySecret is null ? null : IdentityGenerator.Keycloak, gateway, "systemGateway", Variable, IsModule, monitoring, backups, web ? "systemWeb" : null));
         }
 
         return $$"""
@@ -1195,11 +1258,14 @@ public static class AspireGenerator
             {
             {{properties}}
             }
-            {{(deploy.Count == 0 ? string.Empty : DeployHelper(deploy, backoffice))}}{{(publicUrl is null || gateway is null ? string.Empty : ServerDeploy.Helper(publicUrl))}}
+            {{(deploy.Count == 0 ? string.Empty : DeployHelper(deploy, backoffice, web && deploy.Contains(DeployDocker)))}}{{(publicUrl is null || gateway is null ? string.Empty : ServerDeploy.Helper(publicUrl))}}
             """;
     }
 
-    private static string DeployHelper(IReadOnlyList<string> deploy, bool backoffice = false) => $$"""
+    private static string KeepWebKeys(string appHostName, IReadOnlyList<AspireService> services) =>
+        $"compose => StratumDeploy.KeepWebKeys(compose, \"{WebGenerator.ResourceName(appHostName, services)}\", \"{WebGenerator.KeysVolume(appHostName)}\")";
+
+    private static string DeployHelper(IReadOnlyList<string> deploy, bool backoffice = false, bool webKeys = false) => $$"""
 
         /// <summary>
         /// Where "aspire publish" and "aspire deploy" take the system: the STRATUM_DEPLOY variable
@@ -1226,7 +1292,7 @@ public static class AspireGenerator
                 return Targets.Contains(target)
                     ? target
                     : throw new InvalidOperationException($"STRATUM_DEPLOY = '{target}': este sistema despliega en {string.Join(" o ", Targets)} (stratum deploy add para otro).");
-            }{{(backoffice ? BuildBackofficeHelper : string.Empty)}}
+            }{{(backoffice ? BuildBackofficeHelper : string.Empty)}}{{(webKeys ? KeepWebKeysHelper : string.Empty)}}
         }
 
         """;
@@ -1280,13 +1346,37 @@ public static class AspireGenerator
             }
         """;
 
-    private static string Solution(string root, string appHost, IReadOnlyList<AspireService> services, string? gatewayProject)
+    /// <summary>StratumDeploy.KeepWebKeys: the web's keys in a volume, not in its container.</summary>
+    private const string KeepWebKeysHelper = """
+
+
+            /// <summary>
+            /// The web protects its forms with keys that live in the home of its container's user. They go in a volume: each deployment makes a
+            /// new container, and with new keys the forms somebody had open would be refused.
+            /// </summary>
+            public static void KeepWebKeys(global::Aspire.Hosting.Docker.Resources.ComposeFile compose, string web, string volume)
+            {
+                ArgumentNullException.ThrowIfNull(compose);
+                if (compose.Services.TryGetValue(web, out var service))
+                {
+                    service.AddVolume(new() { Name = volume, Type = "volume", Source = volume, Target = "/home/app", ReadOnly = false });
+                    compose.AddVolume(new() { Name = volume, Driver = "local" });
+                }
+            }
+        """;
+
+    private static string Solution(string root, string appHost, IReadOnlyList<AspireService> services, string? gatewayProject, string? webProject = null)
     {
         var sb = new StringBuilder("<Solution>\n");
         sb.Append($"  <Project Path=\"{appHost}/{appHost}.csproj\" />\n");
         if (gatewayProject is not null)
         {
             sb.Append($"  <Project Path=\"{gatewayProject}/{gatewayProject}.csproj\" />\n");
+        }
+
+        if (webProject is not null)
+        {
+            sb.Append($"  <Project Path=\"{webProject}/{webProject}.csproj\" />\n");
         }
 
         foreach (var service in services)

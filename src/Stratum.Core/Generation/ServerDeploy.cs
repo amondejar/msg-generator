@@ -215,14 +215,14 @@ public static class ServerDeploy
 
     /// <summary>Its lines in AddStratumServices, after the gateway's: Keycloak (with identity), Caddy and the gateway behind it.</summary>
     internal static string AppHostLines(string appHostName, IReadOnlyList<AspireService> services, string? identity, string? gatewayMode, string gatewayVariable,
-        Func<AspireService, string> variable, Func<AspireService, bool>? isModule, bool monitoring = false, ServerBackups? backups = null)
+        Func<AspireService, string> variable, Func<AspireService, bool>? isModule, bool monitoring = false, ServerBackups? backups = null, string? webVariable = null)
     {
         var sb = new StringBuilder();
         sb.Append("        // On the server (\"stratum deploy add docker --public-url\"): see StratumServer.\n")
           .Append("        if (server is not null)\n        {\n");
         if (identity == IdentityGenerator.Keycloak)
         {
-            sb.Append(IdentityGenerator.ServerLines(appHostName, services, gatewayMode, gatewayVariable, variable, isModule));
+            sb.Append(IdentityGenerator.ServerLines(appHostName, services, gatewayMode, gatewayVariable, variable, isModule, webVariable));
         }
 
         if (monitoring)
@@ -305,6 +305,37 @@ public static class ServerDeploy
               done
               echo "Keycloak: rol $role creado${given:+ y dado a$given}. Dáselo a quien le toque: /auth/admin, Users, Role mapping."
             done' < "$here/roles.txt"
+        fi
+        # Customers that register (stratum identity registration): open once Keycloak can send emails, that is how they prove their address.
+        # "Email as username" stays as it is there: turned on, whoever already had an account would lose their user name.
+        if [[ -s "$here/registration.txt" ]]; then
+          docker exec -i "$keycloak" bash -c '
+            set -e
+            admin=/opt/keycloak/bin/kcadm.sh; session=/tmp/stratum-$$
+            trap "rm -f $session" EXIT
+            KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" "$admin" config credentials --config "$session" --server "http://localhost:8080${KC_HTTP_RELATIVE_PATH:-}" --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME" 2>/dev/null </dev/null \
+              || { echo "Keycloak no deja entrar a su administrador (¿le has cambiado la contraseña?)." >&2; exit 1; }
+            read -r wanted role || true
+            now="$("$admin" get realms/REALM --config "$session" --fields registrationAllowed,verifyEmail,internationalizationEnabled,"smtpServer(host)" 2>/dev/null </dev/null | tr -d " \n")"
+            if [ "$wanted" != on ]; then
+              case "$now" in *"\"registrationAllowed\":true"*)
+                "$admin" update realms/REALM --config "$session" -s registrationAllowed=false >/dev/null </dev/null
+                echo "Keycloak: registro cerrado. Quien ya se registró sigue teniendo su cuenta.";;
+              esac
+              exit 0
+            fi
+            case "$now" in *"\"host\":\""?*) ;; *)
+              echo "Keycloak: el registro sigue cerrado, falta el correo de salida. Ponlo en /auth/admin (realm REALM, Realm settings, Email) y vuelve a desplegar o ejecuta: bash .deploy/clients.sh"
+              exit 0;;
+            esac
+            if [ -n "$role" ]; then "$admin" add-roles --config "$session" -r REALM --rname default-roles-REALM --rolename "$role" >/dev/null 2>&1 </dev/null || { echo "Keycloak: el registro sigue cerrado, no se ha podido dar el rol $role a quien se registre." >&2; exit 1; }; fi
+            case "$now" in *"\"internationalizationEnabled\":true"*) ;; *)
+              "$admin" update realms/REALM --config "$session" -s internationalizationEnabled=true -s "supportedLocales=[\"es\",\"en\"]" -s defaultLocale=es >/dev/null </dev/null;;
+            esac
+            case "$now" in *"\"registrationAllowed\":true"*"\"verifyEmail\":true"*|*"\"verifyEmail\":true"*"\"registrationAllowed\":true"*) ;; *)
+              "$admin" update realms/REALM --config "$session" -s registrationAllowed=true -s verifyEmail=true -s resetPasswordAllowed=true >/dev/null </dev/null
+              echo "Keycloak: registro abierto${role:+, con el rol $role}. A quien entre con un correo sin comprobar, Keycloak le pedirá que lo confirme.";;
+            esac' < "$here/registration.txt"
         fi
         shopt -s nullglob
         for file in "$here"/clients/*.json; do
@@ -409,6 +440,7 @@ public static class ServerDeploy
                 var realm = global::System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path)) as global::System.Text.Json.Nodes.JsonObject
                             ?? throw new InvalidOperationException($"{realmFile} no es un objeto JSON.");
                 realm["sslRequired"] = "external";
+                Registration(realm);
                 var services = new global::System.Collections.Generic.List<global::System.Text.Json.Nodes.JsonObject>();
                 foreach (var client in (realm["clients"] as global::System.Text.Json.Nodes.JsonArray ?? []).OfType<global::System.Text.Json.Nodes.JsonObject>())
                 {
@@ -457,13 +489,37 @@ public static class ServerDeploy
                 return Path.Combine("{{StateFolder}}", "realm");
             }
 
+            /// <summary>
+            /// Customers that register ("stratum identity registration"): the realm goes in closed, and clients.sh opens it once Keycloak has
+            /// where to send its emails (its console: Realm settings, Email). Without them nobody could prove their address.
+            /// </summary>
+            private void Registration(global::System.Text.Json.Nodes.JsonObject realm)
+            {
+                var file = Path.Combine(state, "registration.txt");
+                File.Delete(file);
+                var attributes = realm["attributes"] as global::System.Text.Json.Nodes.JsonObject;
+                if (attributes?["{{IdentityGenerator.RegistrationAttribute}}"]?.GetValue<string>() is not { } wanted)
+                {
+                    return;   // yours: as the realm's file says
+                }
+
+                File.WriteAllText(file, $"{wanted} {attributes["{{IdentityGenerator.RegistrationRoleAttribute}}"]?.GetValue<string>()}".TrimEnd() + "\n");
+                if (realm["smtpServer"]?["from"]?.GetValue<string>()?.EndsWith(".test", StringComparison.Ordinal) == true)
+                {
+                    realm.Remove("smtpServer");   // the inbox of "aspire run"
+                }
+
+                realm["registrationAllowed"] = false;
+                realm["verifyEmail"] = false;
+            }
+
             /// <summary>"employee demo ana": each role of the realm and the users that have it there.</summary>
             private static global::System.Collections.Generic.List<string> Roles(global::System.Text.Json.Nodes.JsonObject realm)
             {
                 var users = (realm["users"] as global::System.Text.Json.Nodes.JsonArray ?? []).OfType<global::System.Text.Json.Nodes.JsonObject>().ToList();
                 return [.. ((realm["roles"] as global::System.Text.Json.Nodes.JsonObject)?["realm"] as global::System.Text.Json.Nodes.JsonArray ?? [])
                     .OfType<global::System.Text.Json.Nodes.JsonObject>().Select(r => r["name"]?.GetValue<string>()).OfType<string>()
-                    .Where(role => role.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-'))
+                    .Where(role => role.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-') && role is not ("offline_access" or "uma_authorization") && !role.StartsWith("default-roles-", StringComparison.Ordinal))
                     .Select(role => string.Join(' ', users
                         .Where(u => (u["realmRoles"] as global::System.Text.Json.Nodes.JsonArray ?? []).Any(r => r?.GetValue<string>() == role))
                         .Select(u => u["username"]?.GetValue<string>()).OfType<string>().Prepend(role)))];
@@ -484,7 +540,7 @@ public static class ServerDeploy
                 var script = Path.Combine(state, "clients.sh");
                 File.Delete(script);
                 File.WriteAllText(Path.Combine(state, "roles.txt"), string.Concat(roles.Select(r => r + "\n")));
-                if (clients.Count == 0 && roles.Count == 0)
+                if (clients.Count == 0 && roles.Count == 0 && !File.Exists(Path.Combine(state, "registration.txt")))
                 {
                     return;
                 }

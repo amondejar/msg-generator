@@ -48,12 +48,32 @@ if (own.Count > 0)
 }
 
 // The roles of the permissions (stratum access), with the users that have each one in the realm: clients.sh makes the ones that aren't there.
-var roles = ((realm["roles"] as JsonObject)?["realm"] as JsonArray ?? []).OfType<JsonObject>().Select(r => r["name"]!.GetValue<string>()).ToList();
+var roles = ((realm["roles"] as JsonObject)?["realm"] as JsonArray ?? []).OfType<JsonObject>().Select(r => r["name"]!.GetValue<string>())
+    .Where(r => r is not ("offline_access" or "uma_authorization") && !r.StartsWith("default-roles-", StringComparison.Ordinal)).ToList();   // Keycloak's own
 var listed = File.ReadAllLines(Path.Combine(appHost, ".deploy", "roles.txt"));
 Check(listed.Select(l => l.Split(' ')[0]).SequenceEqual(roles) && (roles.Count == 0 || File.Exists(script))
       && realm["users"]!.AsArray().OfType<JsonObject>().All(u => (u["realmRoles"] as JsonArray ?? []).Select(r => r!.GetValue<string>()).Where(roles.Contains)
           .All(r => listed.Single(l => l.Split(' ')[0] == r).Split(' ').Skip(1).Contains(u["username"]!.GetValue<string>()))),
     $"the roles of the permissions ({roles.Count}) and who has them, for a Keycloak that is already running");
+
+// Customers that register (stratum identity registration): the realm goes in closed, without the local inbox, and clients.sh opens it.
+var wanted = (JsonNode.Parse(File.ReadAllText(Path.Combine(appHost, realmFile)))!["attributes"] as JsonObject)?["stratum.registration"]?.GetValue<string>();
+var registration = Path.Combine(appHost, ".deploy", "registration.txt");
+Check(wanted is null
+        ? !File.Exists(registration)
+        : File.ReadAllText(registration).StartsWith(wanted, StringComparison.Ordinal) && realm["registrationAllowed"]!.GetValue<bool>() == false && realm["verifyEmail"]!.GetValue<bool>() == false
+          && realm["smtpServer"] is null && File.ReadAllText(script).Contains("registration.txt", StringComparison.Ordinal),
+    $"the registration of customers ({wanted ?? "never touched"}) waits for Keycloak to have where to send its emails");
+
+// The web's keys (stratum web): out of its container.
+if (typeof(StratumDeploy).GetMethod("KeepWebKeys") is { } keep)
+{
+    var web = new ComposeFile();
+    web.Services["web"] = new Service();
+    keep.Invoke(null, [web, "web", "x-web-keys"]);
+    keep.Invoke(null, [new ComposeFile(), "web", "x-web-keys"]);   // published without it: nothing to do
+    Check(web.Services["web"].Volumes.Single() is { Type: "volume", Source: "x-web-keys", Target: "/home/app" } && web.Volumes.ContainsKey("x-web-keys"), "the web keeps the keys of its forms in a volume");
+}
 
 var admin = server.Secret("keycloak-admin");
 var again = new StratumServer(builder, "https://1-2-3-4.sslip.io");

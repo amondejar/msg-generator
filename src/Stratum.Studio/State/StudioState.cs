@@ -854,13 +854,36 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         return result;
     }
 
+    /// <summary>The system has a public web (the AppHost's StratumWeb), designed with Lienzo.</summary>
+    public bool HasWeb =>
+        ExistingAppHost is { } appHost && WebGenerator.Enabled(Workspace, appHost[..^".AppHost".Length]);
+
+    /// <summary>Adds the public web (and the gateway it needs) or takes it out of the AppHost (its folder stays).</summary>
+    public AspireResult SetWeb(bool on)
+    {
+        var result = AspireGenerator.Generate(Workspace, AspireGenerator.DefaultSystemName(Workspace), [.. AspireGenerator.Discover(Workspace)], web: on);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
+    /// <summary>Whether customers can make their own account, and the role they get.</summary>
+    public AspireResult SetRegistration(bool open, string? role)
+    {
+        var result = IdentityGenerator.SetRegistration(Workspace, AspireGenerator.DefaultSystemName(Workspace), open, role);
+        Reload();
+        Changed?.Invoke();
+        return result;
+    }
+
     /// <summary>
-    /// After applying a service: the backoffice's generated files (its model, its API) follow the change. Nothing when the
-    /// system has no backoffice; a problem is reported, never thrown (the service is already written).
+    /// After applying a service: the backoffice's generated files (its model, its API) and the web's data follow the change. Nothing when the
+    /// system has neither; a problem is reported, never thrown (the service is already written).
     /// </summary>
     private string? RefreshBackoffice()
     {
-        if (!HasBackoffice)
+        var web = HasWeb;
+        if (!HasBackoffice && !web)
         {
             return null;
         }
@@ -870,11 +893,17 @@ public sealed class StudioState(StudioOptions options) : IDisposable
             var name = ExistingAppHost![..^".AppHost".Length];
             var result = AspireGenerator.Generate(Workspace, name, [.. AspireGenerator.Discover(Workspace)]);
             var touched = result.Created.Concat(result.Updated).Count(f => f.Contains("/src/stratum/", StringComparison.Ordinal));
-            return touched == 0 ? null : L($" · backoffice al día ({touched} archivo(s))", $" · backoffice up to date ({touched} file(s))");
+            var said = touched == 0 ? null : L($" · backoffice al día ({touched} archivo(s))", $" · backoffice up to date ({touched} file(s))");
+            if (web && result.Notes.FirstOrDefault(n => n.Contains("web", StringComparison.Ordinal)) is { } pending)
+            {
+                return said + " · ⚠ " + pending;
+            }
+
+            return web && result.Updated.Contains(WebGenerator.DataFile(name)) ? said + L(" · datos de la web al día", " · the website's data up to date") : said;
         }
         catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
         {
-            return L($" · ⚠ el backoffice no se ha regenerado: {e.Message}", $" · ⚠ the backoffice wasn't regenerated: {e.Message}");
+            return L($" · ⚠ el sistema (backoffice, web) no se ha puesto al día: {e.Message}", $" · ⚠ the system (back office, website) wasn't brought up to date: {e.Message}");
         }
     }
 

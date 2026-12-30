@@ -379,7 +379,7 @@ public static partial class BackofficeGenerator
     /// <summary>The name in the API's JSON (camelCase, as System.Text.Json writes it).</summary>
     public static string JsonName(string property) => JsonNamingPolicy.CamelCase.ConvertName(property);
 
-    private static string Label(BackofficeSettings? settings, string name, string fallback) =>
+    internal static string Label(BackofficeSettings? settings, string name, string fallback) =>
         settings?.Labels is { } labels && labels.TryGetValue(name, out var label) && !string.IsNullOrWhiteSpace(label) ? label : fallback;
 
     /// <summary>"TagIds" → "Tags".</summary>

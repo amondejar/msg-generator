@@ -332,7 +332,7 @@ public static partial class GatewayGenerator
     }
 
     /// <summary>StratumKit.* packages of an older version → this one (never down).</summary>
-    private static string StratumPackageVersions(string csproj)
+    internal static string StratumPackageVersions(string csproj)
     {
         // 0.45–0.47 wrote the new version next to the old one without the closing quote (Version="0.47.00.45.0 />): repaired.
         var repaired = Regex.Replace(csproj,
@@ -346,7 +346,7 @@ public static partial class GatewayGenerator
                 : m.Value);
     }
 
-    private static void Write(string path, string relative, string content, List<string> created, List<string> updated, bool overwrite)
+    internal static void Write(string path, string relative, string content, List<string> created, List<string> updated, bool overwrite)
     {
         var existed = File.Exists(path);
         if (existed && (!overwrite || File.ReadAllText(path) == content))

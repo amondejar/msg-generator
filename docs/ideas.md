@@ -1,7 +1,7 @@
 # Ideas para siguientes versiones
 
 Lo que podría hacer Stratum más atractivo para desarrolladores y arquitectos. No es un compromiso: cuando una idea se decide,
-pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 29/12/2026.
+pasa al roadmap de la guía (`guia.md`) con su versión. Última revisión: 30/12/2026.
 
 **La idea de fondo:** la IA (o la persona) propone; Stratum genera lo repetitivo siempre igual y **comprueba** el resultado.
 Cada idea nueva debería reforzar eso. Si solo añade opciones, espera.
@@ -20,12 +20,12 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 - **Leer un sistema que ya existe** y **copiar uno de sus servicios**: en la 1.4 y la 1.5 (`stratum adopt`).
 - **I6 Procesos entre servicios** e **I26 servicios que se identifican entre ellos**: en la 1.6 (`stratum process`, y un cliente de Keycloak por servicio).
 - **I29 Permisos**: roles por acción, solo lo suyo y lecturas públicas: en la 1.7 (`stratum access`).
+- **I30 Una web pública con [Lienzo](https://github.com/amondejar/lienzo-generator)** y el registro de clientes: en la 1.8 (`stratum web`).
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
-| I30 | **Una web pública con Lienzo** (`stratum web`): `<Sistema>.Web` en `/`, diseñada con [Lienzo](https://github.com/amondejar/lienzo-generator), que recibe de Stratum entidades, reglas y operaciones. Los permisos ya están (1.7); falta Lienzo 0.2 (páginas sin conexión permanente, varias páginas y bloques de datos). Con ella, el registro de clientes en Keycloak y las claves de la web fuera del contenedor. Prueba hecha: [web-publica.md](pruebas/web-publica.md). | Los dos | L |
 | I28 | **Convivir mientras se cambia**: pasar los datos de la base original a la copia, que las dos escuchen los mismos eventos y que el gateway mande cada ruta a la vieja o a la nueva. Lo siguiente a la copia (1.5). | Los dos | L |
 | I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 

@@ -207,7 +207,7 @@ try {
   await openStudio();
 
   await step("every page opens, without errors and answering", async () => {
-    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "processes", "access", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
+    for (const path of ["", "services", "events", "changes", "stories", "spec", "run", "templates", "traces", "designer", "processes", "access", "web", "system/databases", "system/files", "system/github", "system/deploy", "system/check", "system/scenarios", "system/adopt"]) {
       const response = await page.goto(base + path);
       check(response.ok(), `/${path} answers ${response.status()}`);
       if (await page.locator("script[src*='blazor.web']").count() > 0) await ready(page); else await sleep(700);   // the traces and the designer are pages of their own

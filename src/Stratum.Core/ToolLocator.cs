@@ -1,7 +1,7 @@
 namespace Stratum.Core;
 
 /// <summary>
-/// Finds the command-line tools Stratum runs (git, gh, docker, podman, copilot) even when the PATH of this process
+/// Finds the command-line tools Stratum runs (git, gh, docker, podman, copilot, lienzo) even when the PATH of this process
 /// doesn't have them: a tool installed after the Studio, the MCP or its AI client started (winget changes the PATH
 /// only for the processes that start later), or one whose folder never made it to the PATH.
 /// </summary>
@@ -84,6 +84,12 @@ public static class ToolLocator
                 yield return "/usr/share/dotnet";
                 yield return "/usr/lib/dotnet";
             }
+        }
+
+        if (name == "lienzo")
+        {
+            // A global tool of .NET, like Stratum itself.
+            yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".dotnet", "tools");
         }
 
         if (OperatingSystem.IsWindows())
