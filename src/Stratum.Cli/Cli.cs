@@ -135,8 +135,9 @@ internal static partial class Cli
           stratum backoffice [status] | on | off | repair | entity <Entidad> [--display P] [--columns "..."] [--hide "..."] [--label "P=Texto"] [--groups "Título: a, b; ..."] [--reset]  [--path <sistema>]
                                                  Backoffice del sistema (React + Vite) servido por el gateway en /backoffice/
                                                  repair: instala de cero sus paquetes de npm, si se quedaron a medias
-          stratum web [status] | on | off | update | edit  [--path <sistema>]
+          stratum web [status] | on | off | update | pages [add [<Entidad>...]] | edit  [--path <sistema>]
                                                  La web pública del sistema: se diseña con Lienzo y la sirve el gateway en /
+                                                 pages: las páginas que tiene, qué les falta y las que propone según los permisos
           stratum scenario list | check [nombre] | run [nombre...] [--report junit.xml] | new "<nombre>"  [--path <sistema>]
                                                  Escenarios: flujos de negocio de punta a punta contra el sistema arrancado
           stratum github check | detect | connect | repos | link <usuario/repo> | status | publish [--owner <usuario|org>] [--layout system|service] [--public] [--yes]
@@ -1983,7 +1984,7 @@ internal static partial class Cli
                         var key = label[..equals].Trim();
                         key = key.Equals(entity.Name, StringComparison.OrdinalIgnoreCase) ? entity.Name
                             : key.Equals(entity.Plural, StringComparison.OrdinalIgnoreCase) ? entity.Plural
-                            : Property(key, "--label");
+                            : LabelKey(service.Definition, entity, key) ?? Property(key, "--label");
                         var text = label[(equals + 1)..].Trim();
                         if (text.Length == 0)
                         {
@@ -2036,6 +2037,22 @@ internal static partial class Cli
             default:
                 throw new StratumException(usage);
         }
+    }
+
+    /// <summary>"confirm" → "Confirm" (an operation), "status.pending" → "Status.Pending" (a value of its enumeration); null: neither.</summary>
+    private static string? LabelKey(ServiceDefinition definition, EntityDefinition entity, string text)
+    {
+        var dot = text.IndexOf('.', StringComparison.Ordinal);
+        if (dot <= 0)
+        {
+            return entity.Properties.Any(p => p.Name.Equals(text, StringComparison.OrdinalIgnoreCase)) ? null
+                : (entity.Operations ?? []).FirstOrDefault(o => o.Name.Equals(text, StringComparison.OrdinalIgnoreCase))?.Name;
+        }
+
+        var property = entity.Properties.FirstOrDefault(p => p.Name.Equals(text[..dot].Trim(), StringComparison.OrdinalIgnoreCase));
+        var values = property?.Enum is { } name ? definition.Enums?.FirstOrDefault(e => e.Name == name)?.Values : null;
+        return values?.FirstOrDefault(v => v.Equals(text[(dot + 1)..].Trim(), StringComparison.OrdinalIgnoreCase)) is { } value ? $"{property!.Name}.{value}"
+            : throw new StratumException($"--label \"Propiedad.Valor=Texto\" es para los valores de una enumeración, y {entity.Name} no tiene {text}.{(values is null ? string.Empty : $" Los de {property!.Name}: {string.Join(", ", values)}.")}");
     }
 
     private static (AspireService Service, EntityDefinition Entity) FindBackofficeEntity(IReadOnlyList<AspireService> services, string text)

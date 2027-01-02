@@ -856,7 +856,7 @@ public sealed class StudioState(StudioOptions options) : IDisposable
 
     /// <summary>The system has a public web (the AppHost's StratumWeb), designed with Lienzo.</summary>
     public bool HasWeb =>
-        ExistingAppHost is { } appHost && WebGenerator.Enabled(Workspace, appHost[..^".AppHost".Length]);
+        ExistingAppHost is { } appHost && appHost[..^".AppHost".Length] is var system && WebGenerator.Enabled(Workspace, system) && Directory.Exists(Path.Combine(Workspace, WebGenerator.ProjectName(system)));
 
     /// <summary>Adds the public web (and the gateway it needs) or takes it out of the AppHost (its folder stays).</summary>
     public AspireResult SetWeb(bool on)
@@ -865,6 +865,32 @@ public sealed class StudioState(StudioOptions options) : IDisposable
         Reload();
         Changed?.Invoke();
         return result;
+    }
+
+    /// <summary>Makes the pages chosen in the assistant, with their names (the labels of each entity).</summary>
+    public WebPagesResult CreatePages(WebHome home, IReadOnlyList<WebPageChoice> choices)
+    {
+        if (Dirty && Current is { } open)
+        {
+            throw new StratumException(L($"Tienes cambios sin aplicar en {open.Name}. Aplícalos o descártalos antes: las páginas se hacen con lo que hay en tus servicios.", $"You have changes to apply in {open.Name}. Apply or discard them first: the pages are made with what your services have."));
+        }
+
+        lastOwnWrite = DateTimeOffset.UtcNow;
+        try
+        {
+            return WebPages.Create(Workspace, AspireGenerator.DefaultSystemName(Workspace), home, choices);
+        }
+        finally
+        {
+            lastOwnWrite = DateTimeOffset.UtcNow;
+            Reload();
+            if (Current is { IsNew: false } current && Services.FirstOrDefault(s => s.Directory == current.Directory) is { } reopened)
+            {
+                Open(reopened);
+            }
+
+            Changed?.Invoke();
+        }
     }
 
     /// <summary>Whether customers can make their own account, and the role they get.</summary>

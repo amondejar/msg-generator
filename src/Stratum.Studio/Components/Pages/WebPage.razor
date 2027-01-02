@@ -61,18 +61,18 @@
                 <span class="hint">@L($"Puede usar {entities} entidad(es) de {services} servicio(s). Cuando cambias un servicio o sus permisos, la web se entera sola.",
                                       $"It can use {entities} entity(ies) of {services} service(s). When you change a service or its permissions, the website knows on its own.")</span>
                 <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
-                    @if (Runner.Get(ServiceCommands.LienzoJob) is { Status: JobStatus.Running } editor)
+                    @if (Runner.Get(ServiceCommands.LienzoJob) is { Status: JobStatus.Running })
                     {
                         <span class="badge live">@L("Lienzo abierto", "Lienzo is open")</span>
-                        @if (editor.DetectedUrl is { } address)
+                        @if (EditorAddress is { } address)
                         {
-                            <a class="btn btn-primary" href="@(address + LienzoTool.EditorPath(Path.Combine(State.Workspace, project)))" target="_blank" rel="noopener">@L("Ir a Lienzo ↗", "Go to Lienzo ↗")</a>
+                            <a class="btn btn-primary" href="@address" target="_blank" rel="noopener">@L("Ir a Lienzo ↗", "Go to Lienzo ↗")</a>
                         }
                         <button type="button" class="btn" @onclick="() => Runner.Stop(ServiceCommands.LienzoJob)">@L("Cerrar Lienzo", "Close Lienzo")</button>
                     }
                     else
                     {
-                        <button type="button" class="btn btn-primary" id="open-lienzo" disabled="@(lienzo is not { Ok: true })" @onclick="Open">@L("Diseñar con Lienzo", "Design with Lienzo")</button>
+                        <button type="button" class="btn btn-primary" id="open-lienzo" disabled="@(lienzo is not { Ok: true })" @onclick="() => Open()">@L("Diseñar con Lienzo", "Design with Lienzo")</button>
                     }
                     @if (gateway is not null && Runner.IsRunning(ServiceCommands.DashboardJob))
                     {
@@ -97,6 +97,71 @@
                 </span>
             }
         </section>
+
+        @if (State.HasWeb && assistant && options is not null)
+        {
+            <WebAssistant @key="assistantTurn" Options="missingPages" ShowHome="homeIsExample" OnCreated="CreatedAsync" OnCancel="@(Made ? EventCallback.Factory.Create(this, () => assistant = false) : default)" />
+        }
+
+        @if (State.HasWeb && pages is not null)
+        {
+            <section class="card stack" style="gap: 12px" id="web-pages" aria-labelledby="h-pages">
+                <div class="row" style="gap: 10px; align-items: center">
+                    <h2 class="section" id="h-pages" style="margin: 0">@L("Páginas", "Pages")</h2>
+                    <span class="hint">@(pending == 0 ? L("todas listas", "all ready") : pending == 1 ? L("1 con algo por hacer", "1 with something to do") : L($"{pending} con algo por hacer", $"{pending} with something to do"))</span>
+                    @if (!assistant && missingPages.Count > 0)
+                    {
+                        <button type="button" class="btn" id="add-pages" style="margin-left: auto" @onclick="OpenAssistant">@L("Añadir páginas", "Add pages")</button>
+                    }
+                </div>
+                <div class="table">
+                    <table class="plain web-pages">
+                        <thead><tr><th>@L("Página", "Page")</th><th>@L("Quién la ve", "Who sees it")</th><th>@L("Estado", "State")</th><th></th></tr></thead>
+                        <tbody>
+                            @foreach (var item in pages.Pages)
+                            {
+                                <tr @key="item.Id">
+                                    <td><b>@Name(item)</b><small class="mono">@item.Route</small></td>
+                                    <td>@Who(item)</td>
+                                    <td>
+                                        @if (item.Notes.Count == 0)
+                                        {
+                                            <span class="ready">@L("Lista", "Ready")</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="todo">@item.Notes[0]</span>
+                                            @if (item.Notes.Count > 1)
+                                            {
+                                                <small title="@string.Join("\n", item.Notes.Skip(1))">@(item.Notes.Count == 2 ? L("y otra cosa más", "and one more thing") : L($"y {item.Notes.Count - 1} cosas más", $"and {item.Notes.Count - 1} more things"))</small>
+                                            }
+                                        }
+                                    </td>
+                                    <td>
+                                        @if (EditorAddress is { } address)
+                                        {
+                                            <a class="btn" href="@($"{address}?pagina={item.Id}")" target="_blank" rel="noopener">@L("Diseñar ↗", "Design ↗")</a>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="btn" disabled="@(Runner.IsRunning(ServiceCommands.LienzoJob))" @onclick="() => Open(item.Id)">@L("Diseñar", "Design")</button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                @if (Next() is { } next)
+                {
+                    <span id="next-step"><b>@L("Siguiente paso: ", "Next step: ")</b>@next</span>
+                }
+            </section>
+        }
+        else if (State.HasWeb && pagesProblem is not null && lienzo is { Ok: true })
+        {
+            <div class="msg warn" role="status">@pagesProblem</div>
+        }
 
         @if (State.HasWeb && removing)
         {
@@ -166,6 +231,24 @@
     private bool removing;
     private LienzoCheck? lienzo;
     private bool installing;
+    private WebState? pages;
+    private string? pagesProblem;
+    private IReadOnlyList<WebPageOption>? options;
+    private IReadOnlyList<WebPageOption> missingPages = [];
+    private bool homeIsExample;
+    private bool assistant;
+    private int assistantTurn;
+    private int pending;
+    private DateTime designed;
+    private readonly CancellationTokenSource closed = new();
+
+    /// <summary>The web has more than the page it's born with.</summary>
+    private bool Made => pages is { Pages.Count: > 1 };
+
+    private string Folder => Path.Combine(State.Workspace, project);
+
+    /// <summary>Where Lienzo, already open, has this web; null: it isn't open.</summary>
+    private string? EditorAddress => Runner.Get(ServiceCommands.LienzoJob) is { Status: JobStatus.Running, DetectedUrl: { } url } ? url + LienzoTool.EditorPath(Folder) : null;
 
     private string project = string.Empty;
     private string realm = string.Empty;
@@ -185,7 +268,96 @@
         Runner.Changed += OnRunner;
         Read();
         lienzo = await Task.Run(LienzoTool.Check);
+        await ReadPagesAsync();
+        _ = WatchAsync();
     }
+
+    /// <summary>What Lienzo says of each page, and the entities that have none. Without pages of its own yet, the assistant comes up.</summary>
+    private async Task ReadPagesAsync()
+    {
+        if (!State.HasWeb || lienzo is not { Ok: true })
+        {
+            (pages, options, assistant) = (null, null, false);
+            return;
+        }
+
+        var folder = Folder;
+        designed = Stamp(folder);
+        try
+        {
+            var first = pages is null;
+            var root = State.Workspace;
+            (pages, options, pagesProblem) = await Task.Run(() =>
+                (LienzoTool.Pages(folder), WebPages.Options(root, AspireGenerator.DefaultSystemName(root), AspireGenerator.Discover(root)), (string?)null));
+            missingPages = [.. options.Where(o => !WebPages.Has(pages, o))];
+            pending = pages.Pages.Count(p => p.Notes.Count > 0);
+            homeIsExample = pages.Pages.Any(p => p.Route == "/" && p.Notes.Any(n => n.Contains("texto de ejemplo", StringComparison.Ordinal)));
+            if (first && !Made && missingPages.Count > 0)
+            {
+                OpenAssistant();
+            }
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            (pages, pagesProblem) = (null, e.Message);
+        }
+    }
+
+    private static DateTime Stamp(string folder) =>
+        new[] { "proyecto.json", "datos.json" }.Max(f => File.GetLastWriteTimeUtc(Path.Combine(folder, "diseno", f)));
+
+    /// <summary>What's designed in Lienzo shows here without doing anything.</summary>
+    private async Task WatchAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(closed.Token))
+            {
+                if (busy is null && State.HasWeb && lienzo is { Ok: true } && Stamp(Folder) != designed)
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        await ReadPagesAsync();
+                        StateHasChanged();
+                    });
+                }
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // The page is gone.
+        }
+    }
+
+    private void OpenAssistant() => (assistant, assistantTurn) = (true, assistantTurn + 1);
+
+    private async Task CreatedAsync(WebPagesResult result)
+    {
+        assistant = false;
+        var text = result.Pages == 1 ? L("1 página nueva, enlazada en el menú.", "1 new page, linked in the menu.") : L($"{result.Pages} páginas nuevas, enlazadas en el menú.", $"{result.Pages} new pages, linked in the menu.");
+        (message, messageOk) = (string.Join("\n", [text, .. result.Notes.Select(n => "⚠ " + n)]), result.Notes.Count == 0);
+        await ReadPagesAsync();
+    }
+
+    private static string Name(WebPageState page) => page.Route == "/" ? L("Inicio", "Home") : page.Name;
+
+    private string Who(WebPageState page)
+    {
+        var audiences = (options ?? []).Where(o => page.Data.Any(d => d.Data == o.Data)).Select(o => o.Audience).ToList();
+        return audiences.Contains(WebAudience.Staff) ? L("Tu personal", "Your staff")
+            : page.Private && audiences.Contains(WebAudience.Own) ? L("Cada cliente, lo suyo", "Each customer, theirs")
+            : page.Private ? L("Quien inicia sesión", "Whoever signs in") : L("Cualquiera", "Anyone");
+    }
+
+    /// <summary>One thing at a time: the pages, what each one lacks, customers coming in, seeing it.</summary>
+    private string? Next() =>
+        assistant ? null
+        : pages!.Pages.FirstOrDefault(p => p.Notes.Count > 0) is { } page ? L($"en «{Name(page)}», pulsa Diseñar. {page.Notes[0]}", $"in \"{Name(page)}\", press Design. {page.Notes[0]}")
+        : !Made && missingPages.Where(o => o.Suggested).ToList() is { Count: > 0 } left ? L($"añade las páginas de {string.Join(", ", left.Select(o => o.Entity))}.", $"add the pages of {string.Join(", ", left.Select(o => o.Entity))}.")
+        : State.IdentityMode is not null && registration is null && customerRoles.Count > 0 && unprotected.Count == 0 ? L("abre el registro de clientes, aquí abajo.", "open the customer registration, below.")
+        : !Runner.IsRunning(ServiceCommands.DashboardJob) ? L("ejecuta el sistema para verla con tus datos.", "run the system to see it with your data.")
+        : null;
 
     private void Read()
     {
@@ -216,7 +388,7 @@
         try
         {
             var result = await Task.Run(() => State.SetWeb(on));
-            Say(on ? L("La web está en el sistema. Diséñala con Lienzo.", "The website is in the system. Design it with Lienzo.")
+            Say(on ? L("La web está en el sistema. Ahora, sus páginas.", "The website is in the system. Now, its pages.")
                    : L("La web ya no va con el sistema. Su carpeta sigue ahí.", "The website no longer goes with the system. Its folder is still there."), result);
         }
         catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
@@ -227,6 +399,8 @@
         {
             busy = null;
             Read();
+            pages = null;
+            await ReadPagesAsync();
         }
     }
 
@@ -253,12 +427,12 @@
     private void Say(string text, AspireResult result) =>
         (message, messageOk) = (result.Notes.Count == 0 ? text : text + "\n" + string.Join("\n", result.Notes.Select(n => "⚠ " + n)), result.Notes.Count == 0);
 
-    private void Open()
+    private void Open(string? page = null)
     {
         message = null;
         try
         {
-            ServiceCommands.OpenLienzo(Runner, lienzo!.Path!, Path.Combine(State.Workspace, project));
+            ServiceCommands.OpenLienzo(Runner, lienzo!.Path!, Folder, page);
         }
         catch (Exception e) when (e is StratumException or InvalidOperationException)
         {
@@ -279,6 +453,7 @@
         {
             installing = false;
             lienzo = await Task.Run(LienzoTool.Check);
+            await ReadPagesAsync();
         }
 
         StateHasChanged();
@@ -294,6 +469,8 @@
     {
         State.Changed -= OnChanged;
         Runner.Changed -= OnRunner;
+        closed.Cancel();
+        closed.Dispose();
         GC.SuppressFinalize(this);
     }
 }

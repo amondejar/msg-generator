@@ -21,12 +21,15 @@ Tamaño: **S** (días), **M** (una versión), **L** (varias versiones).
 - **I6 Procesos entre servicios** e **I26 servicios que se identifican entre ellos**: en la 1.6 (`stratum process`, y un cliente de Keycloak por servicio).
 - **I29 Permisos**: roles por acción, solo lo suyo y lecturas públicas: en la 1.7 (`stratum access`).
 - **I30 Una web pública con [Lienzo](https://github.com/amondejar/lienzo-generator)** y el registro de clientes: en la 1.8 (`stratum web`).
+- **Las páginas de esa web, propuestas según los permisos**, y una lista de cómo está cada una: en la 1.9 (`stratum web pages`).
 
 ## Primero
 
 | # | Idea | Para quién | Tamaño |
 |---|---|---|---|
 | I28 | **Convivir mientras se cambia**: pasar los datos de la base original a la copia, que las dos escuchen los mismos eventos y que el gateway mande cada ruta a la vieja o a la nueva. Lo siguiente a la copia (1.5). | Los dos | L |
+| I31 | **La web, al día con un clic**: cuando un servicio cambia, decir qué páginas se han quedado atrás (un campo nuevo, uno que ya no está) y arreglarlas. | Los dos | M |
+| I32 | **Lienzo con datos de verdad**: con el sistema en marcha, diseñar viendo lo que hay en los servicios y no datos inventados. | Los dos | M |
 | I16 | **MongoDB, lo que falta**: desplegarlo con `stratum deploy` (réplica con contraseña), «Ver datos» en Bases de datos y el monolito modular. | Los dos | M |
 
 ## Después

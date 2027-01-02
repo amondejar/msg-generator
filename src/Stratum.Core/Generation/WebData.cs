@@ -43,7 +43,9 @@ public static partial class WebData
     public static IReadOnlyList<AspireService> Shown(IReadOnlyList<AspireService> services) =>
         [.. BackofficeGenerator.Shown(services).Where(s => Name().IsMatch(s.Name) && Entities(s).Any())];
 
-    private static IEnumerable<EntityDefinition> Entities(AspireService service) => service.Definition.Entities.Where(e => Name().IsMatch(e.Name));
+    internal static bool IsName(string name) => Name().IsMatch(name);
+
+    internal static IEnumerable<EntityDefinition> Entities(AspireService service) => service.Definition.Entities.Where(e => Name().IsMatch(e.Name));
 
     private static JsonObject Entity(EntityDefinition entity, AspireService service, IReadOnlyList<AspireService> shown)
     {
@@ -112,7 +114,7 @@ public static partial class WebData
         var json = new JsonObject
         {
             ["nombre"] = operation.Name,
-            ["etiqueta"] = BackofficeGenerator.Humanize(operation.Name),
+            ["etiqueta"] = BackofficeGenerator.Label(entity.Backoffice, operation.Name, BackofficeGenerator.Humanize(operation.Name)),
             ["ruta"] = EntityCodeGen.Kebab(operation.Name),
             ["campos"] = new JsonArray([.. operation.Parameters.Where(p => Name().IsMatch(p.Name)).Select(p => (JsonNode)Field(p, null, service, shown))]),
         };
@@ -162,10 +164,13 @@ public static partial class WebData
         var json = new JsonObject
         {
             ["nombre"] = BackofficeGenerator.JsonName(p.Name),
-            ["etiqueta"] = BackofficeGenerator.Label(entity?.Backoffice, p.Name, BackofficeGenerator.Humanize(target is null || p.IsList || !p.Name.EndsWith("Id", StringComparison.Ordinal) || p.Name.Length < 3 ? p.Name : p.Name[..^2])),
+            ["etiqueta"] = BackofficeGenerator.Label(entity?.Backoffice, p.Name, BackofficeGenerator.Humanize(FieldName(p))),
             ["tipo"] = type,
         };
-        if (!p.Nullable && type != "otro")
+        // A customer's own row needs its person: optional for the staff, never for them.
+        var person = entity?.Access is { Owner: { Match: not null } whose } access && whose.Property == property.Name
+                     && access.Rules.Any(r => r.Action == AccessActions.Create && r.Own is { Count: > 0 });
+        if ((!p.Nullable || person) && type != "otro")
         {
             json["obligatorio"] = true;
         }
@@ -204,7 +209,7 @@ public static partial class WebData
 
         if (type == "opcion")
         {
-            json["opciones"] = new JsonArray([.. values!.Select(v => (JsonNode)new JsonObject { ["valor"] = v, ["nombre"] = BackofficeGenerator.Humanize(v) })]);
+            json["opciones"] = new JsonArray([.. values!.Select(v => (JsonNode)new JsonObject { ["valor"] = v, ["nombre"] = BackofficeGenerator.Label(entity?.Backoffice, $"{property.Name}.{v}", BackofficeGenerator.Humanize(v)) })]);
             if (entity?.Lifecycle?.Property == property.Name)
             {
                 json["inicial"] = values![0];   // the only state something new can be in
@@ -225,8 +230,12 @@ public static partial class WebData
         return json;
     }
 
+    /// <summary>What a field is called without labels: a reference, like what it points to ("CourtId" → "Court").</summary>
+    internal static string FieldName(PropertyDefinition p) =>
+        (p.ReplicaOf ?? p.References) is null || p.IsList || !p.Name.EndsWith("Id", StringComparison.Ordinal) || p.Name.Length < 3 ? p.Name : p.Name[..^2];
+
     /// <summary>"Players.Player": the entity a reference points to, in this service or in the one a copy comes from.</summary>
-    private static string? Owner(string entity, bool copy, AspireService service, IReadOnlyList<AspireService> shown)
+    internal static string? Owner(string entity, bool copy, AspireService service, IReadOnlyList<AspireService> shown)
     {
         if (!copy)
         {

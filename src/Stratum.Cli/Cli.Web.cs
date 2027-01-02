@@ -9,9 +9,13 @@ namespace Stratum.Cli;
 internal static partial class Cli
 {
     private const string WebUsage = """
-        Uso: stratum web [status] | on | off | update | edit [--port N] [--no-browser]   [--path <carpeta del sistema>]
+        Uso: stratum web [status] | on | off | update | edit [--page <ruta>] [--port N] [--no-browser]   [--path <carpeta del sistema>]
+             stratum web pages [add [<Entidad>...] [--title "..."] [--text "..."] [--keep-names]]
 
           on       crea <Sistema>.Web, la web pública: la sirve el gateway en / y arranca con el resto del sistema
+          pages    dice qué páginas tiene, qué le falta a cada una y cuáles propone según los permisos de tus servicios
+          pages add  hace las propuestas (o las de las entidades que digas), con nombres en español y enlazadas en el menú;
+                   --title y --text son los de la portada, y --keep-names deja los nombres como están
           edit     la abre en Lienzo para diseñarla (listas, fichas y formularios con los datos de tus servicios)
           update   vuelve a escribir sus datos y su código, si cambiaste algo sin tener Lienzo a mano
           off      la quita del sistema; su carpeta se conserva
@@ -24,6 +28,8 @@ internal static partial class Cli
         var root = ".";
         int? port = null;
         var browser = true;
+        string? page = null, title = null, text = null;
+        var keep = false;
         var words = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
@@ -36,6 +42,10 @@ internal static partial class Cli
                         : throw new StratumException("--port es un número entre 1 y 65535.");
                     break;
                 case "--no-browser": browser = false; break;
+                case "--page": page = Value(args, ref i, args[i]); break;
+                case "--title": title = Value(args, ref i, args[i]); break;
+                case "--text": text = Value(args, ref i, args[i]); break;
+                case "--keep-names": keep = true; break;
                 case "-h" or "--help": output.WriteLine(WebUsage); return 0;
                 default:
                     if (args[i].StartsWith('-'))
@@ -43,12 +53,14 @@ internal static partial class Cli
                         throw new StratumException($"Argumento inesperado '{args[i]}'.\n{WebUsage}");
                     }
 
-                    words.Add(args[i].ToLowerInvariant());
+                    words.Add(args[i]);
                     break;
             }
         }
 
-        if (words.Count > 1)
+        var action = words.FirstOrDefault()?.ToLowerInvariant() ?? "status";
+        var adding = action == "pages" && words.Count > 1 && words[1].Equals("add", StringComparison.OrdinalIgnoreCase);
+        if (words.Count > (adding ? int.MaxValue : 1) || !adding && (title is not null || text is not null || keep) || action != "edit" && page is not null)
         {
             throw new StratumException(WebUsage);
         }
@@ -68,7 +80,7 @@ internal static partial class Cli
             }
         }
 
-        switch (words.FirstOrDefault() ?? "status")
+        switch (action)
         {
             case "status":
                 if (!WebGenerator.Enabled(root, name))
@@ -87,20 +99,20 @@ internal static partial class Cli
 
             case "on" or "off" or "update":
             {
-                var on = words[0] != "off";
-                if (words[0] == "update")
+                var on = action != "off";
+                if (action == "update")
                 {
                     Needed();
                 }
 
                 var result = AspireGenerator.Generate(root, name, AspireGenerator.Discover(root), web: on);
-                if (words[0] == "update" && LienzoTool.Generate(folder) is { } failed)
+                if (action == "update" && LienzoTool.Generate(folder) is { } failed)
                 {
                     throw new StratumException(failed);
                 }
 
                 output.WriteLine(!on ? $"✔ {result.AppHostName}: sin web (la carpeta {WebGenerator.ProjectName(name)} se conserva: bórrala si ya no la quieres)"
-                    : words[0] == "update" ? $"✔ {WebGenerator.ProjectName(name)}: sus datos y su código están al día"
+                    : action == "update" ? $"✔ {WebGenerator.ProjectName(name)}: sus datos y su código están al día"
                     : $"✔ {result.AppHostName}: web {WebGenerator.ProjectName(name)}, servida por el gateway ({(result.Gateway == GatewayGenerator.Bff ? "BFF: se entra con el proveedor de identidad" : "proxy: sin inicio de sesión")})");
                 foreach (var file in result.Created)
                 {
@@ -117,7 +129,7 @@ internal static partial class Cli
                     output.WriteLine($"⚠ {note}");
                 }
 
-                if (words[0] == "on")
+                if (action == "on")
                 {
                     output.WriteLine();
                     PrintWeb(output, root, name);
@@ -125,6 +137,10 @@ internal static partial class Cli
 
                 return 0;
             }
+
+            case "pages":
+                Needed();
+                return adding ? AddPages(output, root, name, [.. words.Skip(2)], new WebHome(title, text), keep) : PrintPages(output, root, name, folder);
 
             case "edit":
             {
@@ -136,7 +152,7 @@ internal static partial class Cli
                 }
 
                 // Its own output: it says its address, and Ctrl+C closes both.
-                using var lienzo = Process.Start(new ProcessStartInfo(check.Path!, LienzoTool.Arguments(folder, port ?? LienzoTool.FreePort(), browser)) { UseShellExecute = false })
+                using var lienzo = Process.Start(new ProcessStartInfo(check.Path!, LienzoTool.Arguments(folder, port ?? LienzoTool.FreePort(), browser, page)) { UseShellExecute = false })
                     ?? throw new StratumException("Lienzo no ha arrancado.");
                 Console.CancelKeyPress += (_, e) => e.Cancel = true;
                 lienzo.WaitForExit();
@@ -146,6 +162,83 @@ internal static partial class Cli
             default:
                 throw new StratumException(WebUsage);
         }
+    }
+
+    private static int PrintPages(TextWriter output, string root, string name, string folder)
+    {
+        var state = LienzoTool.Pages(folder);
+        output.WriteLine($"Páginas de {WebGenerator.ProjectName(name)}:");
+        foreach (var page in state.Pages)
+        {
+            output.WriteLine($"  {page.Route}  {page.Name}  {(page.Private ? "(quien inicia sesión)" : "(cualquiera)")}  {(page.Notes.Count == 0 ? "lista" : $"{page.Notes.Count} cosa(s) por hacer")}");
+            foreach (var note in page.Notes)
+            {
+                output.WriteLine($"      - {note}");
+            }
+        }
+
+        var options = WebPages.Options(root, name, AspireGenerator.Discover(root)).Where(o => !WebPages.Has(state, o)).ToList();
+        foreach (var (group, heading) in new[] { (options.Where(o => o.Suggested), "Propuestas, según lo que puede cada uno (stratum web pages add):"), (options.Where(o => !o.Suggested), "No se proponen (stratum web pages add <Entidad>, si las quieres):") })
+        {
+            if (group.ToList() is not { Count: > 0 } some)
+            {
+                continue;
+            }
+
+            output.WriteLine();
+            output.WriteLine(heading);
+            foreach (var option in some)
+            {
+                var titles = WebPages.Choose(option).Titles;
+                output.WriteLine($"  {option.Data}: {string.Join(", ", new[] { titles.List, titles.Create, titles.Change }.OfType<string>().Select(t => $"«{t}»"))}  ({Audience(option)})");
+            }
+        }
+
+        return 0;
+    }
+
+    private static string Audience(WebPageOption option) => option.Unprotected ? "sin permisos: di antes quién puede qué, con stratum access" : option.Audience switch
+    {
+        WebAudience.Anyone => option.Open ? "cualquiera, porque su servicio no pide iniciar sesión" : "cualquiera",
+        WebAudience.Own => "cada cliente, lo suyo",
+        WebAudience.SignedIn => "quien inicia sesión",
+        _ => $"solo {(option.Roles.Count == 0 ? "tu personal" : string.Join(", ", option.Roles))}: ya lo tiene en el backoffice",
+    };
+
+    private static int AddPages(TextWriter output, string root, string name, IReadOnlyList<string> entities, WebHome home, bool keepNames)
+    {
+        var options = WebPages.Options(root, name, AspireGenerator.Discover(root));
+        var chosen = entities.Count == 0 ? options.Where(o => o.Suggested).ToList()
+            : [.. entities.Select(e => options.Where(o => o.Data.Equals(e, StringComparison.OrdinalIgnoreCase) || o.Entity.Equals(e, StringComparison.OrdinalIgnoreCase)).ToList() switch
+            {
+                [var one] => one,
+                [] => throw new StratumException($"No hay ninguna entidad '{e}' para la web. Hay: {string.Join(", ", options.Select(o => o.Entity))}."),
+                var many => throw new StratumException($"Hay varias entidades {e}: {string.Join(", ", many.Select(m => m.Data))}. Di cuál."),
+            }).Distinct()];
+        if (chosen.Count == 0)
+        {
+            throw new StratumException("No hay páginas que proponer: los permisos de tus servicios no dejan nada a tus clientes. Dáselo con stratum access, o di qué entidades quieres: stratum web pages add <Entidad>.");
+        }
+
+        if (chosen.FirstOrDefault(o => o.Unprotected) is { } open)
+        {
+            output.WriteLine($"⚠ {open.Data} no tiene permisos: cualquiera que entre verá lo de todos, y su página no deja crear ni cambiar. Se arregla con: stratum access set {open.Entity} ...");
+        }
+
+        var result = WebPages.Create(root, name, home, [.. chosen.Select(WebPages.Choose).Select(c => keepNames ? c with { Names = new Dictionary<string, string>() } : c)]);
+        output.WriteLine(result.Pages == 0 ? "No hay páginas nuevas: la web ya tenía las de esas entidades." : $"✔ {WebGenerator.ProjectName(name)}: {result.Pages} página(s) nueva(s), enlazadas en el menú");
+        if (result.Renamed.Count > 0)
+        {
+            output.WriteLine($"  Nombres en español para {string.Join(", ", result.Renamed)} (también en el backoffice). Para corregir uno: stratum backoffice entity <Entidad> --label \"Nombre=Texto\"");
+        }
+
+        foreach (var note in result.Notes)
+        {
+            output.WriteLine($"⚠ {note}");
+        }
+
+        output.WriteLine("  Cómo está cada una: stratum web pages. Para diseñarlas: stratum web edit");
+        return 0;
     }
 
     private static void PrintWeb(TextWriter output, string root, string name)

@@ -1,0 +1,219 @@
+@* The pages the web needs, proposed from the permissions of the services: the person ticks them, says how things are called and Lienzo makes them (1.9). *@
+@inject StudioState State
+
+<section class="card stack" style="gap: 14px" id="web-assistant" aria-labelledby="h-assistant">
+    <div class="stack" style="gap: 4px">
+        <h2 class="section" id="h-assistant" style="margin: 0">@L("Preparar las páginas", "Prepare the pages")</h2>
+        <span class="hint">@L("Stratum las propone según tus permisos: lo que ve cualquiera y lo que cada cliente hace con lo suyo. Marca las que quieras y corrige los nombres; se crean enlazadas en el menú y después las cambias con Lienzo.",
+                              "Stratum proposes them from your permissions: what anyone sees and what each customer does with theirs. Tick the ones you want and correct the names; they're created linked in the menu, and then you change them with Lienzo.")</span>
+    </div>
+
+    @if (ShowHome)
+    {
+        <div class="row" style="gap: 12px; flex-wrap: wrap">
+            <label class="field">@L("Portada: ¿qué ofreces, en una frase?", "Home page: what do you offer, in a sentence?")
+                <input type="text" id="home-title" value="@title" maxlength="120" placeholder="Reserva tu pista en un minuto" autocomplete="off" @onchange='e => title = e.Value?.ToString() ?? ""' />
+            </label>
+            <label class="field">@L("Un detalle que ayude a decidirse", "A detail that helps to decide")
+                <input type="text" id="home-text" value="@text" maxlength="300" placeholder="Elige pista y hora, y juega." autocomplete="off" @onchange='e => text = e.Value?.ToString() ?? ""' />
+            </label>
+        </div>
+    }
+
+    <div class="stack" style="gap: 10px">
+        @foreach (var draft in Shown)
+        {
+            <div class="web-group @(draft.Chosen ? "on" : null)" @key="draft.Option.Data" data-entity="@draft.Option.Entity">
+                <div class="row" style="gap: 10px; align-items: center; flex-wrap: wrap">
+                    <label class="row" style="gap: 10px; align-items: center">
+                        <input type="checkbox" checked="@draft.Chosen" @onchange="e => draft.Chosen = e.Value is true" />
+                        <b>@draft.Names[draft.Plural]</b>
+                    </label>
+                    <span class="hint mono">@draft.Option.Data</span>
+                    <span class="badge @(draft.Option.Unprotected ? "warn" : null)">@Who(draft.Option)</span>
+                    @if (draft.Chosen)
+                    {
+                        <button type="button" class="btn" style="margin-left: auto" aria-expanded="@(draft.Open ? "true" : "false")" @onclick="() => draft.Open = !draft.Open">@(draft.Open ? L("Ocultar los nombres", "Hide the names") : L("Nombres y datos", "Names and data"))</button>
+                    }
+                </div>
+                @if (draft.Option.Unprotected && draft.Chosen)
+                {
+                    <span class="hint">@L(@<text>Todavía no has dicho quién puede qué, así que quien entre verá lo de todos y la página no dejará crear ni cambiar. Dilo antes en <a href="access">Permisos</a>.</text>,
+                                          @<text>You haven't said who can do what yet, so whoever comes in will see everyone's, and the page won't let them create or change. Say it first in <a href="access">Permissions</a>.</text>)</span>
+                }
+                @if (draft.Option.Open && draft.Chosen && (draft.Option.CanCreate && draft.WithCreate || draft.Option.CanChange && draft.WithChange))
+                {
+                    <span class="hint">@L(@<text>⚠ Su servicio no pide iniciar sesión: cualquiera que visite la web podrá hacerlo. Actívalo en <a href="run?tab=gateway">Ejecutar → Gateway y acceso</a>.</text>,
+                                          @<text>⚠ Its service doesn't ask to sign in: anyone who visits the website will be able to do it. Turn it on in <a href="run?tab=gateway">Run → Gateway and access</a>.</text>)</span>
+                }
+                @if (draft.Chosen)
+                {
+                    <div class="web-titles">
+                        <label class="field">@L("Lista, en el menú", "List, in the menu")
+                            <input type="text" value="@draft.List" maxlength="60" autocomplete="off" @onchange="e => { draft.List = e.Value?.ToString() ?? string.Empty; draft.Touched = true; }" />
+                        </label>
+                        @if (draft.Option.CanCreate)
+                        {
+                            <div class="field">
+                                <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" checked="@draft.WithCreate" @onchange="e => draft.WithCreate = e.Value is true" />@L("Página para crear", "Page to create")</label>
+                                <input type="text" value="@draft.Create" maxlength="60" disabled="@(!draft.WithCreate)" aria-label="@L("Título de la página para crear", "Title of the page to create")" autocomplete="off" @onchange="e => { draft.Create = e.Value?.ToString() ?? string.Empty; draft.Touched = true; }" />
+                            </div>
+                        }
+                        @if (draft.Option.CanChange)
+                        {
+                            <div class="field">
+                                <label class="row" style="gap: 6px; align-items: center"><input type="checkbox" checked="@draft.WithChange" @onchange="e => draft.WithChange = e.Value is true" />@L("Formulario para cambiar", "Form to change")</label>
+                                <input type="text" value="@draft.Change" maxlength="60" disabled="@(!draft.WithChange)" aria-label="@L("Título del formulario para cambiar", "Title of the form to change")" autocomplete="off" @onchange="e => { draft.Change = e.Value?.ToString() ?? string.Empty; draft.Touched = true; }" />
+                            </div>
+                        }
+                    </div>
+                    @if (draft.WithCreate)
+                    {
+                        foreach (var amount in draft.Option.Names.Where(n => n.CustomerAmount))
+                        {
+                            <span class="hint">@L($"⚠ «{draft.Names[amount.Key]}» lo escribirá el cliente, porque es obligatorio. Si lo calcula tu código, hazlo opcional en Entidades ({amount.Key}) y aquí podrás quitarlo.",
+                                                  $"⚠ The customer will write \"{draft.Names[amount.Key]}\", because it's required. If your code works it out, make it optional in Entities ({amount.Key}) and you'll be able to take it out here.")</span>
+                        }
+                    }
+                }
+                @if (draft.Chosen && draft.Open)
+                {
+                    <div class="web-names">
+                        @foreach (var name in draft.Option.Names)
+                        {
+                            var key = name.Key;
+                            <div class="web-name">
+                                <span class="mono">@key@(name.Kind switch { WebNameKind.Singular => L(" (uno)", " (one)"), WebNameKind.Plural => L(" (varios)", " (several)"), WebNameKind.Operation => L(" (operación)", " (operation)"), _ => null })</span>
+                                <input type="text" value="@draft.Names[key]" maxlength="60" aria-label="@L($"Nombre de {key}", $"Name of {key}")" autocomplete="off" @onchange="e => Rename(draft, name, e.Value?.ToString())" />
+                                @if (name.Kind == WebNameKind.Field)
+                                {
+                                    <label class="row" style="gap: 6px; align-items: center" title="@(name.Required ? L("Es obligatorio: hay que pedirlo", "It's required: it has to be asked") : null)">
+                                        <input type="checkbox" checked="@(!draft.Hidden.Contains(key))" disabled="@name.Required" @onchange="e => draft.Show(key, e.Value is true)" />@L("Enseñar", "Show")
+                                    </label>
+                                }
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </div>
+
+    @if (!others && drafts.Any(d => !d.Option.Suggested))
+    {
+        <span class="hint">@L("No se proponen: ", "Not proposed: ")@string.Join(", ", drafts.Where(d => !d.Option.Suggested).Select(d => $"{d.Option.Entity} ({Who(d.Option).ToLowerInvariant()})")).
+            <button type="button" class="link-btn" @onclick="() => others = true">@L("Enseñarlas también", "Show them too")</button></span>
+    }
+
+    @if (error is not null)
+    {
+        <div class="msg err" role="alert" style="white-space: pre-line">@error</div>
+    }
+
+    <div class="row" style="gap: 10px; align-items: center">
+        <button type="button" class="btn btn-primary" id="create-pages" disabled="@(busy || Count == 0)" @onclick="CreateAsync">@(busy ? L("Creando…", "Creating…") : Count == 1 ? L("Crear 1 página", "Create 1 page") : L($"Crear {Count} páginas", $"Create {Count} pages"))</button>
+        @if (OnCancel.HasDelegate)
+        {
+            <button type="button" class="btn" disabled="@busy" @onclick="OnCancel">@L("Ahora no", "Not now")</button>
+        }
+        <span class="hint">@L("Los nombres se guardan como etiquetas de cada entidad: los usa también el backoffice.", "The names are kept as labels of each entity: the back office uses them too.")</span>
+    </div>
+</section>
+
+@code {
+    private sealed class Draft(WebPageOption option)
+    {
+        public WebPageOption Option { get; } = option;
+        public string Singular { get; } = option.Names.First(n => n.Kind == WebNameKind.Singular).Key;
+        public string Plural { get; } = option.Names.First(n => n.Kind == WebNameKind.Plural).Key;
+        public bool Chosen { get; set; }
+        public bool Open { get; set; }
+        public bool Touched { get; set; }
+        public string List { get; set; } = string.Empty;
+        public string Create { get; set; } = string.Empty;
+        public string Change { get; set; } = string.Empty;
+        public bool WithCreate { get; set; } = option.CanCreate;
+        public bool WithChange { get; set; } = option.CanChange && !option.Open;
+        public Dictionary<string, string> Names { get; } = option.Names.ToDictionary(n => n.Key, n => n.Proposed, StringComparer.Ordinal);
+        public HashSet<string> Hidden { get; } = [.. option.Names.Where(n => n.Hidden).Select(n => n.Key)];
+
+        public void Show(string key, bool show) => _ = show ? Hidden.Remove(key) : Hidden.Add(key);
+
+        /// <summary>The titles go after the names until the person writes one.</summary>
+        public void Retitle()
+        {
+            if (!Touched)
+            {
+                var titles = WebPages.Titles(Option, Names[Singular], Names[Plural]);
+                (List, Create, Change) = (titles.List, titles.Create ?? string.Empty, titles.Change ?? string.Empty);
+            }
+        }
+    }
+
+    private List<Draft> drafts = [];
+    private string title = string.Empty;
+    private string text = string.Empty;
+    private bool others;
+    private bool busy;
+    private string? error;
+
+    /// <summary>The entities without pages yet.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<WebPageOption> Options { get; set; } = [];
+
+    /// <summary>The home page still has the example texts.</summary>
+    [Parameter] public bool ShowHome { get; set; }
+
+    [Parameter] public EventCallback<WebPagesResult> OnCreated { get; set; }
+
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private IEnumerable<Draft> Shown => drafts.Where(d => d.Option.Suggested || others);
+
+    private int Count => drafts.Where(d => d.Chosen).Sum(d => 2 + (d.Option.CanCreate && d.WithCreate ? 1 : 0));
+
+    protected override void OnInitialized()
+    {
+        drafts = [.. Options.Select(o => new Draft(o) { Chosen = o.Suggested })];
+        drafts.ForEach(d => d.Retitle());
+        others = drafts.All(d => !d.Option.Suggested);
+    }
+
+    private static string Who(WebPageOption option) => option.Unprotected ? L("Sin permisos todavía", "No permissions yet") : option.Audience switch
+    {
+        WebAudience.Anyone => L("Cualquiera", "Anyone"),
+        WebAudience.Own => L("Cada cliente, lo suyo", "Each customer, theirs"),
+        WebAudience.SignedIn => L("Quien inicia sesión", "Whoever signs in"),
+        _ => option.Roles.Count == 0 ? L("Solo tu personal", "Only your staff") : L($"Solo {string.Join(", ", option.Roles)}", $"Only {string.Join(", ", option.Roles)}"),
+    };
+
+    private static void Rename(Draft draft, WebName name, string? value)
+    {
+        draft.Names[name.Key] = string.IsNullOrWhiteSpace(value) ? name.Proposed : value.Trim();
+        if (name.Kind == WebNameKind.Singular && draft.Option.Names.First(n => n.Kind == WebNameKind.Plural) is var plural && draft.Names[plural.Key] == plural.Proposed)
+        {
+            draft.Names[plural.Key] = SpanishNames.Plural(draft.Names[name.Key]);
+        }
+
+        draft.Retitle();
+    }
+
+    private async Task CreateAsync()
+    {
+        (busy, error) = (true, null);
+        try
+        {
+            var choices = drafts.Where(d => d.Chosen).Select(d => new WebPageChoice(d.Option,
+                new WebTitles(d.List, d.WithCreate ? d.Create : null, d.WithChange ? d.Change : null), d.Names, d.Hidden)).ToList();
+            var home = new WebHome(title, text);
+            await OnCreated.InvokeAsync(await Task.Run(() => State.CreatePages(home, choices)));
+        }
+        catch (Exception e) when (e is StratumException or IOException or UnauthorizedAccessException)
+        {
+            error = e.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

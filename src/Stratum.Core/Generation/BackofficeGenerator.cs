@@ -186,7 +186,7 @@ public static partial class BackofficeGenerator
             ["operations"] = new JsonArray([.. (entity.Operations ?? []).Select(o => (JsonNode)new JsonObject
             {
                 ["name"] = o.Name,
-                ["label"] = Humanize(o.Name),
+                ["label"] = Label(settings, o.Name, Humanize(o.Name)),
                 ["route"] = EntityCodeGen.Kebab(o.Name),
                 ["params"] = new JsonArray([.. o.Parameters.Select(p => (JsonNode)Field(p, service, services, null))]),
             })]),

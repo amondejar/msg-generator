@@ -40,10 +40,11 @@ public static partial class ServiceCommands
     private static partial Regex LienzoUrl();
 
     /// <summary>Lienzo with the web of that folder, in its own window: it opens the browser when it's ready.</summary>
-    public static void OpenLienzo(ProcessRunner runner, string lienzo, string folder)
+    /// <param name="page">The page it opens with (its id); null: the first one.</param>
+    public static void OpenLienzo(ProcessRunner runner, string lienzo, string folder, string? page = null)
     {
         ArgumentNullException.ThrowIfNull(runner);
-        runner.Start(LienzoJob, "Lienzo", folder, lienzo, LienzoTool.Arguments(folder, LienzoTool.FreePort()), LienzoUrl());
+        runner.Start(LienzoJob, "Lienzo", folder, lienzo, LienzoTool.Arguments(folder, LienzoTool.FreePort(), page: page), LienzoUrl());
     }
 
     public static void InstallLienzo(ProcessRunner runner, string folder)

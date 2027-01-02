@@ -2302,11 +2302,16 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     New-Item -ItemType Directory -Force (Join-Path $wbl 'code') | Out-Null
     if ($env:OS -eq 'Windows_NT') {
         Set-Content -Path (Join-Path $wbl 'lienzo.cmd') -Encoding Ascii -Value @('@echo off', 'if "%~1"=="--version" type "%~dp0version.txt"', 'if "%~1"=="--version" exit /b 0',
+            'if "%~3"=="--paginas" type "%~dp0pages.json"', 'if "%~3"=="--paginas" exit /b 0',
+            'if "%~3"=="--crear" copy /y "%~4" "%~dp0plan.json" >nul', 'if "%~3"=="--crear" copy /y "%~dp0after.json" "%~dp0pages.json" >nul', 'if "%~3"=="--crear" exit /b 0',
             'if not exist "%~2\Lienzo" mkdir "%~2\Lienzo"', 'copy /y "%~dp0code\*" "%~2\Lienzo" >nul', 'copy /y "%~2\diseno\datos.json" "%~dp0last.json" >nul', 'exit /b 0')
     } else {
-        [System.IO.File]::WriteAllText((Join-Path $wbl 'lienzo'), "#!/usr/bin/env bash`nhere=`"`$(dirname `"`$0`")`"`nif [[ `"`$1`" == --version ]]; then cat `"`$here/version.txt`"; exit 0; fi`nmkdir -p `"`$2/Lienzo`"; cp `"`$here`"/code/* `"`$2/Lienzo/`"; cp `"`$2/diseno/datos.json`" `"`$here/last.json`"`n")
+        [System.IO.File]::WriteAllText((Join-Path $wbl 'lienzo'), "#!/usr/bin/env bash`nhere=`"`$(dirname `"`$0`")`"`nif [[ `"`$1`" == --version ]]; then cat `"`$here/version.txt`"; exit 0; fi`nif [[ `"`$3`" == --paginas ]]; then cat `"`$here/pages.json`"; exit 0; fi`nif [[ `"`$3`" == --crear ]]; then cp `"`$4`" `"`$here/plan.json`"; cp `"`$here/after.json`" `"`$here/pages.json`"; exit 0; fi`nmkdir -p `"`$2/Lienzo`"; cp `"`$here`"/code/* `"`$2/Lienzo/`"; cp `"`$2/diseno/datos.json`" `"`$here/last.json`"`n")
         & chmod +x (Join-Path $wbl 'lienzo')
     }
+    $wbHome = '{"id":"p1","nombre":"Padel","titulo":"Padel","ruta":"/","soloSesion":false,"enMenu":true,"datos":[],"avisos":["Texto de ejemplo"]}'
+    Set-Content -Path (Join-Path $wbl 'pages.json') -Encoding Ascii -Value ('{"version":1,"paginas":[' + $wbHome + ']}')
+    Set-Content -Path (Join-Path $wbl 'after.json') -Encoding Ascii -Value ('{"version":1,"paginas":[' + $wbHome + ',{"id":"p2","nombre":"Mis reservas","titulo":"Mis reservas","ruta":"/mis-reservas","soloSesion":true,"enMenu":true,"datos":[{"datos":"Bookings.Booking","uso":"lista"}],"avisos":[]}]}')
     Set-Content -Path (Join-Path $wbl 'code\Lienzo.props') -Encoding Ascii -Value '<Project />'
     Set-Content -Path (Join-Path $wbl 'code\archivos.txt') -Encoding Ascii -Value 'Lienzo/Arranque.cs', 'Lienzo/Lienzo.props'
     Set-Content -Path (Join-Path $wbl 'code\Arranque.cs') -Encoding Ascii -Value @('namespace Padel.Web.Lienzo;', '', 'public static class Arranque', '{',
@@ -2316,12 +2321,12 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
     try {
         $env:PATH = $wbl + [System.IO.Path]::PathSeparator + $env:PATH
         $wbProject = Join-Path $wb 'Padel.AppHost\Padel.AppHost.csproj'
-        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.1.0'
+        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.2.0'
         $wbNo = Get-DotnetOutput $StratumDll web on --path $wb
-        if ($wbNo.Contains('Hace falta Lienzo 0.2.0') -and -not (Test-Path (Join-Path $wb 'Padel.Web')) -and -not (Get-Content $wbProject -Raw).Contains('StratumWeb')) {
+        if ($wbNo.Contains('Hace falta Lienzo 0.3.0') -and -not (Test-Path (Join-Path $wb 'Padel.Web')) -and -not (Get-Content $wbProject -Raw).Contains('StratumWeb')) {
             Pass 'web: without a Lienzo that can, it says what to install and nothing is written'
         } else { $wbNo; Fail 'web: without Lienzo' }
-        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.2.0'
+        Set-Content -Path (Join-Path $wbl 'version.txt') -Encoding Ascii -Value '0.3.0'
         $wbOn = Get-DotnetOutput $StratumDll web on --path $wb
         $wbStatus = Get-DotnetOutput $StratumDll web --path $wb
         $wbDataFile = Join-Path $wb 'Padel.Web\diseno\datos.json'; $wbAhFile = Join-Path $wb 'Padel.AppHost\StratumServices.g.cs'
@@ -2362,6 +2367,29 @@ partial class CatalogDbContextModelSnapshot : ModelSnapshot
         } else { $wbNote; $wbClose; $wbNo; Fail 'registration with something open' }
         Invoke-Dotnet $StratumDll access set Note all --roles employee --path $wbB
         Invoke-Dotnet $StratumDll identity registration on --path $wb
+        # 1.9: the pages it needs, proposed from the permissions; Lienzo is asked for them with names in Spanish.
+        $wbPages = Get-DotnetOutput $StratumDll web pages --path $wb
+        $wbNo = Get-DotnetOutput $StratumDll web pages add Nada --path $wb
+        $wbAdd = Get-DotnetOutput $StratumDll web pages add Booking --title 'Reserva tu pista' --path $wb
+        $wbThen = Get-DotnetOutput $StratumDll web pages --path $wb
+        $wbPlan = [System.IO.File]::ReadAllText((Join-Path $wbl 'plan.json')) | ConvertFrom-Json
+        $wbGroup = @($wbPlan.grupos)[0]
+        $wbNames = (([System.IO.File]::ReadAllText((Join-Path $wbB 'stratum.json')) | ConvertFrom-Json).entities | Where-Object { $_.name -eq 'Booking' }).backoffice.labels
+        $wbData = [System.IO.File]::ReadAllText($wbDataFile) | ConvertFrom-Json
+        $wbBooking = $wbData.servicios | ForEach-Object { $_.entidades } | Where-Object { $_.nombre -eq 'Booking' }
+        if ($wbPages -like '*Texto de ejemplo*Bookings.Court: *Pistas*Bookings.Booking: *Mis reservas*Reservar*(cada cliente, lo suyo)*Players.Player: *Mis datos*No se proponen*Bookings.Note*solo employee*' `
+            -and $wbNo -like "*No hay ninguna entidad 'Nada'*" -and $wbAdd -like '*1 p*gina(s) nueva(s)*' -and -not $wbThen.Contains('Bookings.Booking:') `
+            -and $wbPlan.inicio.titulo -eq 'Reserva tu pista' -and $wbPlan.inicio.boton -eq 'Bookings.Booking' -and @($wbPlan.grupos).Count -eq 1 -and $wbGroup.titulo -eq 'Mis reservas' -and $wbGroup.crear -eq 'Reservar' `
+            -and -not $wbGroup.cambiar -and ($wbGroup.operaciones -join ',') -eq 'Cancel' -and $wbGroup.antes -eq 'Players.Player' -and $wbGroup.ocultos -contains 'createdAt' `
+            -and $wbNames.Booking -eq 'Reserva' -and $wbNames.CourtId -eq 'Pista' -and $wbNames.Cancel -eq 'Cancelar' -and $wbBooking.plural -eq 'Reservas' `
+            -and @($wbBooking.operaciones)[0].etiqueta -eq 'Cancelar' -and (Get-WebField $wbBooking 'playerId').obligatorio) {
+            Pass 'web pages: proposed from who can do what, made by Lienzo, and named in Spanish'
+        } else { $wbPages; $wbNo; $wbAdd; Get-Content (Join-Path $wbl 'plan.json') -Raw; Fail 'web pages' }
+        $wbNo = Get-DotnetOutput $StratumDll backoffice entity Booking --label 'Nada.Uno=Dos' --path $wb
+        Invoke-Dotnet $StratumDll backoffice entity Booking --label 'Cancel=Anular' --path $wb
+        if ($wbNo -like '*es para los valores de una enumeraci*' -and (Get-Content $wbDataFile -Raw).Contains('"etiqueta": "Anular"') -and (Get-Content (Join-Path $wb 'Padel.Backoffice\src\stratum\model.g.ts') -Raw).Contains('"label": "Anular"')) {
+            Pass 'web pages: an operation is called what you say, on the web and in the backoffice'
+        } else { $wbNo; Fail 'labels of operations' }
         Invoke-Dotnet $StratumDll deploy add docker --public-url https://1-2-3-4.sslip.io --path $wb
         $wbc = Join-Path $Work 'web-deploy-check'; $wba = Join-Path $Work 'web-deploy-apphost'
         New-Item -ItemType Directory -Path $wba -Force | Out-Null
@@ -3135,14 +3163,14 @@ components:
     # 1.8: the web in its AppHost (with the server's part), and its code written by the real Lienzo.
     Invoke-Dotnet build (Join-Path $wb 'Padel.AppHost') -c Release -v q -nologo; Pass 'web: its AppHost builds, ready for the server'
     $wbReal = Join-Path $Work 'lienzo-real'
-    $wbInstall = Get-DotnetOutput tool install Lienzo.Cli --version 0.2.0 --tool-path $wbReal
+    $wbInstall = Get-DotnetOutput tool install Lienzo.Cli --version 0.3.0 --tool-path $wbReal
     if ($LASTEXITCODE -eq 0) {
         $wbPath = $env:PATH
-        try { $env:PATH = $wbReal + [System.IO.Path]::PathSeparator + $env:PATH; Invoke-Dotnet $StratumDll web update --path $wb } finally { $env:PATH = $wbPath }
-        if (-not (Test-Path (Join-Path $wb 'Padel.Web\Lienzo\Paginas\Inicio.razor'))) { Fail 'web: with Lienzo (1.8)' }
-        Invoke-Dotnet build (Join-Path $wb 'Padel.Web') -c Release -v q -nologo; Pass 'web: the code Lienzo writes from the data of the services builds'
+        try { $env:PATH = $wbReal + [System.IO.Path]::PathSeparator + $env:PATH; Invoke-Dotnet $StratumDll web update --path $wb; Invoke-Dotnet $StratumDll web pages add --path $wb } finally { $env:PATH = $wbPath }
+        if (-not (Test-Path (Join-Path $wb 'Padel.Web\Lienzo\Paginas\MisReservasPagina.razor'))) { Fail 'web: with Lienzo (1.9)' }
+        Invoke-Dotnet build (Join-Path $wb 'Padel.Web') -c Release -v q -nologo; Pass 'web: the pages Lienzo makes from the permissions of the services build'
     } else {
-        Write-Host "  - web with the real Lienzo skipped (Lienzo.Cli 0.2.0 isn't on nuget.org)" -ForegroundColor Yellow
+        Write-Host "  - web with the real Lienzo skipped (Lienzo.Cli 0.3.0 isn't on nuget.org)" -ForegroundColor Yellow
     }
     # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
     foreach ($s in 'catalog', 'sales') {

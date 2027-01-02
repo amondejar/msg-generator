@@ -2272,14 +2272,17 @@ AC_MCP="$(printf '%s\n' \
 echo "▶ stratum web (the public web, designed with Lienzo; and customers that register)"
 # A stand-in for Lienzo: what matters here is when Stratum asks for the code. The real one builds the web below (it needs nuget.org).
 WB="$WORK/web"; WBL="$WORK/web-lienzo"; rm -rf "$WB" "$WBL"; mkdir -p "$WBL/code"; cp -r "$AC" "$WB"
-printf '#!/usr/bin/env bash\nhere="$(cd "$(dirname "$0")" && pwd)"\nif [[ "$1" == --version ]]; then cat "$here/version.txt"; exit 0; fi\n[[ "$1" == --web && "$3" == --generar ]] || exit 1\nmkdir -p "$2/Lienzo"; cp "$here"/code/* "$2/Lienzo/"; cp "$2/diseno/datos.json" "$here/last.json"\n' > "$WBL/lienzo"; chmod +x "$WBL/lienzo"
+printf '#!/usr/bin/env bash\nhere="$(cd "$(dirname "$0")" && pwd)"\nif [[ "$1" == --version ]]; then cat "$here/version.txt"; exit 0; fi\n[[ "$1" == --web ]] || exit 1\nif [[ "$3" == --paginas ]]; then cat "$here/pages.json"; exit 0; fi\nif [[ "$3" == --crear ]]; then cp "$4" "$here/plan.json"; cp "$here/after.json" "$here/pages.json"; exit 0; fi\n[[ "$3" == --generar ]] || exit 1\nmkdir -p "$2/Lienzo"; cp "$here"/code/* "$2/Lienzo/"; cp "$2/diseno/datos.json" "$here/last.json"\n' > "$WBL/lienzo"; chmod +x "$WBL/lienzo"
+WB_HOME='{"id":"p1","nombre":"Padel","titulo":"Padel","ruta":"/","soloSesion":false,"enMenu":true,"datos":[],"avisos":["Texto de ejemplo"]}'
+printf '{"version":1,"paginas":[%s]}' "$WB_HOME" > "$WBL/pages.json"
+printf '{"version":1,"paginas":[%s,{"id":"p2","nombre":"Mis reservas","titulo":"Mis reservas","ruta":"/mis-reservas","soloSesion":true,"enMenu":true,"datos":[{"datos":"Bookings.Booking","uso":"lista"}],"avisos":[]}]}' "$WB_HOME" > "$WBL/after.json"
 printf '<Project />\n' > "$WBL/code/Lienzo.props"; printf 'Lienzo/Arranque.cs\nLienzo/Lienzo.props\n' > "$WBL/code/archivos.txt"
 printf 'namespace Padel.Web.Lienzo;\n\npublic static class Arranque\n{\n    public static WebApplicationBuilder AddLienzo(this WebApplicationBuilder builder) => builder;\n\n    public static WebApplication UseLienzo(this WebApplication app) { app.MapGet("/", () => "web"); return app; }\n}\n' > "$WBL/code/Arranque.cs"
 web() { PATH="$WBL:$PATH" "${MSG[@]}" "$@" --path "$WB"; }
-echo 0.1.0 > "$WBL/version.txt"; WB_NO="$(web web on 2>&1 || true)"
-[[ "$WB_NO" == *"Hace falta Lienzo 0.2.0"* && ! -e "$WB/Padel.Web" ]] && ! grep -q StratumWeb "$WB/Padel.AppHost/Padel.AppHost.csproj" \
+echo 0.2.0 > "$WBL/version.txt"; WB_NO="$(web web on 2>&1 || true)"
+[[ "$WB_NO" == *"Hace falta Lienzo 0.3.0"* && ! -e "$WB/Padel.Web" ]] && ! grep -q StratumWeb "$WB/Padel.AppHost/Padel.AppHost.csproj" \
   && pass "web: without a Lienzo that can, it says what to install and nothing is written" || { echo "$WB_NO"; fail "web: without Lienzo"; }
-echo 0.2.0 > "$WBL/version.txt"; WB_ON="$(web web on)"; WB_DATA="$WB/Padel.Web/diseno/datos.json"; WB_AH="$WB/Padel.AppHost/StratumServices.g.cs"
+echo 0.3.0 > "$WBL/version.txt"; WB_ON="$(web web on)"; WB_DATA="$WB/Padel.Web/diseno/datos.json"; WB_AH="$WB/Padel.AppHost/StratumServices.g.cs"
 [[ "$WB_ON" == *"web Padel.Web, servida por el gateway"* && "$(web web)" == *"puede usar 3 entidad(es) de 2 servicio(s)"* ]] && [[ -f "$WB/Padel.Web/Lienzo/Arranque.cs" ]] \
   && grep -q 'WithEnvironment("Services__Bookings", bookings.GetEndpoint("http"))' "$WB_AH" && grep -q 'systemGateway.WithEnvironment("Gateway__Frontend__Url", systemWeb.GetEndpoint("http"));' "$WB_AH" \
   && grep -q 'systemWeb.WaitFor(localKeycloak)' "$WB_AH" && grep -q 'Padel.Web/Padel.Web.csproj' "$WB/Padel.slnx" \
@@ -2296,6 +2299,15 @@ WB_CLOSE="$(web identity registration off)"; WB_NO="$(web identity registration 
   && grep -q '"registrationAllowed": false' "$WB_REALM" && ! grep -q '"mail"' "$WB_AH" && ! grep -q smtpServer "$WB_REALM" && grep -q '"nombre": "Note"' "$WBL/last.json" && grep -q '"tipo": "textoLargo"' "$WB_DATA" \
   && pass "registration: not while something has no permissions; and the web's code follows the services" || { echo "$WB_NOTE"; echo "$WB_CLOSE"; echo "$WB_NO"; fail "registration with something open"; }
 "${MSG[@]}" access set Note all --roles employee --path "$WB/bookings" >/dev/null; web identity registration on >/dev/null
+# 1.9: the pages it needs, proposed from the permissions; Lienzo is asked for them with names in Spanish.
+WB_PAGES="$(web web pages)"; WB_NO="$(web web pages add Nada 2>&1 || true)"; WB_ADD="$(web web pages add Booking --title "Reserva tu pista")"
+[[ "$WB_PAGES" == *"Texto de ejemplo"*"Bookings.Court: «Pistas»"*"Bookings.Booking: «Mis reservas», «Reservar»  (cada cliente, lo suyo)"*"Players.Player: «Mis datos»"*"No se proponen"*"Bookings.Note"*"solo employee"* ]] \
+  && [[ "$WB_NO" == *"No hay ninguna entidad 'Nada'"* && "$WB_ADD" == *"1 página(s) nueva(s)"*"Nombres en español para Bookings"* && "$(web web pages)" != *"Bookings.Booking:"* ]] \
+  && { ! command -v node >/dev/null || node -e 'const r=f=>JSON.parse(require("fs").readFileSync(f,"utf8"));const p=r(process.argv[1]),g=p.grupos[0];const l=r(process.argv[2]).entities.find(e=>e.name==="Booking").backoffice.labels;const b=r(process.argv[3]).servicios.flatMap(s=>s.entidades).find(e=>e.nombre==="Booking");process.exit(p.inicio.titulo==="Reserva tu pista"&&p.inicio.boton==="Bookings.Booking"&&p.grupos.length===1&&g.titulo==="Mis reservas"&&g.crear==="Reservar"&&!g.cambiar&&g.operaciones.join()==="Cancel"&&g.antes==="Players.Player"&&g.ocultos.includes("createdAt")&&l.Booking==="Reserva"&&l.CourtId==="Pista"&&l.Cancel==="Cancelar"&&b.plural==="Reservas"&&b.operaciones[0].etiqueta==="Cancelar"&&b.campos.find(c=>c.nombre==="playerId").obligatorio?0:1)' "$WBL/plan.json" "$WB/bookings/stratum.json" "$WB_DATA"; } \
+  && pass "web pages: proposed from who can do what, made by Lienzo, and named in Spanish" || { echo "$WB_PAGES"; echo "$WB_NO"; echo "$WB_ADD"; cat "$WBL/plan.json"; fail "web pages"; }
+WB_NO="$("${MSG[@]}" backoffice entity Booking --label "Nada.Uno=Dos" --path "$WB" 2>&1 || true)"; web backoffice entity Booking --label "Cancel=Anular" >/dev/null
+[[ "$WB_NO" == *"es para los valores de una enumeraci"* ]] && grep -q '"etiqueta": "Anular"' "$WB_DATA" && grep -q '"label": "Anular"' "$WB/Padel.Backoffice/src/stratum/model.g.ts" \
+  && pass "web pages: an operation is called what you say, on the web and in the backoffice" || { echo "$WB_NO"; fail "labels of operations"; }
 web deploy add docker --public-url https://1-2-3-4.sslip.io >/dev/null
 WBC="$WORK/web-deploy-check"; WBA="$WORK/web-deploy-apphost"; rm -rf "$WBC" "$WBA"; cp -r "$ROOT/scripts/server-deploy-check" "$WBC"; mkdir -p "$WBA"; cp -r "$WB/Padel.AppHost/Realms" "$WBA/"
 { echo "#nullable enable"; awk '/^\/\/\/ Where "aspire publish" and "aspire deploy"/{p=1; print "/// <summary>"} p' "$WB_AH"; } > "$WBC/Generated.cs"
@@ -2309,8 +2321,9 @@ WB_MCP="$(printf '%s\n' \
   '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}' \
   '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"set_web","arguments":{"on":false}}}' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"set_registration","arguments":{}}}' \
+  '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"web_pages","arguments":{"add":["Court"]}}}' \
   | web mcp 2>/dev/null)"
-[[ "$WB_MCP" == *"Se quitaría la web"* && "$WB_MCP" == *"recibe el rol customer"* ]] && grep -q "Padel_Web" "$WB_AH" && pass "web: for the assistants, a plan first" || { echo "$WB_MCP"; fail "web: the assistants"; }
+[[ "$WB_MCP" == *"Se quitaría la web"* && "$WB_MCP" == *"recibe el rol customer"* && "$WB_MCP" == *"Mis reservas"*"Se harían las páginas pedidas"* ]] && grep -q "Padel_Web" "$WB_AH" && pass "web: for the assistants, a plan first" || { echo "$WB_MCP"; fail "web: the assistants"; }
 
 echo "▶ Teams: stratum merge (two branches changing the same system)"
 MRG="$WORK/merge"; mkdir -p "$MRG"
@@ -2957,11 +2970,11 @@ if [[ $ONLINE == 1 ]]; then
   dotnet build "$AC/Padel.Gateway" -c Release -v q -nologo >/dev/null && pass "access: its gateway builds" || fail "access: the gateway (1.7)"
   # 1.8: the web in its AppHost (with the server's part), and its code written by the real Lienzo.
   dotnet build "$WB/Padel.AppHost" -c Release -v q -nologo >/dev/null && pass "web: its AppHost builds, ready for the server" || fail "web: the AppHost (1.8)"
-  if dotnet tool install Lienzo.Cli --version 0.2.0 --tool-path "$WORK/lienzo-real" >/dev/null 2>&1; then
-    PATH="$WORK/lienzo-real:$PATH" "${MSG[@]}" web update --path "$WB" >/dev/null && [[ -f "$WB/Padel.Web/Lienzo/Paginas/Inicio.razor" ]] && dotnet build "$WB/Padel.Web" -c Release -v q -nologo >/dev/null \
-      && pass "web: the code Lienzo writes from the data of the services builds" || fail "web: with Lienzo (1.8)"
+  if dotnet tool install Lienzo.Cli --version 0.3.0 --tool-path "$WORK/lienzo-real" >/dev/null 2>&1; then
+    PATH="$WORK/lienzo-real:$PATH" "${MSG[@]}" web update --path "$WB" >/dev/null && PATH="$WORK/lienzo-real:$PATH" "${MSG[@]}" web pages add --path "$WB" >/dev/null && [[ -f "$WB/Padel.Web/Lienzo/Paginas/MisReservasPagina.razor" ]] && dotnet build "$WB/Padel.Web" -c Release -v q -nologo >/dev/null \
+      && pass "web: the pages Lienzo makes from the permissions of the services build" || fail "web: with Lienzo (1.9)"
   else
-    echo "  – web with the real Lienzo skipped (Lienzo.Cli 0.2.0 isn't on nuget.org)"
+    echo "  – web with the real Lienzo skipped (Lienzo.Cli 0.3.0 isn't on nuget.org)"
   fi
   # 1.5: the copies of a system that already existed, compiled and tested (one has a data called From).
   for s in catalog sales; do quiet dotnet test "$CPW/$s" -c Release -v q -nologo && pass "adopt copy: $s builds and its tests pass" || fail "adopt copy: $s (1.5)"; done

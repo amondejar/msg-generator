@@ -67,7 +67,7 @@
             {
                 <div class="r" style="grid-template-columns: 200px 1fr">
                     <span class="mono">@key@(key == Entity.Name ? L(" (singular)", " (singular)") : key == Entity.Plural ? L(" (plural)", " (plural)") : null)</span>
-                    <input type="text" value="@(labels.GetValueOrDefault(key))" placeholder="@BackofficeGenerator.Humanize(key)" autocomplete="off"
+                    <input type="text" value="@(labels.GetValueOrDefault(key))" placeholder="@BackofficeGenerator.Humanize(key[(key.IndexOf('.') + 1)..])" autocomplete="off"
                            @onchange="e => SetLabel(key, e.Value?.ToString())" />
                 </div>
             }
@@ -110,6 +110,9 @@
     /// <summary>The system has a backoffice (otherwise the settings are kept for when it does).</summary>
     [Parameter] public bool HasBackoffice { get; set; }
 
+    /// <summary>The enumerations of the service: the web shows the names given here to their values.</summary>
+    [Parameter] public IReadOnlyList<EnumDefinition>? Enums { get; set; }
+
     [Parameter] public EventCallback OnSaved { get; set; }
 
     [Parameter] public EventCallback OnClose { get; set; }
@@ -136,7 +139,9 @@
 
     private IReadOnlyList<string> ColumnChoices => ["Id", .. Simple.Select(p => p.Name), "CreatedAt", "UpdatedAt"];
 
-    private IReadOnlyList<string> LabelKeys => [Entity.Name, Entity.Plural, .. Definition.Properties.Select(p => p.Name)];
+    private IReadOnlyList<string> LabelKeys => [Entity.Name, Entity.Plural,
+        .. Definition.Properties.SelectMany(p => (p.Enum is null ? [] : Enums?.FirstOrDefault(e => e.Name == p.Enum)?.Values ?? []).Select(v => $"{p.Name}.{v}").Prepend(p.Name)),
+        .. (Definition.Operations ?? []).Select(o => o.Name)];
 
     private string? DefaultDisplay => BackofficeGenerator.Display(Definition);
 

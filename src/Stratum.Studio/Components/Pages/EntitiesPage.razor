@@ -479,7 +479,7 @@ else
     }
     @if (entity is not null && backofficeOpen)
     {
-        <BackofficeDialog Entity="entity" HasBackoffice="State.HasBackoffice" OnSaved="() => { backofficeOpen = false; State.Recompute(); }" OnClose="() => backofficeOpen = false" />
+        <BackofficeDialog Entity="entity" Enums="State.Current?.ToEnums()" HasBackoffice="State.HasBackoffice" OnSaved="() => { backofficeOpen = false; State.Recompute(); }" OnClose="() => backofficeOpen = false" />
     }
     @if (entity is not null && lifecycleOpen)
     {

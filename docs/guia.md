@@ -729,13 +729,28 @@ La web que ven tus clientes: páginas con los datos de tus servicios, formulario
 ```bash
 dotnet tool update -g Lienzo.Cli    # una vez: el editor
 stratum web on                      # crea Shop.Web y, si no lo hay, el gateway
-stratum web edit                    # la abre en Lienzo
+stratum web pages                   # qué páginas tiene, qué le falta a cada una y cuáles propone (1.9)
+stratum web pages add --title "Reserva tu pista" --text "Elige hora y juega."    # hace las propuestas
+stratum web edit                    # la abre en Lienzo (--page /mis-reservas, en esa página)
 stratum web                         # qué puede usar y dónde está
 stratum web update                  # vuelve a escribir sus datos y su código
 stratum web off                     # la quita del sistema (la carpeta, con tu diseño, se queda)
 ```
 
-En el Studio: **Web**, con un botón para cada cosa. Asistentes de IA: `set_web`; para diseñar las páginas, el servidor MCP del propio Lienzo.
+En el Studio: **Web**, con un botón para cada cosa. Asistentes de IA: `set_web` y `web_pages`; para diseñar las páginas, el servidor MCP del propio Lienzo.
+
+**Las páginas, sin empezar de cero (1.9).** Al crear la web, el Studio te propone las que necesita según tus permisos: lo que puede ver cualquiera (*Pistas*) y lo que
+cada cliente hace con lo suyo (*Mis reservas*, *Reservar*, *Mis datos*). Lo que solo usa tu personal no se propone: para eso está el backoffice. Marcas las que quieras,
+corriges los nombres y **Crear páginas** las hace todas, enlazadas entre ellas y en el menú. Necesita Lienzo 0.3.
+
+- **Los nombres** salen en español si tu modelo está en inglés (`Booking` → *Reserva*, `PricePerHour` → *Precio por hora*): son una propuesta, y lo que no conoce se queda
+  como está. Se guardan como etiquetas de la entidad, así que el backoffice también los usa. También se puede nombrar una operación (`--label "Cancel=Anular"`) y, para la web,
+  un valor de una enumeración (`--label "Status.Pending=Pendiente"`).
+- **La lista de páginas** dice quién ve cada una y qué le falta: un texto de ejemplo, un dato obligatorio que no se pide… **Diseñar** abre Lienzo en esa página, y debajo está
+  siempre el siguiente paso. Lo que cambias en Lienzo se ve aquí solo.
+- **Más adelante**, *Añadir páginas* ofrece las entidades que aún no las tienen. Lo que ya has diseñado no se toca.
+- **Lo que no debería escribir un cliente**, como un precio: si es obligatorio, el formulario tiene que pedirlo, y el asistente te avisa. Si lo calcula tu código, hazlo opcional
+  en Entidades y quítalo al crear las páginas.
 
 - **Quién escribe qué.** Stratum, `diseno/datos.json`: tus entidades con sus reglas, estados, operaciones y permisos. Lienzo, el diseño (`diseno/proyecto.json`)
   y su código (`Lienzo/`, `wwwroot/lienzo/`). Lo demás es tuyo: `Program.cs`, el `.csproj` y tus páginas. Todo va a git: para compilar o desplegar no hace falta Lienzo.
@@ -2856,4 +2871,5 @@ actualizar la herramienta no deja a los servicios sin paquetes.
 105. ✅ Procesos entre servicios (1.6): `stratum process` y **Procesos** en el Studio: qué espera cada paso, cuánto tiempo y qué se deshace si no llega; guardados con la entidad, vigilados por el propio servicio, y a la vista los que están en marcha y los atascados. Los servicios se identifican entre ellos con el Keycloak del sistema (cada uno con su cliente), y las copias traen lo que ya existía aunque el otro pida iniciar sesión.
 106. ✅ Permisos (1.7): `stratum access` y **Permisos** en el Studio: roles por acción, quién solo con lo suyo y qué se ve sin iniciar sesión, comprobado en el servicio y con sus tests; el backoffice, solo para sus roles; los roles, en el Keycloak local y en el del servidor. El gateway deja pasar las cookies del frontend, y el backoffice desplegado se sirve también cuando hay una web.
 107. ✅ Una web pública (1.8): `stratum web` y **Web** en el Studio: `<Sistema>.Web`, diseñada con Lienzo sobre las entidades, las reglas y los permisos de tus servicios, al día con ellos, servida por el gateway y desplegada con lo demás. Y el registro de clientes (`stratum identity registration`): con un rol que solo ve lo suyo, el correo confirmado y, en el servidor, cerrado hasta que se pueda enviar correo.
+108. ✅ Las páginas de la web, propuestas (1.9): `stratum web pages` y un asistente en **Web**. Stratum saca de los permisos qué páginas hacen falta y quién ve cada una, propone los nombres en español y Lienzo 0.3 las hace, enlazadas en el menú. Y una lista con lo que le falta a cada página y el siguiente paso.
 4. **Fase 4**: varios servicios conectados (eventos, Aspire AppHost, docker-compose).

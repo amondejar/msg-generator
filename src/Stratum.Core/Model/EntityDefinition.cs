@@ -411,7 +411,10 @@ public sealed record BackofficeSettings
     /// <summary>Properties it doesn't show (lists, details and forms): they keep their value when edited.</summary>
     public IReadOnlyList<string>? Hidden { get; init; }
 
-    /// <summary>Labels of its properties ("Number" → "Nº de pedido"), and of the entity itself under its own name.</summary>
+    /// <summary>
+    /// Labels of its properties ("Number" → "Nº de pedido"), of the entity itself under its own name, of its operations ("Confirm" →
+    /// "Confirmar") and of the values of an enumeration ("Status.Pending" → "Pendiente"; the web shows them).
+    /// </summary>
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
 
     /// <summary>Sections of its form, in order ("Datos": Number, CustomerId); what isn't in any goes at the end.</summary>
@@ -429,7 +432,8 @@ public sealed record BackofficeSettings
             return this;
         }
 
-        string Name(string name) => names.TryGetValue(name, out var renamed) ? renamed : name;
+        string Name(string name) => names.TryGetValue(name, out var renamed) ? renamed
+            : name.IndexOf('.', StringComparison.Ordinal) is > 0 and var dot && names.TryGetValue(name[..dot], out var property) ? property + name[dot..] : name;
         return this with
         {
             Display = Display is null ? null : Name(Display),

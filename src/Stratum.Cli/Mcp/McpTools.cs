@@ -672,6 +672,16 @@ internal sealed class McpTools(string root, string? packageSource)
                 ["on"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: la crea; false: la quita del sistema (la carpeta se conserva)." },
                 ["apply"] = Apply(),
             }, [], ReadOnly: false),
+        new("web_pages", "Páginas de la web",
+            "Dice qué páginas tiene la web pública, qué le falta a cada una y cuáles propone Stratum según los permisos de los servicios (lo que ve cualquiera y lo que cada cliente hace con lo suyo). Con add hace las páginas: lista, página de cada elemento y formulario de crear, enlazadas en el menú y con nombres en español, que guarda como etiquetas de cada entidad en su stratum.json. Para corregir esos nombres, set_backoffice_entity con labels. " + PlanNote,
+            new JsonObject
+            {
+                ["add"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "Las entidades cuyas páginas se hacen; vacío: todas las propuestas. Sin add solo informa." },
+                ["home_title"] = Text("Título de la portada: qué ofrece, en una frase."),
+                ["home_text"] = Text("Texto de la portada, en una o dos frases."),
+                ["keep_names"] = new JsonObject { ["type"] = "boolean", ["description"] = "true: no propone nombres en español; deja los que hay." },
+                ["apply"] = Apply(),
+            }, [], ReadOnly: false),
         new("set_registration", "Registro de clientes",
             "Abre o cierra el registro en el Keycloak del sistema: cada cliente crea su cuenta, confirma su correo y recibe un rol que solo ve lo suyo. No se abre mientras haya entidades sin permisos, ni con un rol que pueda con lo de todos. En el servidor sigue cerrado hasta que el usuario configure el correo de salida en la consola de Keycloak. Sin apply muestra el estado. " + PlanNote,
             new JsonObject
@@ -832,6 +842,7 @@ internal sealed class McpTools(string root, string? packageSource)
             "set_backoffice" => SetBackoffice(args, apply),
             "set_backoffice_entity" => SetBackofficeEntity(args, apply),
             "set_web" => Switch(args, "on", apply, ["web"], [], "Se crearía la web (y el gateway, si no lo hay)", "Se quitaría la web del sistema (la carpeta se conserva)"),
+            "web_pages" => WebPagesTool(args, apply),
             "set_registration" => Switch(args, "open", apply, ["identity", "registration"], Optional(args, "role", "--role"), "Se abriría el registro de clientes", "Se cerraría el registro de clientes"),
             "github_status" => Run(["github", "status", "--path", root]),
             "github_repos" => Run(["github", "repos", .. args["owner"] is JsonValue who && who.GetValue<string>() is { Length: > 0 } login ? new[] { "--owner", login } : []]),
@@ -1424,6 +1435,18 @@ internal sealed class McpTools(string root, string? packageSource)
     }
 
     /// <summary>"... on" or "... off" with apply; without it, how it is now and what would change.</summary>
+    private ToolOutcome WebPagesTool(JsonObject args, bool apply)
+    {
+        if (args["add"] is not JsonArray add || !apply)
+        {
+            var state = Run(["web", "pages", "--path", root]);
+            return args["add"] is null ? state : new(state.Text + "\n\nSe harían las páginas pedidas. Repite con \"apply\": true.");
+        }
+
+        return Run(["web", "pages", "add", .. add.Select(e => e!.GetValue<string>()), .. Optional(args, "home_title", "--title"), .. Optional(args, "home_text", "--text"),
+            .. args["keep_names"]?.GetValue<bool>() == true ? new[] { "--keep-names" } : [], "--path", root]);
+    }
+
     private ToolOutcome Switch(JsonObject args, string key, bool apply, string[] command, IEnumerable<string> options, string turnOn, string turnOff)
     {
         var on = args[key]?.GetValue<bool>();
